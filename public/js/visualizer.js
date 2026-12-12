@@ -5,6 +5,9 @@ export class AudioVisualizer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
+    this.miniCanvas = null;
+    this.miniCtx = null;
+    this.miniActive = true;
     this.analyser = null;
     this.pulseTarget = null;
     this.mode = 'bars'; // 'bars' | 'wave'
@@ -29,6 +32,16 @@ export class AudioVisualizer {
     this.rmsLevel = 0;
     this.externalPeak = 0;
     this.externalPeakTs = 0;
+    this.bandEnergy = { subBass: 0, lowMid: 0, highMid: 0, air: 0 };
+  }
+
+  setMiniCanvas(canvas) {
+    this.miniCanvas = canvas || null;
+    this.miniCtx = canvas ? canvas.getContext('2d') : null;
+  }
+
+  setMiniActive(active) {
+    this.miniActive = Boolean(active);
   }
 
   setAnalyser(analyser) {
@@ -76,19 +89,24 @@ export class AudioVisualizer {
     }
   }
 
-  _resizeIfNeeded() {
-    const rect = this.canvas.getBoundingClientRect();
+  _resizeCanvas(canvas) {
+    if (!canvas) return { w: 0, h: 0, dpr: 1 };
+    const rect = canvas.getBoundingClientRect();
     if (!rect || rect.width < 8 || rect.height < 8) {
       return { w: 0, h: 0, dpr: 1 };
     }
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const targetW = Math.max(1, Math.floor(rect.width * dpr));
     const targetH = Math.max(1, Math.floor(rect.height * dpr));
-    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
-      this.canvas.width = targetW;
-      this.canvas.height = targetH;
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
     return { w: targetW, h: targetH, dpr };
+  }
+
+  _resizeIfNeeded() {
+    return this._resizeCanvas(this.canvas);
   }
 
   _isLightTheme() {
@@ -164,6 +182,10 @@ export class AudioVisualizer {
       this._drawCircularWave(ctx, w, h, dpr, hasEnergy, recentExt);
     } else {
       this._drawCircularMeter(ctx, w, h, dpr, hasEnergy, recentExt);
+    }
+
+    if (this.miniCanvas && this.miniCtx && this.miniActive) {
+      this._drawMiniSpectrum(hasEnergy, recentExt);
     }
   }
 
@@ -300,6 +322,7 @@ export class AudioVisualizer {
       highMid = Math.max(highMid, bandAvg(18, 42));
       air = Math.max(air, bandAvg(42, 84));
     }
+    this.bandEnergy = { subBass, lowMid, highMid, air };
 
     const ribbonConfigs = [
       {
@@ -420,6 +443,87 @@ export class AudioVisualizer {
       ctx.lineWidth = cfg.strokeWidth * dpr;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+  }
+
+  _drawMiniSpectrum(hasEnergy, recentExt) {
+    const { w, h, dpr } = this._resizeCanvas(this.miniCanvas);
+    if (w < 8 || h < 8) return;
+
+    const ctx = this.miniCtx;
+    ctx.clearRect(0, 0, w, h);
+
+    const cx = w / 2;
+    const cy = h / 2;
+    const minDim = Math.min(w, h);
+    const isLight = this._isLightTheme();
+    const rBase = minDim * 0.235 + this.beatPulse * minDim * 0.014;
+
+    // Subtle crisp inner baseline circle around miniature disc
+    ctx.beginPath();
+    ctx.arc(cx, cy, rBase, 0, Math.PI * 2);
+    ctx.strokeStyle = isLight
+      ? `rgba(18, 18, 18, ${(0.20 + this.beatPulse * 0.24).toFixed(2)})`
+      : `rgba(255, 255, 255, ${(0.24 + this.beatPulse * 0.26).toFixed(2)})`;
+    ctx.lineWidth = Math.max(1, 1 * dpr);
+    ctx.stroke();
+
+    if (this.mode === 'wave') {
+      const pts = 32;
+      const { subBass, lowMid } = this.bandEnergy;
+      const maxOff = minDim * 0.14;
+      const xs = new Float32Array(pts);
+      const ys = new Float32Array(pts);
+      const t = this.phase * 1.1;
+
+      for (let i = 0; i < pts; i++) {
+        const theta = (i / pts) * Math.PI * 2;
+        const offset = hasEnergy
+          ? (Math.sin(theta * 2 + t * 1.5) * (0.35 + subBass * 0.65) +
+             Math.cos(theta * 3 - t * 1.2) * (0.25 + lowMid * 0.65)) * maxOff * 0.65
+          : Math.sin(theta * 2 + t) * minDim * 0.025;
+        const r = Math.max(rBase + 1.5 * dpr, Math.min(minDim * 0.46, rBase + minDim * 0.09 + offset));
+        const a = theta - Math.PI / 2;
+        xs[i] = cx + Math.cos(a) * r;
+        ys[i] = cy + Math.sin(a) * r;
+      }
+
+      ctx.beginPath();
+      ctx.moveTo((xs[pts - 1] + xs[0]) * 0.5, (ys[pts - 1] + ys[0]) * 0.5);
+      for (let i = 0; i < pts; i++) {
+        const next = (i + 1) % pts;
+        ctx.quadraticCurveTo(xs[i], ys[i], (xs[i] + xs[next]) * 0.5, (ys[i] + ys[next]) * 0.5);
+      }
+      ctx.closePath();
+      ctx.strokeStyle = isLight ? 'rgba(20, 20, 20, 0.88)' : 'rgba(248, 248, 250, 0.92)';
+      ctx.lineWidth = Math.max(1.4 * dpr, 1.7 * dpr);
+      ctx.stroke();
+      return;
+    }
+
+    const miniBars = 32;
+    const maxLen = minDim * 0.225;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.max(1.35 * dpr, Math.min(2.1 * dpr, ((2 * Math.PI * rBase) / miniBars) * 0.46));
+
+    for (let i = 0; i < miniBars; i++) {
+      const sampleIdx = Math.floor((i / miniBars) * this.barCount);
+      const norm = hasEnergy
+        ? Math.max(0.14, Math.min(1, Math.max(this.smoothLevels[sampleIdx] || 0, recentExt * 0.45)))
+        : 0.14 + 0.1 * (0.5 + 0.5 * Math.sin(this.phase * 1.4 + i * 0.4));
+
+      const angle = (i / miniBars) * Math.PI * 2 - Math.PI / 2;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const barLen = Math.max(2.2 * dpr, norm * maxLen);
+
+      ctx.beginPath();
+      ctx.moveTo(cx + cos * rBase, cy + sin * rBase);
+      ctx.lineTo(cx + cos * (rBase + barLen), cy + sin * (rBase + barLen));
+      ctx.strokeStyle = isLight
+        ? `rgba(22, 22, 22, ${Math.min(0.96, 0.62 + norm * 0.34).toFixed(2)})`
+        : `rgba(248, 248, 250, ${Math.min(0.98, 0.58 + norm * 0.4).toFixed(2)})`;
       ctx.stroke();
     }
   }

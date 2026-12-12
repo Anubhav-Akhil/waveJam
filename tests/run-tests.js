@@ -732,7 +732,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.ok(strokes.some((s) => s.includes('22, 22, 22')));
     assert.ok(activeMaxLen > idleMaxLen * 2, `Expected reactive burst (${activeMaxLen} > ${idleMaxLen * 2})`);
 
-    // Wave mode draws multi-ribbon closed quadratic spline curves cleanly
+    // Wave mode draws multi-ribbon closed quadratic spline curves cleanly + Mini circular dock canvas
     strokes.length = 0;
     curves = 0;
     viz.setMode('wave');
@@ -740,23 +740,70 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.ok(strokes.length >= 3, `Expected at least 3 wave strokes, got ${strokes.length}`);
     assert.equal(curves, viz.wavePoints * 3);
 
-    // Cache-bust query consistency, zero-flash theme, exit confirm, guides & refresh session checks
+    const miniStrokes = [];
+    let miniCurves = 0;
+    const miniCtx = {
+      clearRect: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      quadraticCurveTo: () => { miniCurves += 1; },
+      arc: () => {},
+      closePath: () => {},
+      fill: () => {},
+      stroke: () => miniStrokes.push(miniCtx.strokeStyle),
+      lineWidth: 1,
+      lineCap: '',
+      lineJoin: '',
+      strokeStyle: '',
+      fillStyle: '',
+    };
+    const miniCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => miniCtx,
+      getBoundingClientRect: () => ({ width: 48, height: 48 }),
+    };
+    viz.setMiniCanvas(miniCanvas);
+    viz.setMiniActive(false);
+    viz._draw();
+    assert.equal(miniStrokes.length, 0);
+
+    viz.setMiniActive(true);
+    viz.setMode('bars');
+    viz._draw();
+    assert.equal(miniCanvas.width, 96);
+    assert.equal(miniStrokes.length, 33); // baseline ring + 32 mini radial bars
+
+    miniStrokes.length = 0;
+    miniCurves = 0;
+    viz.setMode('wave');
+    viz._draw();
+    assert.ok(miniStrokes.length >= 2 && miniCurves === 32);
+
+    // Cache-bust query consistency, zero-flash theme, exit confirm, guides, refresh session & receiver mini dock checks
     const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'app.js'), 'utf8');
     const stylesCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles.css'), 'utf8');
-    assert.match(html, /\/styles\.css\?v=11/);
-    assert.match(html, /\/js\/app\.js\?v=11/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=11/);
+    assert.match(html, /\/styles\.css\?v=12/);
+    assert.match(html, /\/js\/app\.js\?v=12/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=12/);
     assert.equal(html.includes('topQrShortcut'), false);
     assert.match(html, /__WAVEJAM_THEME__/);
     assert.match(html, /hostGuideTitle/);
     assert.match(html, /roomGuideTitle/);
     assert.match(html, /400ms/);
+    assert.match(html, /id="receiverMiniDock"/);
+    assert.match(html, /id="miniVisualizerCanvas"/);
+    assert.match(html, /id="receiverDockPlayBtn"/);
+    assert.match(html, /id="receiverDockMuteBtn"/);
     assert.match(stylesCss, /html\.theme-receiver,\s*body\.theme-receiver/);
     assert.match(stylesCss, /html\.theme-host,\s*body\.theme-host/);
+    assert.match(stylesCss, /\.receiver-mini-dock\.is-visible/);
     assert.match(appJs, /openExitConfirmModal/);
     assert.match(appJs, /wavejam_active_session/);
     assert.match(appJs, /updateHostGuides/);
+    assert.match(appJs, /updateReceiverMiniDockVisibility/);
     assert.match(appJs, /rawVol === null \? NaN : Number\(rawVol\)/);
   } finally {
     globalThis.window = prevWin;
