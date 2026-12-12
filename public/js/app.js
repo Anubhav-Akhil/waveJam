@@ -1,9 +1,9 @@
-import { ClockSync } from './clock-sync.js?v=6';
-import { AudioCaptureEngine } from './capture-engine.js?v=6';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=6';
-import { SyncPlayerEngine } from './player-engine.js?v=6';
-import { renderQrSvg } from './qrcode.js?v=6';
-import { AudioVisualizer } from './visualizer.js?v=6';
+import { ClockSync } from './clock-sync.js?v=10';
+import { AudioCaptureEngine } from './capture-engine.js?v=10';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=10';
+import { SyncPlayerEngine } from './player-engine.js?v=10';
+import { renderQrSvg } from './qrcode.js?v=10';
+import { AudioVisualizer } from './visualizer.js?v=10';
 
 const $ = (id) => document.getElementById(id);
 
@@ -22,11 +22,43 @@ const state = {
   reconnectTimer: null,
   desiredSession: null, // persists across transient WebSocket drops for auto-rejoin
   inRoomHistoryEntry: false,
-  autoAdaptMode: true,
+  autoAdaptMode: false,
+  networkMode: 'wifi', // 'wifi' | 'online'
+  serverOrigin: location.origin,
+  onlineStatus: null,
   lastAdaptAt: 0,
   lastPoorNetworkAt: 0,
   wsBackoffMs: 1800,
 };
+
+function getServerBase() {
+  return (state.serverOrigin || location.origin).replace(/\/+$/, '');
+}
+
+function getWsUrl() {
+  return getServerBase().replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
+}
+
+function isLocalLoopbackOrigin(originStr = location.origin) {
+  try {
+    const h = new URL(originStr).hostname;
+    return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function isPublicInternetUrl(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    const h = u.hostname;
+    if (h === 'localhost' || h === '127.0.0.1' || h === '[::1]') return false;
+    if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(h)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const isMobile = /android|iphone|ipad|ipod/i.test(navigator.userAgent);
 
@@ -87,8 +119,7 @@ function connectWebSocket() {
     return;
   }
 
-  const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${wsProto}//${location.host}`);
+  const ws = new WebSocket(getWsUrl());
   ws.binaryType = 'arraybuffer';
   state.ws = ws;
 
@@ -330,14 +361,12 @@ function enterRoomUI() {
     $('playerDeck').classList.toggle('hidden', !state.hostMonitorEnabled);
     $('receiverTransportRow').classList.add('hidden');
     $('hostBottomDock').classList.remove('hidden');
-    $('topQrShortcut').classList.remove('hidden');
   } else {
     applyTheme('receiver');
     $('hostDeck').classList.add('hidden');
     $('playerDeck').classList.remove('hidden');
     $('receiverTransportRow').classList.remove('hidden');
     $('hostBottomDock').classList.add('hidden');
-    $('topQrShortcut').classList.add('hidden');
   }
 
   playerEngine.setTargetLatency(state.room.targetLatencyMs || 120);
@@ -369,6 +398,15 @@ function enterRoomUI() {
   updateRoomStateUI();
   updateNowPlayingUI();
   fetchNetworkInfo();
+
+  if (
+    state.role === 'host' &&
+    state.networkMode === 'online' &&
+    isLocalLoopbackOrigin(location.origin) &&
+    !state.onlineStatus?.publicUrl
+  ) {
+    startPublicOnlineTunnel();
+  }
 
   if (state.role === 'host' && state.pendingQuickSource) {
     const q = state.pendingQuickSource;
@@ -412,7 +450,6 @@ function leaveRoomCleanup({ targetTab = null } = {}) {
   $('playerControls').classList.add('hidden');
   $('receiverTransportRow').classList.add('hidden');
   $('hostBottomDock').classList.add('hidden');
-  $('topQrShortcut').classList.add('hidden');
   $('stageTimingReadout').textContent = 'WAITING | 120ms';
   $('clockPill').classList.add('hidden');
   if (state.ws && state.ws.readyState === WebSocket.OPEN) {
@@ -444,7 +481,6 @@ function updateRoomStateUI() {
   $('playerDeck').classList.toggle('hidden', isHost && !state.hostMonitorEnabled);
   $('receiverTransportRow').classList.toggle('hidden', isHost);
   $('hostBottomDock').classList.toggle('hidden', !isHost);
-  $('topQrShortcut').classList.toggle('hidden', !isHost);
   if (isHost && !state.hostMonitorEnabled && playerEngine.enabled) {
     playerEngine.disable();
   }
@@ -718,17 +754,7 @@ async function startHostCapture(kind, extraArg = null) {
     }
 
     const meta = captureEngine.getEffectiveStreamMeta();
-    sendJson({
-      type: 'host:stream-config',
-      generation: meta.generation,
-      codec: meta.codec,
-      sampleRate: meta.sampleRate,
-      channels: meta.channels,
-      sourceType: info.sourceType,
-      nowPlaying: info.nowPlaying,
-      targetLatencyMs: Number($('roomLatencySlider').value),
-    });
-
+    broadcastCurrentStreamConfig();
     updateHostCaptureUI(true, info.sourceType);
     if (!state.hostMonitorEnabled) {
       visualizer.setAnalyser(captureEngine.getAnalyserNode());
@@ -877,12 +903,136 @@ function fmtTime(sec) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-// QR & Network Discovery
+// QR, Network Discovery & Two-Option Mode (Same Wi-Fi vs Online Anywhere)
+async function fetchOnlineStatus() {
+  try {
+    const res = await fetch(`${getServerBase()}/api/online-status`);
+    if (!res.ok) return;
+    state.onlineStatus = await res.json();
+    updateOnlineUI();
+  } catch {
+    // ignore
+  }
+}
+
+function updateOnlineUI() {
+  const st = state.onlineStatus;
+  const externalHost = isPublicInternetUrl(getServerBase());
+  const activePub = st?.effectivePublicUrl || (externalHost ? getServerBase() : '');
+  const hasTunnel = Boolean(st?.publicUrl);
+  const isOnline = state.networkMode === 'online';
+
+  $('modeWifiBtn').classList.toggle('active', !isOnline);
+  $('modeOnlineBtn').classList.toggle('active', isOnline);
+  $('qrWifiBtn').classList.toggle('active', !isOnline);
+  $('qrOnlineBtn').classList.toggle('active', isOnline);
+
+  const statusPill = $('onlineStatusPill');
+  if (hasTunnel || externalHost) {
+    statusPill.textContent = hasTunnel ? 'Public Link Active' : 'Online Ready';
+    statusPill.className = 'pill pill-green';
+    $('onlineHintText').textContent = activePub
+      ? `Works on 4G/5G Mobile Data: ${activePub}`
+      : 'Works across 4G/5G mobile data & any network.';
+  } else {
+    statusPill.textContent = 'Auto-starts when launched';
+    statusPill.className = 'pill pill-muted';
+    $('onlineHintText').textContent =
+      'Automatically creates a shareable 4G/5G public link when you launch your room.';
+  }
+}
+
+function setNetworkMode(mode, { applyPresets = true, manageTunnel = false } = {}) {
+  state.networkMode = mode === 'online' ? 'online' : 'wifi';
+  const isOnline = state.networkMode === 'online';
+
+  $('onlineSetupBox').classList.toggle('hidden', !isOnline);
+
+  if (applyPresets) {
+    const codec = isOnline ? 'auto' : 'adpcm';
+    const lat = isOnline ? '260' : '120';
+    $('hostInitCodec').value = codec;
+    $('hostLiveCodec').value = codec;
+    $('hostInitLatency').value = lat;
+    document.querySelectorAll('.preset-codec-pill').forEach((b) => {
+      b.classList.toggle('active', b.dataset.codec === codec);
+    });
+    document.querySelectorAll('.preset-lat-pill').forEach((b) => {
+      b.classList.toggle('active', b.dataset.latency === lat);
+    });
+  }
+
+  if (manageTunnel && isLocalLoopbackOrigin(location.origin)) {
+    if (isOnline && !state.onlineStatus?.publicUrl) {
+      startPublicOnlineTunnel();
+    } else if (!isOnline && state.onlineStatus?.publicUrl) {
+      stopPublicOnlineTunnel();
+    }
+  }
+
+  if (isOnline) {
+    fetchOnlineStatus();
+  }
+  updateOnlineUI();
+  populateLanSelect();
+}
+
+async function startPublicOnlineTunnel() {
+  const qrBtn = $('qrOnlineBtn');
+  qrBtn.disabled = true;
+  $('onlineStatusPill').textContent = 'Creating public link…';
+  $('onlineStatusPill').className = 'pill pill-amber';
+  hideBanner();
+
+  try {
+    const res = await fetch(`${getServerBase()}/api/tunnel/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'auto' }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Unable to start public link.');
+    }
+    state.onlineStatus = data;
+    await fetchNetworkInfo();
+    if (data.publicUrl && Array.from($('lanSelect').options).some((o) => o.value === data.publicUrl)) {
+      $('lanSelect').value = data.publicUrl;
+      updateQrUrl();
+    }
+    if (state.room) {
+      showBanner(`Online link ready (${data.publicUrl}) — anyone on 4G/5G can join.`, 'info');
+    }
+  } catch (err) {
+    showBanner(`${err.message} (Tip: Use Render for permanent online links, or Same Wi-Fi locally.)`);
+  } finally {
+    qrBtn.disabled = false;
+    updateOnlineUI();
+  }
+}
+
+async function stopPublicOnlineTunnel() {
+  try {
+    const res = await fetch(`${getServerBase()}/api/tunnel/stop`, { method: 'POST' });
+    if (res.ok) {
+      state.onlineStatus = await res.json();
+    }
+  } catch {
+    // ignore
+  }
+  updateOnlineUI();
+  await fetchNetworkInfo();
+}
+
 async function fetchNetworkInfo() {
   try {
-    const res = await fetch('/api/network-info');
+    const res = await fetch(`${getServerBase()}/api/network-info`);
     if (!res.ok) return;
     state.networkInfo = await res.json();
+    if (state.networkInfo?.tunnel) {
+      state.onlineStatus = state.networkInfo.tunnel;
+      updateOnlineUI();
+    }
     populateLanSelect();
   } catch {
     // ignore
@@ -891,6 +1041,7 @@ async function fetchNetworkInfo() {
 
 function populateLanSelect() {
   const select = $('lanSelect');
+  if (!select) return;
   select.innerHTML = '';
   const info = state.networkInfo;
   const currentOriginOpt = {
@@ -898,26 +1049,31 @@ function populateLanSelect() {
     origin: `${location.protocol}//${location.host}`,
   };
 
-  const isLoopback =
-    location.hostname === 'localhost' ||
-    location.hostname === '127.0.0.1' ||
-    location.hostname === '[::1]';
-
+  const isLoopback = isLocalLoopbackOrigin(location.origin);
   const options = [];
+  const seen = new Set();
+  const pushOpt = (label, origin) => {
+    if (!origin || seen.has(origin)) return;
+    seen.add(origin);
+    options.push({ label, origin });
+  };
+
+  if (state.networkMode === 'online' && info?.publicUrl) {
+    pushOpt(`Online Anywhere (${info.publicUrl})`, info.publicUrl);
+  }
   if (!isLoopback) {
-    // Public domain, HTTPS tunnel, or direct LAN IP: share the active browser origin first
-    options.push(currentOriginOpt);
+    pushOpt(currentOriginOpt.label, currentOriginOpt.origin);
   }
   if (info?.lanAddresses?.length) {
     for (const item of info.lanAddresses) {
-      options.push({
-        label: `${item.name} (${item.address})`,
-        origin: `${info.protocol}://${item.address}:${info.port}`,
-      });
+      pushOpt(`${item.name} (${item.address})`, `${info.protocol}://${item.address}:${info.port}`);
     }
   }
+  if (info?.publicUrl && state.networkMode !== 'online') {
+    pushOpt(`Online Anywhere (${info.publicUrl})`, info.publicUrl);
+  }
   if (isLoopback) {
-    options.push(currentOriginOpt);
+    pushOpt(currentOriginOpt.label, currentOriginOpt.origin);
   }
 
   for (const opt of options) {
@@ -931,10 +1087,17 @@ function populateLanSelect() {
 
 function updateQrUrl() {
   if (!state.room) return;
-  const baseOrigin = $('lanSelect').value || location.origin;
+  const baseOrigin = $('lanSelect').value || getServerBase();
   const joinUrl = `${baseOrigin}/?room=${encodeURIComponent(state.room.code)}`;
   $('shareUrlInput').value = joinUrl;
   $('qrContainer').innerHTML = renderQrSvg(joinUrl);
+
+  const isPublic = isPublicInternetUrl(baseOrigin);
+  $('qrModeBadge').textContent = isPublic ? 'Online Anywhere • Works on 4G/5G' : 'Same Wi-Fi Only';
+  $('qrModeBadge').className = `pill ${isPublic ? 'pill-green' : 'pill-muted'}`;
+  $('qrModeHelp').textContent = isPublic
+    ? 'Works on mobile data (4G/5G) or any Wi-Fi — scan or copy link:'
+    : 'Scan with any phone on the same Wi-Fi network (or tap Online Anywhere above):';
 }
 
 // Chat & Emoji Bursts
@@ -1276,12 +1439,19 @@ $('chatForm').addEventListener('submit', (e) => {
 
 // QR & Copy Actions
 function openQrModal() {
+  $('qrOnlineControls').classList.toggle('hidden', state.role !== 'host');
+  $('qrOnlineBtn').disabled = false;
+  fetchNetworkInfo();
+  fetchOnlineStatus();
   updateQrUrl();
   $('qrModal').classList.remove('hidden');
 }
 $('showQrBtn').addEventListener('click', openQrModal);
-$('topQrShortcut').addEventListener('click', openQrModal);
 $('dockQrBtn').addEventListener('click', openQrModal);
+$('modeWifiBtn').addEventListener('click', () => setNetworkMode('wifi', { applyPresets: true }));
+$('modeOnlineBtn').addEventListener('click', () => setNetworkMode('online', { applyPresets: true }));
+$('qrWifiBtn').addEventListener('click', () => setNetworkMode('wifi', { applyPresets: false, manageTunnel: true }));
+$('qrOnlineBtn').addEventListener('click', () => setNetworkMode('online', { applyPresets: false, manageTunnel: true }));
 $('qrCloseBtn').addEventListener('click', () => $('qrModal').classList.add('hidden'));
 $('qrBackdrop').addEventListener('click', () => $('qrModal').classList.add('hidden'));
 window.addEventListener('keydown', (e) => {
@@ -1419,12 +1589,19 @@ $('modalCopyBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget
     $('joinCodeInput').value = urlRoom.toUpperCase();
   }
 
+  if (isPublicInternetUrl(location.origin)) {
+    setNetworkMode('online', { applyPresets: true });
+  } else {
+    setNetworkMode('wifi', { applyPresets: true });
+  }
+
   const startInReceiverMode = Boolean(urlRoom || isMobile);
   applyTheme(startInReceiverMode ? 'receiver' : 'host');
   setLobbyTab(startInReceiverMode ? 'join' : 'home');
 
   $('chatLog').innerHTML = '<div class="chat-empty">Say hello to everyone in the jam!</div>';
   connectWebSocket();
+  fetchOnlineStatus();
 
   // Keep mobile browsers connected & AudioContext alive across screen locks / Wi-Fi shifts
   const wakeResume = () => {

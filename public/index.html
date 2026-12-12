@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
-  <link rel="stylesheet" href="/styles.css?v=6" />
+  <link rel="stylesheet" href="/styles.css?v=10" />
 </head>
 <body class="theme-host">
   <!-- Subtle Scalloped Editorial Line Art Backdrop (Receiver Theme) -->
@@ -48,9 +48,6 @@
           <span id="connText">Connecting…</span>
         </span>
         <span id="clockPill" class="pill pill-mono hidden">0ms</span>
-        <button id="topQrShortcut" class="arvo-circle-btn arvo-only hidden" type="button" title="QR Invite" aria-label="QR Invite">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM19 19h2v2h-2zM14 20h2v1h-2zM19 14h2v3h-2z"/></svg>
-        </button>
         <div class="avatar-badge arvo-only" id="hostAvatarBadge">DJ</div>
       </div>
     </header>
@@ -165,9 +162,9 @@
             <button id="arvoQuickLaunchBtn" class="arvo-see-all" type="button">Quick Launch →</button>
           </div>
           <div class="arvo-pills-wrap">
-            <button class="arvo-filter-pill active preset-codec-pill" data-codec="auto" type="button">Smart Auto (70k–398k)</button>
-            <button class="arvo-filter-pill preset-codec-pill" data-codec="adpcm-ultra" type="button">Ultra-Slow 70k Mono</button>
-            <button class="arvo-filter-pill preset-codec-pill" data-codec="adpcm" type="button">ADPCM 398k</button>
+            <button class="arvo-filter-pill active preset-codec-pill" data-codec="adpcm" type="button">ADPCM 398k</button>
+            <button class="arvo-filter-pill preset-codec-pill" data-codec="auto" type="button">Smart Auto (77k–398k)</button>
+            <button class="arvo-filter-pill preset-codec-pill" data-codec="adpcm-ultra" type="button">Ultra-Slow 77k Mono</button>
             <button class="arvo-filter-pill preset-codec-pill" data-codec="pcm16" type="button">Hi-Fi PCM 1.5M</button>
             <button class="arvo-filter-pill active preset-lat-pill" data-latency="120" type="button">120ms Tight Sync</button>
             <button class="arvo-filter-pill preset-lat-pill" data-latency="260" type="button">260ms Mobile / Wi-Fi</button>
@@ -185,6 +182,22 @@
             </div>
 
             <form id="createRoomForm" class="stack">
+              <div class="net-mode-switch" role="group" aria-label="Connection Mode">
+                <button id="modeWifiBtn" class="net-mode-btn active" type="button">
+                  <strong>Same Wi-Fi</strong>
+                  <small>Local LAN • 120ms Tight Sync</small>
+                </button>
+                <button id="modeOnlineBtn" class="net-mode-btn" type="button">
+                  <strong>Online Anywhere</strong>
+                  <small>4G/5G Mobile Data • No Wi-Fi</small>
+                </button>
+              </div>
+
+              <div id="onlineSetupBox" class="online-setup-box hidden">
+                <span id="onlineStatusPill" class="pill pill-muted">Auto-enables on launch</span>
+                <span id="onlineHintText" class="muted tiny">Works across 4G/5G mobile data &amp; separate networks automatically.</span>
+              </div>
+
               <label class="field">
                 <span>Jam Room Name</span>
                 <input id="hostRoomTitle" type="text" maxlength="40" placeholder="Friday Night Speakers" />
@@ -205,11 +218,11 @@
                 <label class="field">
                   <span>Audio Quality</span>
                   <select id="hostInitCodec">
-                    <option value="auto" selected>Smart Auto (Adapts 70k–398k)</option>
-                    <option value="adpcm-ultra">Ultra-Slow Saver (70 kbps • 16kHz Mono)</option>
-                    <option value="adpcm-low">Low Data Mode (102 kbps • 24kHz Mono)</option>
-                    <option value="adpcm-eco">Eco Stereo (199 kbps • 24kHz Stereo)</option>
-                    <option value="adpcm">Compact Jam ADPCM (398 kbps • Smooth Wi-Fi)</option>
+                    <option value="adpcm" selected>Compact Jam ADPCM (398 kbps • Smooth Wi-Fi)</option>
+                    <option value="auto">Smart Auto (Adapts 77k–398k)</option>
+                    <option value="adpcm-eco">Eco Stereo (206 kbps • 24kHz Stereo)</option>
+                    <option value="adpcm-low">Low Data Mode (109 kbps • 24kHz Mono)</option>
+                    <option value="adpcm-ultra">Ultra-Slow Saver (77 kbps • 16kHz Mono)</option>
                     <option value="pcm16">Hi-Fi Stereo PCM (1.5 Mbps • Strong LAN)</option>
                   </select>
                 </label>
@@ -468,11 +481,11 @@
                 <label class="inline-select">
                   <span>Codec</span>
                   <select id="hostLiveCodec">
-                    <option value="auto" selected>Auto Adaptive (70k–398k)</option>
-                    <option value="adpcm-ultra">Ultra-Slow (70k Mono)</option>
-                    <option value="adpcm-low">Low Data (102k Mono)</option>
-                    <option value="adpcm-eco">Eco Stereo (199k)</option>
-                    <option value="adpcm">ADPCM (398k Stereo)</option>
+                    <option value="adpcm" selected>ADPCM (398k Stereo)</option>
+                    <option value="auto">Auto Adaptive (77k–398k)</option>
+                    <option value="adpcm-eco">Eco Stereo (206k)</option>
+                    <option value="adpcm-low">Low Data (109k Mono)</option>
+                    <option value="adpcm-ultra">Ultra-Slow (77k Mono)</option>
                     <option value="pcm16">Hi-Fi PCM (1.5M)</option>
                   </select>
                 </label>
@@ -699,7 +712,18 @@
         <h3 id="qrModalTitle"><strong>Scan</strong> to Join &amp; Sync</h3>
         <button id="qrCloseBtn" class="circle-icon-btn sm" type="button" aria-label="Close">✕</button>
       </div>
-      <p class="muted tiny">Point any phone camera on the same Wi-Fi network at this code:</p>
+      <div id="qrOnlineControls" class="net-mode-switch net-mode-switch-sm hidden" role="group" aria-label="Invite Mode">
+        <button id="qrWifiBtn" class="net-mode-btn active" type="button">
+          <strong>Same Wi-Fi</strong>
+        </button>
+        <button id="qrOnlineBtn" class="net-mode-btn" type="button">
+          <strong>Online Anywhere</strong>
+        </button>
+      </div>
+      <div class="online-status-row">
+        <span id="qrModeBadge" class="pill pill-muted">Same Wi-Fi Only</span>
+      </div>
+      <p id="qrModeHelp" class="muted tiny">Point any phone camera on the same Wi-Fi network at this code:</p>
       <div id="qrContainer" class="qr-box"></div>
       <label class="field">
         <span>Network Interface / Address</span>
@@ -748,6 +772,6 @@
     </div>
   </div>
 
-  <script type="module" src="/js/app.js?v=6"></script>
+  <script type="module" src="/js/app.js?v=10"></script>
 </body>
 </html>

@@ -16,9 +16,11 @@ import {
   getStreamProfile,
 } from '../public/js/dsp-core.js';
 import { generateQrMatrix, renderQrSvg, rsComputeEcc } from '../public/js/qrcode.js';
+import { ClockSync } from '../public/js/clock-sync.js';
 import { AudioVisualizer } from '../public/js/visualizer.js';
 import { createWaveJamServer } from '../server/index.js';
 import { getLanAddresses } from '../server/network.js';
+import { extractTunnelUrl, sanitizePublicUrl, TunnelManager } from '../server/tunnel.js';
 
 let passed = 0;
 
@@ -528,6 +530,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
   try {
     const strokes = [];
     const lengths = [];
+    let curves = 0;
     let lastMove = null;
     const ctx = {
       clearRect: () => {},
@@ -540,12 +543,18 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
           lengths.push(Math.hypot(x - lastMove.x, y - lastMove.y));
         }
       },
+      quadraticCurveTo: () => {
+        curves += 1;
+      },
       arc: () => {},
       closePath: () => {},
+      fill: () => {},
       stroke: () => strokes.push(ctx.strokeStyle),
       lineWidth: 1,
       lineCap: '',
+      lineJoin: '',
       strokeStyle: '',
+      fillStyle: '',
     };
 
     let visible = false;
@@ -589,12 +598,21 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.ok(strokes.some((s) => s.includes('22, 22, 22')));
     assert.ok(activeMaxLen > idleMaxLen * 2, `Expected reactive burst (${activeMaxLen} > ${idleMaxLen * 2})`);
 
-    // Cache-bust query consistency check
+    // Wave mode draws multi-ribbon closed quadratic spline curves cleanly
+    strokes.length = 0;
+    curves = 0;
+    viz.setMode('wave');
+    viz._draw();
+    assert.ok(strokes.length >= 3, `Expected at least 3 wave strokes, got ${strokes.length}`);
+    assert.equal(curves, viz.wavePoints * 3);
+
+    // Cache-bust query consistency check & topbar QR removal check
     const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'app.js'), 'utf8');
-    assert.match(html, /\/styles\.css\?v=6/);
-    assert.match(html, /\/js\/app\.js\?v=6/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=6/);
+    assert.match(html, /\/styles\.css\?v=10/);
+    assert.match(html, /\/js\/app\.js\?v=10/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=10/);
+    assert.equal(html.includes('topQrShortcut'), false);
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;
@@ -832,6 +850,67 @@ await test('Server emits room:network-advisory to Host when listener reports slo
     host.ws.close();
     phone.ws.close();
     await new Promise((r) => setTimeout(r, 50));
+  } finally {
+    await srv.close();
+  }
+});
+
+await test('ClockSync rttMs reflects latest realtime ping latency rather than stuck historical min', () => {
+  const cs = new ClockSync(() => {});
+  // Seed several fast ~2ms pings
+  for (let i = 0; i < 6; i++) {
+    cs.handlePong({ clientSendMs: performance.now() - 2, serverRecvMs: 1000, serverSendMs: 1000 });
+  }
+  assert.ok(cs.rttMs <= 5);
+
+  // Latency suddenly spikes to 95ms: realtime rttMs updates immediately while bestRttMs tracks floor
+  cs.handlePong({ clientSendMs: performance.now() - 95, serverRecvMs: 1000, serverSendMs: 1000 });
+  assert.ok(cs.rttMs >= 90, `Expected realtime rttMs >= 90ms, got ${cs.rttMs}`);
+  assert.ok(cs.bestRttMs <= 10);
+});
+
+await test('TunnelManager URL parsing & Online APIs expose public share origin securely', async () => {
+  assert.equal(
+    extractTunnelUrl('cloudflared', 'INF |  https://cool-wave-99.trycloudflare.com  |'),
+    'https://cool-wave-99.trycloudflare.com'
+  );
+  assert.equal(
+    extractTunnelUrl('ssh', 'tunneled with tls termination, https://abc123.lhr.life'),
+    'https://abc123.lhr.life'
+  );
+  assert.equal(sanitizePublicUrl('javascript:alert(1)'), '');
+
+  const tm = new TunnelManager({ port: 3000 });
+  assert.equal(tm.setCustomUrl('https://my-relay.onrender.com/room').effectivePublicUrl, 'https://my-relay.onrender.com');
+
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+  try {
+    const base = `http://127.0.0.1:${addr.port}`;
+    const setRes = await fetch(`${base}/api/online/custom-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://demo-online.onrender.com' }),
+    });
+    const setJson = await setRes.json();
+    assert.equal(setJson.ok, true);
+    assert.equal(setJson.effectivePublicUrl, 'https://demo-online.onrender.com');
+
+    const netRes = await fetch(`${base}/api/network-info`);
+    const netJson = await netRes.json();
+    assert.equal(netJson.publicUrl, 'https://demo-online.onrender.com');
+    assert.equal(netJson.recommendedOrigin, 'https://demo-online.onrender.com');
+
+    // Proxied remote clients must not be allowed to hijack or control host tunnels
+    const blockedRes = await fetch(`${base}/api/tunnel/start`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-For': '203.0.113.5',
+      },
+      body: JSON.stringify({ provider: 'auto' }),
+    });
+    assert.equal(blockedRes.status, 403);
   } finally {
     await srv.close();
   }

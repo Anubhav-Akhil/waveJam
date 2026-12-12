@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { getLanAddresses } from './network.js';
 import { RoomManager } from './rooms.js';
+import { TunnelManager } from './tunnel.js';
 import { attachWebSocketServer } from './ws.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -27,8 +28,43 @@ function sendJson(res, status, data) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
   });
   res.end(body);
+}
+
+function isLocalControlRequest(req) {
+  const remote = req.socket?.remoteAddress || '';
+  const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+  const proxied = Boolean(req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip'] || req.headers.forwarded);
+  return isLoopback && !proxied;
+}
+
+function readJsonBody(req, maxBytes = 8192) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    let len = 0;
+    req.on('data', (chunk) => {
+      len += chunk.length;
+      if (len > maxBytes) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+        return;
+      }
+      raw += chunk.toString('utf8');
+    });
+    req.on('end', () => {
+      if (!raw.trim()) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error('Invalid JSON body'));
+      }
+    });
+    req.on('error', reject);
+  });
 }
 
 function serveStaticFile(req, res, pathname) {
@@ -109,12 +145,68 @@ function serveStaticFile(req, res, pathname) {
 
 export function createWaveJamServer({ port = Number(process.env.PORT) || 3000, sslCert, sslKey } = {}) {
   const roomManager = new RoomManager();
+  const tunnelManager = new TunnelManager({ port });
 
-  const requestHandler = (req, res) => {
+  const requestHandler = async (req, res) => {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+
+    if (req.method === 'OPTIONS' && reqUrl.pathname.startsWith('/api/')) {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+      });
+      res.end();
+      return;
+    }
 
     if (reqUrl.pathname === '/api/health') {
       sendJson(res, 200, { ok: true, ...roomManager.getSummary() });
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/online-status') {
+      sendJson(res, 200, { ok: true, ...tunnelManager.getStatus() });
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/tunnel/start' && req.method === 'POST') {
+      if (!isLocalControlRequest(req)) {
+        sendJson(res, 403, { ok: false, error: 'Tunnel control is restricted to local Host access.' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const status = await tunnelManager.start(body.provider || 'auto');
+        sendJson(res, 200, { ok: true, ...status });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message, ...tunnelManager.getStatus() });
+      }
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/tunnel/stop' && req.method === 'POST') {
+      if (!isLocalControlRequest(req)) {
+        sendJson(res, 403, { ok: false, error: 'Tunnel control is restricted to local Host access.' });
+        return;
+      }
+      const status = tunnelManager.stop();
+      sendJson(res, 200, { ok: true, ...status });
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/online/custom-url' && req.method === 'POST') {
+      if (!isLocalControlRequest(req)) {
+        sendJson(res, 403, { ok: false, error: 'Custom relay setting is restricted to local Host access.' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const status = tunnelManager.setCustomUrl(body.url || '');
+        sendJson(res, 200, { ok: true, ...status });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message });
+      }
       return;
     }
 
@@ -123,13 +215,17 @@ export function createWaveJamServer({ port = Number(process.env.PORT) || 3000, s
       const activePort = typeof addr === 'object' && addr ? addr.port : port;
       const protocol = useHttps ? 'https' : 'http';
       const lanAddresses = getLanAddresses();
+      const tunnel = tunnelManager.getStatus();
       sendJson(res, 200, {
         protocol,
         port: activePort,
         lanAddresses,
-        recommendedOrigin: lanAddresses[0]
-          ? `${protocol}://${lanAddresses[0].address}:${activePort}`
-          : `${protocol}://localhost:${activePort}`,
+        publicUrl: tunnel.effectivePublicUrl,
+        tunnel,
+        recommendedOrigin: tunnel.effectivePublicUrl
+          || (lanAddresses[0]
+            ? `${protocol}://${lanAddresses[0].address}:${activePort}`
+            : `${protocol}://localhost:${activePort}`),
       });
       return;
     }
@@ -152,6 +248,7 @@ export function createWaveJamServer({ port = Number(process.env.PORT) || 3000, s
   return {
     server,
     roomManager,
+    tunnelManager,
     wsServer,
     useHttps,
     start(listenPort = port, host = '0.0.0.0') {
@@ -159,11 +256,16 @@ export function createWaveJamServer({ port = Number(process.env.PORT) || 3000, s
         server.once('error', reject);
         server.listen(listenPort, host, () => {
           server.off('error', reject);
-          resolve(server.address());
+          const addr = server.address();
+          if (typeof addr === 'object' && addr?.port) {
+            tunnelManager.setPort(addr.port);
+          }
+          resolve(addr);
         });
       });
     },
     close() {
+      tunnelManager.stop();
       wsServer.closeAll();
       return new Promise((resolve) => server.close(resolve));
     },

@@ -87,10 +87,14 @@ flowchart LR
 ```text
 .
 ├── package.json                 # Node >=20 module manifest (zero external runtime deps)
+├── render.yaml                  # Render.com one-click full-stack WebSocket deploy
+├── Dockerfile                   # Container image for Railway, Fly.io, Koyeb, VPS
+├── vercel.json                  # Optional Vercel static frontend (pairs with Cloud Relay URL)
 ├── server/
-│   ├── index.js                 # HTTP/HTTPS static server with gzip, /api/health, /api/network-info
+│   ├── index.js                 # HTTP/HTTPS static server with gzip, CORS, & online APIs
 │   ├── ws.js                    # Zero-dependency RFC 6455 WebSocket server & heartbeat relay
 │   ├── rooms.js                 # Room lifecycle, host token reclaim, disband, congestion advisory
+│   ├── tunnel.js                # Public HTTPS tunnel manager (cloudflared, ngrok, OpenSSH)
 │   └── network.js               # LAN IPv4 interface discovery for QR sharing
 ├── public/
 │   ├── index.html               # Host Studio, Lobby (Home/Broadcast/Join), Receiver & modals
@@ -137,6 +141,15 @@ npm start
 
 ---
 
+## Dual Jamming Modes: Same Wi-Fi + Online Anywhere
+
+WaveJam supports **both** connection styles seamlessly from the Broadcast lobby or QR modal:
+
+1. **Same Wi-Fi:** Zero-internet `http://<LAN-IP>:3000` sharing at `120ms` tight sync and `398 kbps` stereo ADPCM.
+2. **Online Anywhere:** Pick **Online Anywhere** in Broadcast Setup or inside the room QR card to share over 4G/5G mobile data (`Smart Auto 77k–398k`, `260ms` sync buffer). When running locally on a PC, WaveJam automatically opens a public HTTPS link (`cloudflared`, `ngrok`, or built-in OpenSSH `localhost.run`); or deploy permanently using [render.yaml](render.yaml) (Render) or [Dockerfile](Dockerfile) (Railway, Fly.io, VPS).
+
+---
+
 ## Environment Variables & HTTPS
 
 | Variable | Default | Description |
@@ -145,7 +158,7 @@ npm start
 | `SSL_CERT` | — | Path to TLS certificate PEM file (enables HTTPS/WSS) |
 | `SSL_KEY` | — | Path to TLS private key PEM file |
 
-`getDisplayMedia` requires a secure context (`localhost` or `https://`) on the **Host** browser. Receivers on phones can connect over plain `http://<LAN-IP>:3000` with no certificate warnings. To host across the public internet or from a non-localhost origin, supply TLS certificates or place WaveJam behind a tunnel (Cloudflare Tunnel / ngrok):
+`getDisplayMedia` requires a secure context (`localhost` or `https://`) on the **Host** browser. Receivers on phones can connect over plain `http://<LAN-IP>:3000` on local Wi-Fi or via `https://` public tunnel / cloud URLs over 4G/5G mobile data:
 
 ```bash
 SSL_CERT=cert.pem SSL_KEY=key.pem npm start
@@ -153,7 +166,11 @@ SSL_CERT=cert.pem SSL_KEY=key.pem npm start
 
 ### API Endpoints
 - `GET /api/health` — Returns server readiness and active room/client summary JSON.
-- `GET /api/network-info` — Returns protocol, port, and detected LAN IPv4 origins for QR generation.
+- `GET /api/network-info` — Returns protocol, port, detected LAN IPv4 origins, and active public/tunnel URL.
+- `GET /api/online-status` — Reports tunnel state, available engines (`cloudflared`, `ngrok`, `ssh`), and public invite URL.
+- `POST /api/tunnel/start` *(local Host only)* — Launches an HTTPS public tunnel (`auto`, `cloudflared`, `ngrok`, or `ssh`).
+- `POST /api/tunnel/stop` *(local Host only)* — Stops the active public tunnel.
+- `POST /api/online/custom-url` *(local Host only)* — Sets or clears a custom HTTPS public invite URL for QR generation.
 
 ---
 
