@@ -1,10 +1,10 @@
-import { ClockSync } from './clock-sync.js?v=19';
-import { AudioCaptureEngine } from './capture-engine.js?v=19';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=19';
-import { SyncPlayerEngine } from './player-engine.js?v=19';
-import { renderQrSvg } from './qrcode.js?v=19';
-import { QrCameraScanner } from './qr-scanner.js?v=19';
-import { AudioVisualizer } from './visualizer.js?v=19';
+import { ClockSync } from './clock-sync.js?v=20';
+import { AudioCaptureEngine } from './capture-engine.js?v=20';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=20';
+import { SyncPlayerEngine } from './player-engine.js?v=20';
+import { renderQrSvg } from './qrcode.js?v=20';
+import { QrCameraScanner } from './qr-scanner.js?v=20';
+import { AudioVisualizer } from './visualizer.js?v=20';
 
 const $ = (id) => document.getElementById(id);
 
@@ -230,7 +230,7 @@ function handleServerMessage(msg) {
           roomCode: msg.room.code,
           hostToken: msg.hostToken || state.desiredSession?.hostToken,
           roomTitle: msg.room.title,
-          name: $('hostName').value.trim() || 'DJ Host',
+          name: $('hostName').value.trim() || 'Host',
           deviceType: isMobile ? 'mobile' : 'desktop',
           codec: $('hostLiveCodec').value,
           targetLatencyMs: msg.room.targetLatencyMs || 120,
@@ -405,14 +405,24 @@ function syncRoomCardPlacement(isHost) {
   }
 }
 
+function updateHostAvatarBadge(name = '') {
+  const clean = String(name || '').trim();
+  const initials = clean
+    ? clean.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('')
+    : 'H';
+  $('hostAvatarBadge').textContent = initials || 'H';
+}
+
 function syncRoleIdentityUI(isHost, hostName = '') {
   const badge = $('roleBadge');
   const hostPill = $('hostIdentityBadge');
   if (isHost) {
     badge.classList.add('hidden');
     const cleanHost = (hostName || $('hostName').value.trim() || 'Host').trim();
-    hostPill.textContent = `Host ${cleanHost}`;
+    const displayHost = cleanHost.toLowerCase() === 'host' ? 'Host' : `Host ${cleanHost}`;
+    hostPill.textContent = displayHost;
     hostPill.classList.remove('hidden');
+    updateHostAvatarBadge(cleanHost);
   } else {
     hostPill.classList.add('hidden');
     badge.textContent = 'RECEIVER';
@@ -2056,7 +2066,13 @@ $('modalCopyBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget
 (() => {
   const savedHost = localStorage.getItem('wavejam_host_name');
   const savedListener = localStorage.getItem('wavejam_listener_name');
-  if (savedHost) $('hostName').value = savedHost;
+  const isLegacyDefaultHost = savedHost && savedHost.trim().toLowerCase() === 'dj host';
+  if (savedHost && !isLegacyDefaultHost) {
+    $('hostName').value = savedHost;
+    updateHostAvatarBadge(savedHost);
+  } else if (isLegacyDefaultHost) {
+    localStorage.removeItem('wavejam_host_name');
+  }
   if (savedListener) $('listenerNameInput').value = savedListener;
 
   const params = new URLSearchParams(location.search);

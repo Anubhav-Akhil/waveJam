@@ -259,7 +259,7 @@ export class RoomManager {
     }
 
     const targetLatencyMs = clampNumber(msg.targetLatencyMs, 60, 2000, 120);
-    const hostName = sanitizeText(msg.name, 28, 'DJ Host');
+    const hostName = sanitizeText(msg.name, 28, 'Host');
     const hasCustomName = typeof msg.name === 'string' && Boolean(sanitizeText(msg.name, 28, ''));
     const defaultTitle = hasCustomName ? `${hostName}'s Jam` : `Jam ${code}`;
     const hostToken = crypto.randomBytes(12).toString('hex');
@@ -323,7 +323,7 @@ export class RoomManager {
       const meta = this.clientMeta.get(client.id);
       meta.roomCode = code;
       meta.role = 'host';
-      meta.name = sanitizeText(msg.name, 28, 'DJ Host');
+      meta.name = sanitizeText(msg.name, 28, 'Host');
       meta.deviceType = sanitizeText(msg.deviceType, 16, 'desktop');
       meta.stats.status = room.streamConfig.active ? 'broadcasting' : 'ready';
 
@@ -621,7 +621,7 @@ export class RoomManager {
     return {
       code: room.code,
       title: room.title,
-      hostName: room.hostName || 'DJ Host',
+      hostName: room.hostName || 'Host',
       hostId: room.hostId,
       targetLatencyMs: room.targetLatencyMs,
       masterVolume: room.masterVolume,

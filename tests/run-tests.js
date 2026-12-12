@@ -786,10 +786,14 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'app.js'), 'utf8');
     const stylesCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles.css'), 'utf8');
-    assert.match(html, /\/styles\.css\?v=19/);
-    assert.match(html, /\/js\/app\.js\?v=19/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=19/);
-    assert.match(appJs, /\.\/qr-scanner\.js\?v=19/);
+    const roomsJs = fs.readFileSync(path.join(process.cwd(), 'server', 'rooms.js'), 'utf8');
+    assert.match(html, /\/styles\.css\?v=20/);
+    assert.match(html, /\/js\/app\.js\?v=20/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=20/);
+    assert.match(appJs, /\.\/qr-scanner\.js\?v=20/);
+    assert.equal(html.includes('DJ Host'), false);
+    assert.equal(appJs.includes("'DJ Host'"), false);
+    assert.equal(roomsJs.includes('DJ Host'), false);
     assert.match(html, /id="hostIdentityBadge"/);
     assert.match(appJs, /syncRoleIdentityUI/);
     assert.equal(html.includes('topQrShortcut'), false);
