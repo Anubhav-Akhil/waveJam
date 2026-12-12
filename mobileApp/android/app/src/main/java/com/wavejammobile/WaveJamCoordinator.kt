@@ -64,14 +64,14 @@ class WaveJamCoordinator(
   private var lastAdaptAt = 0L
   private var lastRttEmitAt = 0L
 
-  val clockSync = ClockSyncClient { clientSendMs ->
+  val clockSync: ClockSyncClient = ClockSyncClient { clientSendMs ->
     val msg = JSONObject()
     msg.put("type", "sync:ping")
     msg.put("clientSendMs", clientSendMs)
     sendJson(msg)
   }
 
-  val player = WaveJamPlayerEngine(
+  val player: WaveJamPlayerEngine = WaveJamPlayerEngine(
     clockSync = clockSync,
     onStats = { status, errMs, bufMs ->
       emitEvent("wj:telemetry", mapOf(
