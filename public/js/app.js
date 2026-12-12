@@ -1,9 +1,9 @@
-import { ClockSync } from './clock-sync.js?v=10';
-import { AudioCaptureEngine } from './capture-engine.js?v=10';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=10';
-import { SyncPlayerEngine } from './player-engine.js?v=10';
-import { renderQrSvg } from './qrcode.js?v=10';
-import { AudioVisualizer } from './visualizer.js?v=10';
+import { ClockSync } from './clock-sync.js?v=11';
+import { AudioCaptureEngine } from './capture-engine.js?v=11';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=11';
+import { SyncPlayerEngine } from './player-engine.js?v=11';
+import { renderQrSvg } from './qrcode.js?v=11';
+import { AudioVisualizer } from './visualizer.js?v=11';
 
 const $ = (id) => document.getElementById(id);
 
@@ -60,11 +60,29 @@ function isPublicInternetUrl(urlStr) {
   }
 }
 
-const isMobile = /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+const isMobile =
+  /android|iphone|ipad|ipod|tablet|kindle|silk|playbook/i.test(navigator.userAgent || '') ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+  (window.innerWidth <= 1024 && ('ontouchstart' in window || navigator.maxTouchPoints > 0));
 
 function applyTheme(mode) {
-  document.body.classList.toggle('theme-host', mode === 'host');
-  document.body.classList.toggle('theme-receiver', mode === 'receiver');
+  const isHostTheme = mode === 'host';
+  document.documentElement.classList.toggle('theme-host', isHostTheme);
+  document.documentElement.classList.toggle('theme-receiver', !isHostTheme);
+  document.body.classList.toggle('theme-host', isHostTheme);
+  document.body.classList.toggle('theme-receiver', !isHostTheme);
+}
+
+function persistActiveSession(session) {
+  try {
+    if (session) {
+      sessionStorage.setItem('wavejam_active_session', JSON.stringify(session));
+    } else {
+      sessionStorage.removeItem('wavejam_active_session');
+    }
+  } catch {
+    // ignore storage limits
+  }
 }
 
 // Core Engines
@@ -123,12 +141,17 @@ function connectWebSocket() {
   ws.binaryType = 'arraybuffer';
   state.ws = ws;
 
-  setConnectionPill('connecting', 'Connecting…');
+  setConnectionPill(
+    'connecting',
+    state.desiredSession?.roomCode ? `Rejoining ${state.desiredSession.roomCode}…` : 'Connecting…'
+  );
 
   ws.addEventListener('open', () => {
     state.wsBackoffMs = 1800;
     if (state.room) {
       setConnectionPill('connected', 'Connected');
+    } else if (state.desiredSession?.roomCode) {
+      setConnectionPill('connecting', `Rejoining ${state.desiredSession.roomCode}…`);
     } else {
       setConnectionPill('hidden', '');
     }
@@ -209,8 +232,12 @@ function handleServerMessage(msg) {
           codec: $('hostLiveCodec').value,
           targetLatencyMs: msg.room.targetLatencyMs || 120,
         };
+        persistActiveSession(state.desiredSession);
         if (captureEngine.isCapturing) {
           broadcastCurrentStreamConfig();
+        } else if (msg.room?.streamConfig?.active) {
+          // Host refreshed browser page -> notify room previous capture stopped
+          sendJson({ type: 'host:stream-stop' });
         }
       } else {
         state.desiredSession = {
@@ -219,6 +246,7 @@ function handleServerMessage(msg) {
           name: $('listenerNameInput').value.trim() || (isMobile ? 'Phone Speaker' : 'Laptop Speaker'),
           deviceType: isMobile ? 'mobile' : 'desktop',
         };
+        persistActiveSession(state.desiredSession);
       }
       enterRoomUI();
       break;
@@ -230,6 +258,7 @@ function handleServerMessage(msg) {
 
     case 'room:left':
       state.desiredSession = null;
+      persistActiveSession(null);
       if (state.room) {
         leaveRoomCleanup();
       }
@@ -238,6 +267,7 @@ function handleServerMessage(msg) {
     case 'room:disbanded': {
       const disbandedMsg = msg.message || 'This room has been disbanded by the host.';
       state.desiredSession = null;
+      persistActiveSession(null);
       leaveRoomCleanup({ targetTab: 'home' });
       showBanner(`${disbandedMsg} Choose Home or Join Another Room.`, 'info');
       openDisbandedModal(disbandedMsg);
@@ -247,6 +277,8 @@ function handleServerMessage(msg) {
     case 'room:error':
       if (msg.code === 'ROOM_NOT_FOUND' && !state.room) {
         state.desiredSession = null;
+        persistActiveSession(null);
+        setConnectionPill('hidden', '');
       }
       showBanner(msg.message || 'Room error');
       break;
@@ -355,14 +387,14 @@ function enterRoomUI() {
     history.replaceState({ wavejamRoom: state.room.code }, '', url.toString());
   }
 
+  applyTheme(isMobile ? 'receiver' : 'host');
+
   if (state.role === 'host') {
-    applyTheme('host');
     $('hostDeck').classList.remove('hidden');
     $('playerDeck').classList.toggle('hidden', !state.hostMonitorEnabled);
     $('receiverTransportRow').classList.add('hidden');
     $('hostBottomDock').classList.remove('hidden');
   } else {
-    applyTheme('receiver');
     $('hostDeck').classList.add('hidden');
     $('playerDeck').classList.remove('hidden');
     $('receiverTransportRow').classList.remove('hidden');
@@ -381,7 +413,8 @@ function enterRoomUI() {
     playerEngine.setDeviceTrim(savedTrim);
   }
 
-  const savedVol = Number(localStorage.getItem('wavejam_volume'));
+  const rawVol = localStorage.getItem('wavejam_volume');
+  const savedVol = rawVol === null ? NaN : Number(rawVol);
   const vol = Number.isFinite(savedVol) && savedVol >= 0 ? Math.min(2.5, savedVol) : 1.4;
   $('volSlider').value = String(vol);
   $('volVal').textContent = `${Math.round(vol * 100)}%`;
@@ -474,7 +507,7 @@ function updateRoomStateUI() {
 
   const isHost = state.room.hostId === state.clientId;
   state.role = isHost ? 'host' : 'listener';
-  applyTheme(isHost ? 'host' : 'receiver');
+  applyTheme(isMobile ? 'receiver' : 'host');
   $('roleBadge').textContent = isHost ? 'HOST' : 'RECEIVER';
   $('roleBadge').className = `badge ${isHost ? 'badge-dark' : 'badge-outline'}`;
   $('hostDeck').classList.toggle('hidden', !isHost);
@@ -661,9 +694,8 @@ function resolveInitialCodecChoice(selection) {
     return selection;
   }
   const rtt = clockSync.rttMs || 0;
-  if (rtt >= 280) return 'adpcm-ultra';
-  if (rtt >= 170) return 'adpcm-low';
-  if (rtt >= 95) return 'adpcm-eco';
+  if (rtt >= 260) return 'adpcm-low';
+  if (state.networkMode === 'online' || rtt >= 130) return 'adpcm-eco';
   return 'adpcm';
 }
 
@@ -942,15 +974,52 @@ function updateOnlineUI() {
   }
 }
 
+function updateHostGuides(isOnline) {
+  if (isOnline) {
+    $('hostGuideBadge').textContent = 'Online Anywhere (4G/5G)';
+    $('hostGuideTitle').innerHTML = '<strong>Online</strong> broadcast setup';
+    $('hostGuideList').innerHTML = `
+      <li><strong>No Same Wi-Fi Needed:</strong> Listeners can join on 4G/5G mobile data or any remote Wi-Fi network.</li>
+      <li><strong>Online Buffer &amp; Bitrate:</strong> Uses <code>Smart Auto</code> (206k→77k) and <code>400ms</code> buffer to absorb internet &amp; mobile ping cleanly.</li>
+      <li><strong>Public Invite Link:</strong> Click <em>QR</em> inside your room to share the live <code>https://</code> invite link or QR code.</li>
+    `;
+    $('roomGuideTitle').textContent = 'Online Broadcast Setup (4G / 5G / Remote):';
+    $('roomGuideList').innerHTML = `
+      <li>Click <b>Whole Device Audio</b> or <b>Browser Tab (Echo-Free)</b> above to share audio.</li>
+      <li>Open <b>QR</b> (bottom bar or header) and make sure <b>Online Anywhere</b> is active.</li>
+      <li>If remote phones report >200ms ping, keep <b>Room Buffer</b> around <b>400ms–500ms</b> below.</li>
+    `;
+    $('roomGuideTip').innerHTML =
+      'Online tip: Use <b>Browser Tab (Echo-Free)</b> or headphones if any listener is physically in the same room with you.';
+  } else {
+    $('hostGuideBadge').textContent = 'Same Wi-Fi Setup';
+    $('hostGuideTitle').innerHTML = '<strong>Before</strong> you broadcast';
+    $('hostGuideList').innerHTML = `
+      <li><strong>Same Wi-Fi Network:</strong> Keep your laptop and listener phones on the same Wi-Fi or mobile hotspot (<code>120ms</code> tight sync).</li>
+      <li><strong>Whole Device / Tab Audio:</strong> Use Chrome or Edge on PC, choose <em>Entire Screen + Share System Audio</em>, or <em>Browser Tab (Echo-Free)</em> in the same room.</li>
+      <li><strong>Master Volume Key:</strong> Once live, control volume across every connected phone and speaker together from Host Studio.</li>
+    `;
+    $('roomGuideTitle').textContent = 'How to capture Whole Device Audio (Windows Chrome / Edge):';
+    $('roomGuideList').innerHTML = `
+      <li>Click <b>Whole Device Audio</b> above.</li>
+      <li>Choose <b>Entire Screen</b> in the browser popup.</li>
+      <li>Turn ON <b>"Also share system audio"</b> at the bottom, then click <b>Share</b>.</li>
+    `;
+    $('roomGuideTip').innerHTML =
+      'Same-room speaker tip: Keep Windows volume high (70–100%) and use headphones or <b>Browser Tab (Echo-Free)</b> for YT Music / YouTube / Spotify Web so even the host laptop syncs cleanly.';
+  }
+}
+
 function setNetworkMode(mode, { applyPresets = true, manageTunnel = false } = {}) {
   state.networkMode = mode === 'online' ? 'online' : 'wifi';
   const isOnline = state.networkMode === 'online';
 
   $('onlineSetupBox').classList.toggle('hidden', !isOnline);
+  updateHostGuides(isOnline);
 
   if (applyPresets) {
     const codec = isOnline ? 'auto' : 'adpcm';
-    const lat = isOnline ? '260' : '120';
+    const lat = isOnline ? '400' : '120';
     $('hostInitCodec').value = codec;
     $('hostLiveCodec').value = codec;
     $('hostInitLatency').value = lat;
@@ -1176,12 +1245,25 @@ $('joinRoomForm').addEventListener('submit', (e) => {
   });
 });
 
-function openCloseRoomModal() {
+function openExitConfirmModal() {
   if (!state.room) return;
-  const others = Math.max(0, (state.room.members?.length || 1) - 1);
-  $('closeRoomSummary').textContent = others > 0
-    ? `Do you want to close room "${state.room.title}" (${state.room.code})? Sharing will stop and ${others} connected listener${others === 1 ? '' : 's'} will be disconnected and redirected home.`
-    : `Do you want to close and disband room "${state.room.title}" (${state.room.code})?`;
+  const titleEl = $('closeRoomModalTitle');
+  const confirmBtn = $('closeRoomConfirmBtn');
+  if (state.role === 'host') {
+    const others = Math.max(0, (state.room.members?.length || 1) - 1);
+    titleEl.innerHTML = '<strong>Close</strong> Jam Room?';
+    $('closeRoomSummary').textContent = others > 0
+      ? `Do you want to close room "${state.room.title}" (${state.room.code})? Sharing will stop and ${others} connected listener${others === 1 ? '' : 's'} will be disconnected and redirected home.`
+      : `Do you want to close and disband room "${state.room.title}" (${state.room.code})?`;
+    confirmBtn.textContent = 'Close Room';
+    confirmBtn.className = 'btn btn-sm btn-danger btn-pill';
+  } else {
+    titleEl.innerHTML = '<strong>Leave</strong> Jam Room?';
+    $('closeRoomSummary').textContent =
+      `Do you want to exit room "${state.room.title}" (${state.room.code}) and stop synced audio on this device?`;
+    confirmBtn.textContent = 'Leave Room';
+    confirmBtn.className = 'btn btn-sm btn-primary btn-pill';
+  }
   $('closeRoomModal').classList.remove('hidden');
 }
 
@@ -1189,12 +1271,19 @@ function closeCloseRoomModal() {
   $('closeRoomModal').classList.add('hidden');
 }
 
-function confirmCloseRoom() {
+function confirmExitRoom() {
   closeCloseRoomModal();
+  const wasHost = state.role === 'host';
   captureEngine.stop(null, { silentCallback: true });
   state.desiredSession = null;
-  sendJson({ type: 'room:close' });
-  leaveRoomCleanup({ targetTab: 'home' });
+  persistActiveSession(null);
+  if (wasHost) {
+    sendJson({ type: 'room:close' });
+    leaveRoomCleanup({ targetTab: 'home' });
+  } else {
+    sendJson({ type: 'room:leave' });
+    leaveRoomCleanup();
+  }
 }
 
 function openDisbandedModal(message) {
@@ -1208,11 +1297,12 @@ function closeDisbandedModal() {
 }
 
 $('leaveRoomBtn').addEventListener('click', () => {
-  if (state.role === 'host' && state.room) {
-    openCloseRoomModal();
+  if (state.room) {
+    openExitConfirmModal();
     return;
   }
   state.desiredSession = null;
+  persistActiveSession(null);
   sendJson({ type: 'room:leave' });
   leaveRoomCleanup();
 });
@@ -1220,7 +1310,7 @@ $('leaveRoomBtn').addEventListener('click', () => {
 $('closeRoomCancelBtn').addEventListener('click', closeCloseRoomModal);
 $('closeRoomCloseBtn').addEventListener('click', closeCloseRoomModal);
 $('closeRoomBackdrop').addEventListener('click', closeCloseRoomModal);
-$('closeRoomConfirmBtn').addEventListener('click', confirmCloseRoom);
+$('closeRoomConfirmBtn').addEventListener('click', confirmExitRoom);
 
 $('disbandedCloseBtn').addEventListener('click', closeDisbandedModal);
 $('disbandedBackdrop').addEventListener('click', closeDisbandedModal);
@@ -1239,16 +1329,10 @@ $('disbandedJoinBtn').addEventListener('click', () => {
 
 window.addEventListener('popstate', () => {
   if (!state.room) return;
-  if (state.role === 'host') {
-    const url = new URL(location.href);
-    url.searchParams.set('room', state.room.code);
-    history.pushState({ wavejamRoom: state.room.code }, '', url.toString());
-    openCloseRoomModal();
-  } else {
-    state.desiredSession = null;
-    sendJson({ type: 'room:leave' });
-    leaveRoomCleanup();
-  }
+  const url = new URL(location.href);
+  url.searchParams.set('room', state.room.code);
+  history.pushState({ wavejamRoom: state.room.code }, '', url.toString());
+  openExitConfirmModal();
 });
 
 $('captureSystemBtn').addEventListener('click', () => {
@@ -1584,9 +1668,33 @@ $('modalCopyBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget
   if (savedListener) $('listenerNameInput').value = savedListener;
 
   const params = new URLSearchParams(location.search);
-  const urlRoom = params.get('room');
+  const urlRoom = params.get('room')?.trim().toUpperCase() || '';
   if (urlRoom) {
-    $('joinCodeInput').value = urlRoom.toUpperCase();
+    $('joinCodeInput').value = urlRoom;
+  }
+
+  // Restore active Jam Session on page refresh and reset local audio UI defaults cleanly
+  let savedSession = null;
+  try {
+    const rawSession = sessionStorage.getItem('wavejam_active_session');
+    if (rawSession) {
+      const parsed = JSON.parse(rawSession);
+      if (parsed?.roomCode && (!urlRoom || parsed.roomCode === urlRoom)) {
+        savedSession = parsed;
+      }
+    }
+  } catch {
+    // ignore corrupted storage
+  }
+
+  if (savedSession) {
+    state.desiredSession = savedSession;
+    localStorage.removeItem('wavejam_trim');
+    localStorage.removeItem('wavejam_volume');
+    $('volSlider').value = '1.4';
+    $('volVal').textContent = '140%';
+    $('trimSlider').value = '0';
+    $('trimVal').textContent = '0ms';
   }
 
   if (isPublicInternetUrl(location.origin)) {
@@ -1595,9 +1703,9 @@ $('modalCopyBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget
     setNetworkMode('wifi', { applyPresets: true });
   }
 
-  const startInReceiverMode = Boolean(urlRoom || isMobile);
-  applyTheme(startInReceiverMode ? 'receiver' : 'host');
-  setLobbyTab(startInReceiverMode ? 'join' : 'home');
+  // Strictly enforce Light UI on phones/tablets and Dark UI on PCs/desktops (zero flash)
+  applyTheme(isMobile ? 'receiver' : 'host');
+  setLobbyTab(isMobile || urlRoom ? 'join' : 'home');
 
   $('chatLog').innerHTML = '<div class="chat-empty">Say hello to everyone in the jam!</div>';
   connectWebSocket();

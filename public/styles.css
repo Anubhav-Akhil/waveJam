@@ -9,6 +9,7 @@
   --radius: 20px;
 }
 
+html.theme-host,
 body.theme-host {
   --bg: #121213;
   --surface: #1b1b1e;
@@ -27,6 +28,7 @@ body.theme-host {
   --ring-color: #ffffff;
 }
 
+html.theme-receiver,
 body.theme-receiver {
   --bg: #ecece8;
   --surface: #f5f5f2;

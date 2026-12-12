@@ -740,13 +740,24 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.ok(strokes.length >= 3, `Expected at least 3 wave strokes, got ${strokes.length}`);
     assert.equal(curves, viz.wavePoints * 3);
 
-    // Cache-bust query consistency check & topbar QR removal check
+    // Cache-bust query consistency, zero-flash theme, exit confirm, guides & refresh session checks
     const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'app.js'), 'utf8');
-    assert.match(html, /\/styles\.css\?v=10/);
-    assert.match(html, /\/js\/app\.js\?v=10/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=10/);
+    const stylesCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles.css'), 'utf8');
+    assert.match(html, /\/styles\.css\?v=11/);
+    assert.match(html, /\/js\/app\.js\?v=11/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=11/);
     assert.equal(html.includes('topQrShortcut'), false);
+    assert.match(html, /__WAVEJAM_THEME__/);
+    assert.match(html, /hostGuideTitle/);
+    assert.match(html, /roomGuideTitle/);
+    assert.match(html, /400ms/);
+    assert.match(stylesCss, /html\.theme-receiver,\s*body\.theme-receiver/);
+    assert.match(stylesCss, /html\.theme-host,\s*body\.theme-host/);
+    assert.match(appJs, /openExitConfirmModal/);
+    assert.match(appJs, /wavejam_active_session/);
+    assert.match(appJs, /updateHostGuides/);
+    assert.match(appJs, /rawVol === null \? NaN : Number\(rawVol\)/);
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;

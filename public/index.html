@@ -7,9 +7,26 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
-  <link rel="stylesheet" href="/styles.css?v=10" />
+  <script>
+    (function () {
+      var ua = navigator.userAgent || '';
+      var isPortable = /android|iphone|ipad|ipod|tablet|kindle|silk|playbook/i.test(ua)
+        || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+        || (window.innerWidth <= 1024 && ('ontouchstart' in window || navigator.maxTouchPoints > 0));
+      var cls = isPortable ? 'theme-receiver' : 'theme-host';
+      document.documentElement.classList.add(cls);
+      window.__WAVEJAM_THEME__ = cls;
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css?v=11" />
 </head>
 <body class="theme-host">
+  <script>
+    if (window.__WAVEJAM_THEME__ === 'theme-receiver') {
+      document.body.classList.remove('theme-host');
+      document.body.classList.add('theme-receiver');
+    }
+  </script>
   <!-- Subtle Scalloped Editorial Line Art Backdrop (Receiver Theme) -->
   <div class="ambient-bg" aria-hidden="true">
     <svg class="bg-scallop bg-scallop-1" viewBox="0 0 200 200" fill="none">
@@ -167,7 +184,7 @@
             <button class="arvo-filter-pill preset-codec-pill" data-codec="adpcm-ultra" type="button">Ultra-Slow 77k Mono</button>
             <button class="arvo-filter-pill preset-codec-pill" data-codec="pcm16" type="button">Hi-Fi PCM 1.5M</button>
             <button class="arvo-filter-pill active preset-lat-pill" data-latency="120" type="button">120ms Tight Sync</button>
-            <button class="arvo-filter-pill preset-lat-pill" data-latency="260" type="button">260ms Mobile / Wi-Fi</button>
+            <button class="arvo-filter-pill preset-lat-pill" data-latency="400" type="button">400ms Online / 4G-5G</button>
             <button class="arvo-filter-pill preset-lat-pill" data-latency="700" type="button">700ms Slow Internet</button>
           </div>
         </div>
@@ -230,9 +247,9 @@
                   <span>Sync Buffer</span>
                   <select id="hostInitLatency">
                     <option value="80">80ms (Ultra-Low Latency)</option>
-                    <option value="120" selected>120ms (Tight Sync Default)</option>
+                    <option value="120" selected>120ms (Tight Sync Wi-Fi)</option>
                     <option value="260">260ms (Stable Wi-Fi)</option>
-                    <option value="450">450ms (Mobile Data / Hotspot)</option>
+                    <option value="400">400ms (Online / Mobile Data)</option>
                     <option value="700">700ms (Very Slow Internet)</option>
                   </select>
                 </label>
@@ -246,12 +263,12 @@
 
           <!-- Broadcast Guide Card -->
           <aside class="card lobby-info-card">
-            <span class="badge badge-dark">Host Setup Tips</span>
-            <h3><strong>Before</strong> you broadcast</h3>
-            <ul class="info-list">
-              <li><strong>Whole Device Audio:</strong> Open on <code>localhost:3000</code> in Chrome or Edge, select <em>Entire Screen</em>, and enable <em>"Also share system audio"</em>.</li>
-              <li><strong>Echo-Free Same Room:</strong> If your laptop and phones are in the same room, use <em>Browser Tab (Echo-Free)</em> for YT Music / YouTube / Spotify Web, or plug in headphones.</li>
-              <li><strong>Master Volume Key:</strong> Once live, use the Host Studio or floating bottom dock slider to control volume across every connected device together.</li>
+            <span id="hostGuideBadge" class="badge badge-dark">Same Wi-Fi Setup</span>
+            <h3 id="hostGuideTitle"><strong>Before</strong> you broadcast</h3>
+            <ul id="hostGuideList" class="info-list">
+              <li><strong>Same Wi-Fi Network:</strong> Keep your laptop and listener phones on the same Wi-Fi or mobile hotspot (<code>120ms</code> tight sync).</li>
+              <li><strong>Whole Device / Tab Audio:</strong> Use Chrome or Edge on PC, choose <em>Entire Screen + Share System Audio</em>, or <em>Browser Tab (Echo-Free)</em> in the same room.</li>
+              <li><strong>Master Volume Key:</strong> Once live, control volume across every connected phone and speaker together from Host Studio.</li>
             </ul>
           </aside>
         </div>
@@ -417,13 +434,13 @@
 
             <!-- Capture Guide / Active Controls -->
             <div id="captureGuideBox" class="guide-box">
-              <strong>How to capture Whole Device Audio (Windows Chrome / Edge):</strong>
-              <ol>
+              <strong id="roomGuideTitle">How to capture Whole Device Audio (Windows Chrome / Edge):</strong>
+              <ol id="roomGuideList">
                 <li>Click <b>Whole Device Audio</b> above.</li>
                 <li>Choose <b>Entire Screen</b> in the browser popup.</li>
                 <li>Turn ON <b>"Also share system audio"</b> at the bottom, then click <b>Share</b>.</li>
               </ol>
-              <p class="muted tiny">
+              <p id="roomGuideTip" class="muted tiny">
                 Same-room speaker tip: Keep Windows volume high (70–100%) and use headphones or <b>Browser Tab (Echo-Free)</b> for YT Music / YouTube / Spotify Web so even the host laptop syncs cleanly.
               </p>
             </div>
@@ -772,6 +789,6 @@
     </div>
   </div>
 
-  <script type="module" src="/js/app.js?v=10"></script>
+  <script type="module" src="/js/app.js?v=11"></script>
 </body>
 </html>
