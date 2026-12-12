@@ -813,8 +813,9 @@ select:focus {
   text-align: center;
   min-width: 0;
 }
-.room-title-row { display: inline-flex; align-items: center; justify-content: center; gap: 8px; max-width: 100%; }
-.room-title-row h2 { margin: 0; font-size: 1.08rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.room-title-row { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; max-width: 100%; }
+.room-title-row h2 { margin: 0; font-size: 1.08rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+#hostIdentityBadge { flex-shrink: 0; white-space: nowrap; }
 .room-code-row { display: flex; align-items: center; justify-content: center; gap: 7px; margin-top: 3px; font-size: 0.78rem; color: var(--muted); }
 .mono-code { font-family: var(--font-mono); font-size: 0.84rem; font-weight: 600; color: var(--ink); letter-spacing: 0.12em; }
 .mono-sm { font-family: var(--font-mono); font-size: 0.82rem; font-variant-numeric: tabular-nums; }

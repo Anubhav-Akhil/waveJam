@@ -1,10 +1,10 @@
-import { ClockSync } from './clock-sync.js?v=18';
-import { AudioCaptureEngine } from './capture-engine.js?v=18';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=18';
-import { SyncPlayerEngine } from './player-engine.js?v=18';
-import { renderQrSvg } from './qrcode.js?v=18';
-import { QrCameraScanner } from './qr-scanner.js?v=18';
-import { AudioVisualizer } from './visualizer.js?v=18';
+import { ClockSync } from './clock-sync.js?v=19';
+import { AudioCaptureEngine } from './capture-engine.js?v=19';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=19';
+import { SyncPlayerEngine } from './player-engine.js?v=19';
+import { renderQrSvg } from './qrcode.js?v=19';
+import { QrCameraScanner } from './qr-scanner.js?v=19';
+import { AudioVisualizer } from './visualizer.js?v=19';
 
 const $ = (id) => document.getElementById(id);
 
@@ -405,6 +405,21 @@ function syncRoomCardPlacement(isHost) {
   }
 }
 
+function syncRoleIdentityUI(isHost, hostName = '') {
+  const badge = $('roleBadge');
+  const hostPill = $('hostIdentityBadge');
+  if (isHost) {
+    badge.classList.add('hidden');
+    const cleanHost = (hostName || $('hostName').value.trim() || 'Host').trim();
+    hostPill.textContent = `Host ${cleanHost}`;
+    hostPill.classList.remove('hidden');
+  } else {
+    hostPill.classList.add('hidden');
+    badge.textContent = 'RECEIVER';
+    badge.className = 'badge stage-role-badge badge-outline';
+  }
+}
+
 function primeRestoredRoomUI(session) {
   if (!session) return;
   const isRestoredHost = session.role === 'host';
@@ -415,8 +430,7 @@ function primeRestoredRoomUI(session) {
 
   $('roomTitleDisplay').textContent = session.roomTitle || 'Jam Room';
   $('roomCodeDisplay').textContent = session.roomCode || '------';
-  $('roleBadge').textContent = isRestoredHost ? 'HOST' : 'RECEIVER';
-  $('roleBadge').className = `badge stage-role-badge ${isRestoredHost ? 'badge-dark' : 'badge-outline'}`;
+  syncRoleIdentityUI(isRestoredHost, session.name);
 
   syncRoomCardPlacement(isRestoredHost);
   $('hostDeck').classList.toggle('hidden', !isRestoredHost);
@@ -557,6 +571,7 @@ function leaveRoomCleanup({ targetTab = null } = {}) {
   updateHostCaptureUI(false);
 
   $('roomView').classList.add('hidden');
+  $('hostIdentityBadge').classList.add('hidden');
   $('lobbyView').classList.remove('hidden');
   $('lobbyTopNav').classList.remove('hidden');
   $('unlockGate').classList.remove('hidden');
@@ -600,8 +615,9 @@ function updateRoomStateUI() {
   state.role = isHost ? 'host' : 'listener';
   applyTheme(isMobile ? 'receiver' : 'host');
   syncRoomCardPlacement(isHost);
-  $('roleBadge').textContent = isHost ? 'HOST' : 'RECEIVER';
-  $('roleBadge').className = `badge stage-role-badge ${isHost ? 'badge-dark' : 'badge-outline'}`;
+  const members = state.room.members || [];
+  const hostMember = members.find((m) => m.role === 'host');
+  syncRoleIdentityUI(isHost, state.room.hostName || hostMember?.name || '');
   $('hostDeck').classList.toggle('hidden', !isHost);
   $('playerDeck').classList.toggle('hidden', isHost && !state.hostMonitorEnabled);
   $('receiverTransportRow').classList.toggle('hidden', isHost);
@@ -611,7 +627,6 @@ function updateRoomStateUI() {
     playerEngine.disable();
   }
 
-  const members = state.room.members || [];
   $('memberCountPill').textContent = `${members.length} online`;
 
   const roster = $('rosterList');
