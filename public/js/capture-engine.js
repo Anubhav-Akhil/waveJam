@@ -395,9 +395,9 @@ export class AudioCaptureEngine {
     limiterNode.connect(analyser);
     this.analyser = analyser;
 
-    // Chunk size ~20ms aligned to 128-sample render quanta (keeps ADPCM packets < 1 KB single MTU)
-    const raw20ms = Math.round(ctx.sampleRate * 0.02);
-    const chunkFrames = Math.max(512, Math.round(raw20ms / 128) * 128);
+    // Align chunkFrames cleanly to 128-sample render quanta AND multiples of 2 & 3 (768 = 128 * 6 -> 16ms @ 48kHz)
+    // so downsamplers (2x, 3x) never truncate fractional samples at 44.1kHz or 48kHz.
+    const chunkFrames = 768;
 
     // Silent sink keeps Web Audio graph (including analyser) pulling without playing un-synced audio directly
     const silentGain = ctx.createGain();
@@ -453,7 +453,8 @@ export class AudioCaptureEngine {
     if (!this.isCapturing) return;
 
     const chunkDurMs = (frameCount / this.sampleRate) * 1000;
-    const measuredStartMs = this.clockSync.nowServerMs() - chunkDurMs;
+    const captureBaseLatMs = Math.min(35, Math.max(0, (this.audioCtx?.baseLatency || 0) * 1000));
+    const measuredStartMs = this.clockSync.nowServerMs() - chunkDurMs - captureBaseLatMs;
 
     if (this.captureOriginServerMs === null) {
       this.captureOriginServerMs = measuredStartMs;

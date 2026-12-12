@@ -58,7 +58,7 @@ class WaveJamCoordinator(
   @Volatile var effectiveCodec: String = "adpcm"
   @Volatile var autoAdaptMode: Boolean = false
   @Volatile var currentGeneration: Int = 1
-  @Volatile var targetLatencyMs: Int = 120
+  @Volatile var targetLatencyMs: Int = 80
 
   private var lastPoorNetworkAt = 0L
   private var lastAdaptAt = 0L

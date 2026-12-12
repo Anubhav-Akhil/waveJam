@@ -14,6 +14,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
+import android.media.AudioTimestamp
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -256,7 +257,7 @@ class WaveJamCaptureService : Service() {
 
     WaveJamCoordinator.shared?.onCaptureStarted(sourceType, title, sampleRate)
 
-    val chunkFrames = 960 // 20ms @ 48kHz
+    val chunkFrames = 480 // 10ms @ 48kHz (divides cleanly by 1, 2, and 3 for ADPCM profiles)
     val readBuf = ShortArray(chunkFrames * channels)
     val stereoInterleaved = ShortArray(chunkFrames * 2)
 
@@ -269,6 +270,7 @@ class WaveJamCaptureService : Service() {
       var originServerMs: Double? = null
       var totalSrcFrames = 0L
       var lastLevelEmit = 0L
+      val recTs = AudioTimestamp()
 
       while (capturing.get()) {
         val readShorts = record.read(readBuf, 0, readBuf.size)
@@ -286,16 +288,42 @@ class WaveJamCaptureService : Service() {
         }
 
         val c = WaveJamCoordinator.shared ?: continue
-        val clockNowMs = c.clockSync.nowServerMs()
-        if (originServerMs == null) {
-          originServerMs = clockNowMs
+        val monoNowMs = System.nanoTime() / 1_000_000.0
+        val clockNowMs = monoNowMs + c.clockSync.offsetMs
+        val chunkDurMs = (framesRead * 1000.0) / sampleRate
+        val hasRecTs = try {
+          record.getTimestamp(recTs, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS && recTs.nanoTime > 0L
+        } catch (_: Exception) {
+          false
+        }
+        val measuredStartMs = if (hasRecTs) {
+          val tsMonoMs = recTs.nanoTime / 1_000_000.0
+          val frameDiffMs = ((totalSrcFrames - recTs.framePosition) * 1000.0) / sampleRate
+          val candMonoMs = tsMonoMs + frameDiffMs
+          if (abs(candMonoMs - (monoNowMs - chunkDurMs)) < 250.0) {
+            candMonoMs + c.clockSync.offsetMs
+          } else {
+            clockNowMs - chunkDurMs - 18.0
+          }
+        } else {
+          clockNowMs - chunkDurMs - 18.0
+        }
+
+        var baseOrigin = originServerMs
+        if (baseOrigin == null) {
+          baseOrigin = measuredStartMs
+          originServerMs = baseOrigin
           totalSrcFrames = 0L
         }
-        val expectedTs = originServerMs + (totalSrcFrames * 1000.0) / sampleRate
-        if (abs(clockNowMs - expectedTs) > 85.0) {
-          originServerMs = clockNowMs - (totalSrcFrames * 1000.0) / sampleRate
+        val expectedTs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate
+        val driftMs = measuredStartMs - expectedTs
+        baseOrigin = if (abs(driftMs) > 120.0) {
+          measuredStartMs - (totalSrcFrames * 1000.0) / sampleRate
+        } else {
+          baseOrigin + driftMs * 0.015
         }
-        val chunkCaptureServerMs = originServerMs + (totalSrcFrames * 1000.0) / sampleRate
+        originServerMs = baseOrigin
+        val chunkCaptureServerMs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate
         totalSrcFrames += framesRead
 
         val profile = JamProtocol.getProfile(c.effectiveCodec)

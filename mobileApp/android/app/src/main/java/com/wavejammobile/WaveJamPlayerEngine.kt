@@ -33,7 +33,7 @@ class WaveJamPlayerEngine(
 ) {
   companion object {
     const val OUTPUT_SAMPLE_RATE = 48000
-    const val BLOCK_FRAMES = 256
+    const val BLOCK_FRAMES = 192
   }
 
   private val queue = ConcurrentLinkedDeque<JamProtocol.DecodedPacket>()
@@ -68,6 +68,9 @@ class WaveJamPlayerEngine(
   private var totalFramesWritten: Long = 0L
   private var lastStatsReportMs: Long = 0L
   private var lastLevelsReportMs: Long = 0L
+  private var fadeSamplesRemaining: Int = 0
+  private val fadeTotalSamples: Int = 480
+  private var holdFramesRemaining: Int = 0
 
   // 3-band Biquad EQ state (stereo)
   private var eqBassDb: Float = 0f
@@ -111,6 +114,8 @@ class WaveJamPlayerEngine(
     filteredErrorMs = 0.0
     pitchLocked = false
     wasUnderrun = true
+    fadeSamplesRemaining = 0
+    holdFramesRemaining = 0
     latestBufferedMs = 0.0
     latestSyncErrorMs = 0.0
     latestStatus = if (enabledFlag.get()) "waiting" else "waiting"
@@ -310,6 +315,25 @@ class WaveJamPlayerEngine(
     outL.fill(0f)
     outR.fill(0f)
 
+    if (holdFramesRemaining > 0) {
+      val holdNow = min(BLOCK_FRAMES, holdFramesRemaining)
+      holdFramesRemaining -= holdNow
+      var fadeL = lastOutL
+      var fadeR = lastOutR
+      for (i in 0 until holdNow) {
+        fadeL *= 0.88f
+        fadeR *= 0.88f
+        outL[i] = fadeL
+        outR[i] = fadeR
+      }
+      lastOutL = fadeL
+      lastOutR = fadeR
+      latestBufferedMs = computeBufferedMs()
+      latestSyncErrorMs = 0.0
+      latestStatus = "synced"
+      return
+    }
+
     if (currPacket == null && queue.isEmpty()) {
       latestStatus = "waiting"
       latestBufferedMs = 0.0
@@ -327,7 +351,7 @@ class WaveJamPlayerEngine(
       while (true) {
         val head = queue.peekFirst() ?: break
         val headDurMs = (head.frameCount * 1000.0) / head.sampleRate
-        if (head.captureServerTimeMs + headDurMs < desiredCaptureMs - 20.0) {
+        if (head.captureServerTimeMs + headDurMs < desiredCaptureMs - 15.0) {
           queue.pollFirst()
         } else {
           break
@@ -342,7 +366,7 @@ class WaveJamPlayerEngine(
       }
 
       val leadMs = first.captureServerTimeMs - desiredCaptureMs
-      if (leadMs > 8.0) {
+      if (leadMs > 4.0) {
         // Not time yet — hold inside pre-roll buffer until exact moment!
         latestStatus = "buffering"
         latestBufferedMs = computeBufferedMs()
@@ -354,9 +378,10 @@ class WaveJamPlayerEngine(
       val offsetFrames = max(0.0, (-leadMs) * popped.sampleRate / 1000.0)
       currPos = min((popped.frameCount - 1).toDouble(), offsetFrames)
       wasUnderrun = false
-      pitchLocked = false
+      pitchLocked = true
       speedRatio = 1.0
       filteredErrorMs = 0.0
+      fadeSamplesRemaining = fadeTotalSamples
     }
 
     var pkt = currPacket ?: return
@@ -368,18 +393,64 @@ class WaveJamPlayerEngine(
     latestSyncErrorMs = rawErrorMs
     latestBufferedMs = computeBufferedMs()
 
-    if (abs(rawErrorMs) > 65.0) {
-      // Snap cleanly on big discontinuity
-      wasUnderrun = true
-      renderBlock(outL, outR, speakerOutServerMs)
+    if (rawErrorMs > 22.0) {
+      // Playing behind target: snap cleanly forward inside buffered packets instead of distorting pitch
+      var targetPkt: JamProtocol.DecodedPacket? = pkt
+      var snapped = false
+      while (targetPkt != null) {
+        val endMs = targetPkt.captureServerTimeMs + (targetPkt.frameCount * 1000.0) / targetPkt.sampleRate
+        if (endMs > desiredCaptureMs) {
+          currPacket = targetPkt
+          currPos = max(0.0, (desiredCaptureMs - targetPkt.captureServerTimeMs) * targetPkt.sampleRate / 1000.0)
+          currPos = min((targetPkt.frameCount - 1).toDouble(), currPos)
+          fadeSamplesRemaining = fadeTotalSamples
+          filteredErrorMs = 0.0
+          speedRatio = 1.0
+          pitchLocked = true
+          latestSyncErrorMs = 0.0
+          latestStatus = "synced"
+          pkt = targetPkt
+          snapped = true
+          break
+        }
+        targetPkt = queue.pollFirst()
+      }
+      if (!snapped) {
+        currPacket = null
+        wasUnderrun = true
+        fadeSamplesRemaining = fadeTotalSamples
+        latestStatus = "buffering"
+        return
+      }
+    } else if (rawErrorMs < -22.0) {
+      // Playing early: fade cleanly to silence and hold for exact delta instead of slowing playback down
+      val rawHold = ((-rawErrorMs * OUTPUT_SAMPLE_RATE) / 1000.0).roundToInt()
+      val alignedBlocks = ((rawHold + BLOCK_FRAMES / 2) / BLOCK_FRAMES).coerceAtLeast(1)
+      holdFramesRemaining = ((alignedBlocks - 1) * BLOCK_FRAMES).coerceAtLeast(0).coerceAtMost(OUTPUT_SAMPLE_RATE * 2)
+      var fadeL = lastOutL
+      var fadeR = lastOutR
+      for (i in 0 until BLOCK_FRAMES) {
+        fadeL *= 0.88f
+        fadeR *= 0.88f
+        outL[i] = fadeL
+        outR[i] = fadeR
+      }
+      lastOutL = fadeL
+      lastOutR = fadeR
+      fadeSamplesRemaining = fadeTotalSamples
+      filteredErrorMs = 0.0
+      speedRatio = 1.0
+      pitchLocked = true
+      latestSyncErrorMs = 0.0
+      latestStatus = "synced"
       return
     }
 
     filteredErrorMs = filteredErrorMs * 0.90 + rawErrorMs * 0.10
     val errMag = abs(filteredErrorMs)
     if (pitchLocked) {
-      if (errMag > 4.0) pitchLocked = false
-    } else if (errMag <= 1.8) {
+      if (errMag > 4.2) pitchLocked = false
+    } else if (errMag <= 2.0) {
       pitchLocked = true
     }
 
@@ -388,7 +459,8 @@ class WaveJamPlayerEngine(
       1.0
     } else {
       latestStatus = if (abs(rawErrorMs) <= 12.0) "synced" else "syncing"
-      val adj = (filteredErrorMs * 0.00095).coerceIn(-0.012, 0.012)
+      // Strictly inaudible ±0.28% micro-drift trim (<5 cents)
+      val adj = (filteredErrorMs * 0.00035).coerceIn(-0.0028, 0.0028)
       1.0 + adj
     }
 
@@ -400,9 +472,8 @@ class WaveJamPlayerEngine(
     val step = baseRatio * speedRatio
 
     for (i in 0 until BLOCK_FRAMES) {
-      while (currPos >= pkt.frameCount - 1) {
-        val prevLastL = pkt.left[pkt.frameCount - 1]
-        val prevLastR = pkt.right[pkt.frameCount - 1]
+      while (currPos >= pkt.frameCount) {
+        currPos -= pkt.frameCount
         val next = queue.pollFirst()
         if (next == null) {
           // Soft fade out on brief gap
@@ -418,23 +489,39 @@ class WaveJamPlayerEngine(
           lastOutR = fadeR
           currPacket = null
           wasUnderrun = true
+          fadeSamplesRemaining = fadeTotalSamples
           latestStatus = "buffering"
           return
         }
-        currPos -= (pkt.frameCount - 1)
         pkt = next
         currPacket = next
-        // Tiny crossfade boundary blend to prevent clicks on packet steps
-        if (abs(prevLastL - pkt.left[0]) > 0.08f) {
-          outL[i] = (prevLastL + pkt.left[0]) * 0.5f
-          outR[i] = (prevLastR + pkt.right[0]) * 0.5f
-        }
       }
 
-      val idx = floor(currPos).toInt().coerceIn(0, pkt.frameCount - 2)
+      val idx = floor(currPos).toInt().coerceIn(0, pkt.frameCount - 1)
       val frac = (currPos - idx).toFloat().coerceIn(0f, 1f)
-      val l = pkt.left[idx] + (pkt.left[idx + 1] - pkt.left[idx]) * frac
-      val r = pkt.right[idx] + (pkt.right[idx + 1] - pkt.right[idx]) * frac
+      val nextL: Float
+      val nextR: Float
+      if (idx + 1 < pkt.frameCount) {
+        nextL = pkt.left[idx + 1]
+        nextR = pkt.right[idx + 1]
+      } else {
+        val peek = queue.peekFirst()
+        if (peek != null && peek.frameCount > 0) {
+          nextL = peek.left[0]
+          nextR = peek.right[0]
+        } else {
+          nextL = pkt.left[idx]
+          nextR = pkt.right[idx]
+        }
+      }
+      var l = pkt.left[idx] + (nextL - pkt.left[idx]) * frac
+      var r = pkt.right[idx] + (nextR - pkt.right[idx]) * frac
+      if (fadeSamplesRemaining > 0) {
+        val fg = 1f - (fadeSamplesRemaining.toFloat() / fadeTotalSamples.toFloat())
+        l *= fg
+        r *= fg
+        fadeSamplesRemaining--
+      }
       outL[i] = l
       outR[i] = r
       lastOutL = l

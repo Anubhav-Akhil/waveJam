@@ -135,7 +135,7 @@ class ScheduledAudioEngine {
 
     let syncErrorMs = (startCtxTime - curr.targetCtxTime) * 1000;
     let targetRate = 1.0;
-    const snapLimitMs = Math.max(180, Math.min(550, this.targetLatencyMs * 0.65));
+    const snapLimitMs = 22;
 
     if (Math.abs(syncErrorMs) > snapLimitMs && curr.targetCtxTime >= nowCtx + 0.015) {
       startCtxTime = curr.targetCtxTime;
@@ -146,9 +146,9 @@ class ScheduledAudioEngine {
       this.wasUnderrun = true;
       this.prevHadOverlap = false;
     } else {
-      // Smooth error with tight ±4ms hysteresis deadband so every speaker pulls
-      // strictly into < 2.5ms sync without audibly shifting pitch on jitter.
-      this.filteredErrorMs = this.filteredErrorMs * 0.85 + syncErrorMs * 0.15;
+      // Smooth error with tight hysteresis deadband & inaudible ±0.28% micro-tracking (<5 cents)
+      // so phones never bend vocals/music slower on Wi-Fi or 4G jitter.
+      this.filteredErrorMs = this.filteredErrorMs * 0.88 + syncErrorMs * 0.12;
       const errMag = Math.abs(this.filteredErrorMs);
       if (this.pitchLocked) {
         if (errMag > 4.2) this.pitchLocked = false;
@@ -160,21 +160,22 @@ class ScheduledAudioEngine {
         targetRate = 1.0;
         this.status = 'synced';
       } else {
-        const adj = Math.max(-0.009, Math.min(0.009, this.filteredErrorMs * 0.0007));
+        const adj = Math.max(-0.0028, Math.min(0.0028, this.filteredErrorMs * 0.00035));
         targetRate = 1.0 + adj;
         this.status = Math.abs(syncErrorMs) <= 12 ? 'synced' : 'syncing';
       }
     }
 
-    this.speedRatio = this.speedRatio + (targetRate - this.speedRatio) * 0.15;
-    if (this.pitchLocked && Math.abs(this.speedRatio - 1.0) < 0.0003) {
+    this.speedRatio = this.speedRatio + (targetRate - this.speedRatio) * 0.14;
+    if (this.pitchLocked && Math.abs(this.speedRatio - 1.0) < 0.0002) {
       this.speedRatio = 1.0;
     }
     const rate = this.speedRatio;
 
     const fc = curr.packet.frameCount;
     const contiguous = next.packet.seq === curr.packet.seq + 1;
-    const ov = contiguous ? Math.min(96, fc, next.packet.frameCount) : 0;
+    const needEdgeBlend = !contiguous || this.wasUnderrun || Math.abs(rate - 1.0) >= 0.0005;
+    const ov = contiguous && needEdgeBlend ? Math.min(16, fc, next.packet.frameCount) : 0;
     const bufLen = fc + ov;
 
     const audioBuf = this.audioCtx.createBuffer(2, bufLen, curr.packet.sampleRate);
@@ -184,10 +185,17 @@ class ScheduledAudioEngine {
     chL.set(curr.packet.left, 0);
     chR.set(curr.packet.right, 0);
 
-    const fadeInLen = Math.min(96, fc);
-    if (this.wasUnderrun || this.prevHadOverlap) {
+    const fadeInLen = Math.min(48, fc);
+    if (this.wasUnderrun) {
       for (let i = 0; i < fadeInLen; i++) {
         const g = i / fadeInLen;
+        chL[i] *= g;
+        chR[i] *= g;
+      }
+    } else if (this.prevHadOverlap && ov > 0) {
+      const blendInLen = Math.min(16, fc);
+      for (let i = 0; i < blendInLen; i++) {
+        const g = i / blendInLen;
         chL[i] *= g;
         chR[i] *= g;
       }
@@ -200,14 +208,16 @@ class ScheduledAudioEngine {
         chR[fc + j] = next.packet.right[j] * g;
       }
       this.prevHadOverlap = true;
-    } else {
-      const fadeOutLen = Math.min(96, fc);
+    } else if (!contiguous) {
+      const fadeOutLen = Math.min(48, fc);
       for (let j = 0; j < fadeOutLen; j++) {
         const idx = fc - fadeOutLen + j;
         const g = 1 - j / fadeOutLen;
         chL[idx] *= g;
         chR[idx] *= g;
       }
+      this.prevHadOverlap = false;
+    } else {
       this.prevHadOverlap = false;
     }
 
@@ -274,6 +284,9 @@ export class SyncPlayerEngine {
     this.eq = { ...EQ_PRESETS.flat };
 
     this.audioEpochServerMs = null;
+    this._epochUpdates = 0;
+    this._hasOutputTimestamp = false;
+    this._lastPushedHwLatMs = -1;
     this._epochTimer = null;
     this._statsTimer = null;
     this._wakeLock = null;
@@ -558,18 +571,51 @@ export class SyncPlayerEngine {
   }
 
   _getHardwareLatencyMs() {
-    if (!this.audioCtx) return 0;
+    if (!this.audioCtx || this._hasOutputTimestamp) return 0;
     const sec = this.audioCtx.outputLatency || this.audioCtx.baseLatency || 0;
-    return Math.min(120, Math.max(0, sec * 1000));
+    return Math.min(180, Math.max(0, sec * 1000));
   }
 
   _updateAudioEpoch(snap) {
     if (!this.audioCtx) return;
-    const measuredEpoch = this.clockSync.nowServerMs() - this.audioCtx.currentTime * 1000;
-    if (snap || this.audioEpochServerMs === null || Math.abs(measuredEpoch - this.audioEpochServerMs) > 160) {
+
+    // Prefer getOutputTimestamp() for exact hardware speaker playout alignment (avoids OS/Android buffer offset)
+    const perfNow = performance.now();
+    const ts =
+      typeof this.audioCtx.getOutputTimestamp === 'function'
+        ? this.audioCtx.getOutputTimestamp()
+        : null;
+    const tsValid = Boolean(
+      ts &&
+        Number.isFinite(ts.contextTime) &&
+        ts.contextTime > 0 &&
+        Number.isFinite(ts.performanceTime) &&
+        ts.performanceTime > 0 &&
+        Math.abs(ts.performanceTime - perfNow) < 1000
+    );
+
+    const prevHasTs = this._hasOutputTimestamp;
+    this._hasOutputTimestamp = tsValid;
+    const measuredEpoch = tsValid
+      ? ts.performanceTime + this.clockSync.offsetMs - ts.contextTime * 1000
+      : this.clockSync.nowServerMs() - this.audioCtx.currentTime * 1000;
+
+    this._epochUpdates++;
+    if (
+      snap ||
+      this.audioEpochServerMs === null ||
+      (tsValid && !prevHasTs) ||
+      Math.abs(measuredEpoch - this.audioEpochServerMs) > 90
+    ) {
       this.audioEpochServerMs = measuredEpoch;
     } else {
-      this.audioEpochServerMs = this.audioEpochServerMs * 0.985 + measuredEpoch * 0.015;
+      const alpha = this._epochUpdates <= 14 ? 0.22 : 0.04;
+      this.audioEpochServerMs = this.audioEpochServerMs * (1 - alpha) + measuredEpoch * alpha;
+    }
+
+    const hwLatMs = this._getHardwareLatencyMs();
+    if (prevHasTs !== tsValid || Math.abs(hwLatMs - this._lastPushedHwLatMs) > 2) {
+      this._pushParams();
     }
 
     if (this.useWorklet && this.playNode?.port) {
@@ -587,10 +633,12 @@ export class SyncPlayerEngine {
   }
 
   _pushParams() {
+    const hwLatMs = this._getHardwareLatencyMs();
+    this._lastPushedHwLatMs = hwLatMs;
     const params = {
       targetLatencyMs: Math.min(2500, this.targetLatencyMs),
       deviceTrimMs: this.deviceTrimMs,
-      hardwareLatencyMs: this._getHardwareLatencyMs(),
+      hardwareLatencyMs: hwLatMs,
     };
 
     if (this.useWorklet && this.playNode?.port) {

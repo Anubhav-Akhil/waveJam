@@ -7,6 +7,7 @@ import ReactTestRenderer from 'react-test-renderer';
 import App from '../App';
 import { CircularSpectrum } from '../src/components/CircularSpectrum';
 import { QrCodeSvg } from '../src/components/QrCodeSvg';
+import { TouchSlider } from '../src/components/TouchSlider';
 import { normalizeServerUrl, parseScannedQrPayload } from '../src/native/WaveJamNative';
 
 test('renders App lobby cleanly', async () => {
@@ -30,6 +31,7 @@ test('renders CircularSpectrum (bars & wave) and QrCodeSvg cleanly', async () =>
         <CircularSpectrum size={44} bins={new Array(32).fill(0.2)} peak={0.2} active mode="wave" mini />
       ),
       ReactTestRenderer.create(<QrCodeSvg value="https://wavejam.onrender.com/?room=JAM77" size={180} />),
+      ReactTestRenderer.create(<TouchSlider value={1.4} min={0} max={2.5} step={0.05} onChange={() => {}} />),
     ];
   });
   await ReactTestRenderer.act(async () => {

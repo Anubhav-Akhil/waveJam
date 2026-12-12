@@ -42,6 +42,54 @@ import {
   VizMode,
 } from './src/types/jam';
 
+interface EmojiBurst {
+  id: number;
+  emoji: string;
+  leftPct: number;
+  global: boolean;
+}
+
+function FloatingEmojiBurst({ burst }: { burst: EmojiBurst }) {
+  const progress = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.timing(progress, {
+      toValue: 1,
+      duration: burst.global ? 2100 : 1900,
+      useNativeDriver: true,
+    }).start();
+  }, [progress, burst.global]);
+
+  const translateY = progress.interpolate({
+    inputRange: [0, 0.16, 1],
+    outputRange: [0, burst.global ? -28 : -16, burst.global ? -260 : -180],
+  });
+  const scale = progress.interpolate({
+    inputRange: [0, 0.16, 1],
+    outputRange: [burst.global ? 0.65 : 0.7, burst.global ? 1.18 : 1.1, 0.95],
+  });
+  const opacity = progress.interpolate({
+    inputRange: [0, 0.15, 0.8, 1],
+    outputRange: [0, 1, 0.85, 0],
+  });
+
+  return (
+    <Animated.Text
+      pointerEvents="none"
+      style={[
+        burst.global ? styles.globalFloatingEmoji : styles.floatingEmoji,
+        {
+          left: `${burst.leftPct}%`,
+          opacity,
+          transform: [{ translateY }, { scale }],
+        },
+      ]}
+    >
+      {burst.emoji}
+    </Animated.Text>
+  );
+}
+
 const DEFAULT_SERVER_URL = 'https://wavejam.onrender.com';
 
 export default function App() {
@@ -73,7 +121,7 @@ function WaveJamApp() {
   const [hostRoomTitle, setHostRoomTitle] = useState('');
   const [hostCustomCode, setHostCustomCode] = useState('');
   const [hostCodec, setHostCodec] = useState('auto');
-  const [hostLatency, setHostLatency] = useState(400);
+  const [hostLatency, setHostLatency] = useState(260);
 
   const [joinCode, setJoinCode] = useState('');
   const [listenerName, setListenerName] = useState('');
@@ -89,7 +137,7 @@ function WaveJamApp() {
   const [captureMuted, setCaptureMuted] = useState(false);
   const [captureSource, setCaptureSource] = useState('none');
   const [inputGain, setInputGain] = useState(1.4);
-  const [roomLatency, setRoomLatency] = useState(400);
+  const [roomLatency, setRoomLatency] = useState(260);
   const [masterVol, setMasterVol] = useState(1.0);
   const lastNonZeroMaster = useRef(1.0);
 
@@ -117,8 +165,11 @@ function WaveJamApp() {
   const [chatLog, setChatLog] = useState<ChatEntry[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
-  const [floatingBursts, setFloatingBursts] = useState<Array<{ id: number; emoji: string; leftPct: number }>>([]);
+  const [stageBursts, setStageBursts] = useState<EmojiBurst[]>([]);
+  const [globalBursts, setGlobalBursts] = useState<EmojiBurst[]>([]);
   const [vibeBadge, setVibeBadge] = useState('');
+  const vibeBadgeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reactionTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
 
   // Modals & Scroll Mini Dock
   const [qrModalOpen, setQrModalOpen] = useState(false);
@@ -126,7 +177,9 @@ function WaveJamApp() {
   const [disbandedMsg, setDisbandedMsg] = useState<string | null>(null);
   const [miniDockVisible, setMiniDockVisible] = useState(false);
   const miniDockAnim = useRef(new Animated.Value(0)).current;
-  const heroBottomY = useRef(360);
+  const heroBottomY = useRef(320);
+  const lastMasterEmitRef = useRef(0);
+  const lastLatencyEmitRef = useRef(0);
   const desiredRef = useRef<{
     role: 'host' | 'listener';
     code: string;
@@ -298,13 +351,44 @@ function WaveJamApp() {
       WaveJamNative.addListener('wj:reaction', (p) => {
         const emoji = p.emoji || '🔥';
         const author = p.fromName || '';
-        const burstId = Date.now() + Math.random();
-        setFloatingBursts((prev) => [...prev.slice(-10), { id: burstId, emoji, leftPct: 14 + Math.random() * 70 }]);
-        setTimeout(() => {
-          setFloatingBursts((prev) => prev.filter((b) => b.id !== burstId));
-        }, 1800);
+        const stageId = Date.now() + Math.random();
+        const globalId1 = Date.now() + Math.random() + 1;
+
+        setStageBursts((prev) => [
+          ...prev.slice(-10),
+          { id: stageId, emoji, leftPct: 16 + Math.random() * 68, global: false },
+        ]);
+        setGlobalBursts((prev) => [
+          ...prev.slice(-14),
+          { id: globalId1, emoji, leftPct: 14 + Math.random() * 72, global: true },
+        ]);
+
+        const tStage = setTimeout(() => {
+          setStageBursts((prev) => prev.filter((b) => b.id !== stageId));
+        }, 2000);
+        const tGlobal1 = setTimeout(() => {
+          setGlobalBursts((prev) => prev.filter((b) => b.id !== globalId1));
+        }, 2200);
+        const tStagger = setTimeout(() => {
+          if (!mounted) return;
+          const globalId2 = Date.now() + Math.random() + 2;
+          setGlobalBursts((prev) => [
+            ...prev.slice(-14),
+            { id: globalId2, emoji, leftPct: 18 + Math.random() * 64, global: true },
+          ]);
+          const tGlobal2 = setTimeout(() => {
+            setGlobalBursts((prev) => prev.filter((b) => b.id !== globalId2));
+          }, 2200);
+          reactionTimersRef.current.push(tGlobal2);
+        }, 140);
+        reactionTimersRef.current.push(tStage, tGlobal1, tStagger);
+
         if (author) {
           setVibeBadge(`${emoji} ${author}`);
+          if (vibeBadgeTimer.current) clearTimeout(vibeBadgeTimer.current);
+          vibeBadgeTimer.current = setTimeout(() => {
+            setVibeBadge('');
+          }, 3200);
           setChatLog((prev) => [
             ...prev.slice(-59),
             { id: `${Date.now()}_${Math.random()}`, kind: 'vibe', author, text: emoji },
@@ -316,6 +400,9 @@ function WaveJamApp() {
     return () => {
       mounted = false;
       subs.forEach((s) => s.remove());
+      if (vibeBadgeTimer.current) clearTimeout(vibeBadgeTimer.current);
+      reactionTimersRef.current.forEach((t) => clearTimeout(t));
+      reactionTimersRef.current = [];
     };
   }, []);
 
@@ -351,6 +438,8 @@ function WaveJamApp() {
     setExitModalOpen(false);
     setQrModalOpen(false);
     setChatLog([]);
+    setStageBursts([]);
+    setGlobalBursts([]);
     setVibeBadge('');
     setTelemetry({ status: 'waiting', syncErrorMs: 0, bufferMs: 0 });
   };
@@ -364,7 +453,7 @@ function WaveJamApp() {
     setShowServerConfig(false);
     const looksLan = /^(http:\/\/)?(192\.168\.|10\.|172\.|localhost)/i.test(clean);
     setNetMode(looksLan ? 'wifi' : 'online');
-    setHostLatency(looksLan ? 120 : 400);
+    setHostLatency(looksLan ? 80 : 260);
     setHostCodec(looksLan ? 'adpcm' : 'auto');
   };
 
@@ -741,18 +830,18 @@ function WaveJamApp() {
                   <Pressable
                     onPress={() => {
                       setNetMode('wifi');
-                      setHostLatency(120);
+                      setHostLatency(80);
                       setHostCodec('adpcm');
                     }}
                     style={[styles.netBtn, netMode === 'wifi' && styles.netBtnActive]}
                   >
                     <Text style={styles.netTitle}>Same Wi-Fi</Text>
-                    <Text style={styles.netSub}>LAN • 120ms Sync</Text>
+                    <Text style={styles.netSub}>LAN • 80ms Sync</Text>
                   </Pressable>
                   <Pressable
                     onPress={() => {
                       setNetMode('online');
-                      setHostLatency(400);
+                      setHostLatency(260);
                       setHostCodec('auto');
                     }}
                     style={[styles.netBtn, netMode === 'online' && styles.netBtnActive]}
@@ -835,13 +924,13 @@ function WaveJamApp() {
             ref={scrollRef}
             onScroll={(e) => {
               const y = e.nativeEvent.contentOffset.y;
-              if (role !== 'host') {
-                setMiniDockVisible(y > Math.max(220, heroBottomY.current - 90));
-              } else if (miniDockVisible) {
-                setMiniDockVisible(false);
+              const triggerY = Math.max(90, heroBottomY.current - 220);
+              const nextVisible = y > triggerY;
+              if (nextVisible !== miniDockVisible) {
+                setMiniDockVisible(nextVisible);
               }
             }}
-            scrollEventThrottle={32}
+            scrollEventThrottle={16}
             contentContainerStyle={[styles.scrollPad, { paddingBottom: insets.bottom + 98 }]}
             keyboardShouldPersistTaps="handled"
           >
@@ -966,6 +1055,16 @@ function WaveJamApp() {
                     onChange={(v) => {
                       if (v > 0) lastNonZeroMaster.current = v;
                       setMasterVol(v);
+                      const now = Date.now();
+                      if (now - lastMasterEmitRef.current >= 70) {
+                        lastMasterEmitRef.current = now;
+                        WaveJamNative.setHostMasterVolume(v);
+                      }
+                    }}
+                    onChangeComplete={(v) => {
+                      if (v > 0) lastNonZeroMaster.current = v;
+                      setMasterVol(v);
+                      lastMasterEmitRef.current = Date.now();
                       WaveJamNative.setHostMasterVolume(v);
                     }}
                   />
@@ -1016,6 +1115,16 @@ function WaveJamApp() {
                     onChange={(v) => {
                       const ms = Math.round(v);
                       setRoomLatency(ms);
+                      const now = Date.now();
+                      if (now - lastLatencyEmitRef.current >= 80) {
+                        lastLatencyEmitRef.current = now;
+                        WaveJamNative.setHostTargetLatency(ms);
+                      }
+                    }}
+                    onChangeComplete={(v) => {
+                      const ms = Math.round(v);
+                      setRoomLatency(ms);
+                      lastLatencyEmitRef.current = Date.now();
                       WaveJamNative.setHostTargetLatency(ms);
                     }}
                   />
@@ -1077,11 +1186,11 @@ function WaveJamApp() {
                   active={(role === 'host' ? capturing && !captureMuted : streamActive && audioUnlocked && !playerMuted)}
                   mode={vizMode}
                 />
-                {floatingBursts.map((b) => (
-                  <Text key={b.id} style={[styles.floatingEmoji, { left: `${b.leftPct}%` }]}>
-                    {b.emoji}
-                  </Text>
-                ))}
+                <View pointerEvents="none" style={styles.stageReactionOverlay}>
+                  {stageBursts.map((b) => (
+                    <FloatingEmojiBurst key={b.id} burst={b} />
+                  ))}
+                </View>
               </View>
 
               <Text style={styles.trackTitle} numberOfLines={1}>
@@ -1207,6 +1316,50 @@ function WaveJamApp() {
                             </Text>
                           </Pressable>
                         ))}
+                      </View>
+                      <View style={styles.eqSlidersStack}>
+                        <View style={styles.sliderHead}>
+                          <Text style={styles.mutedXs}>Bass</Text>
+                          <Text style={styles.monoXs}>{eqBass > 0 ? `+${eqBass.toFixed(1)}` : eqBass.toFixed(1)} dB</Text>
+                        </View>
+                        <TouchSlider
+                          value={eqBass}
+                          min={-8}
+                          max={10}
+                          step={0.5}
+                          onChange={(b) => {
+                            setEqBass(b);
+                            WaveJamNative.setEq(b, eqMid, eqTreble);
+                          }}
+                        />
+                        <View style={styles.sliderHead}>
+                          <Text style={styles.mutedXs}>Mid</Text>
+                          <Text style={styles.monoXs}>{eqMid > 0 ? `+${eqMid.toFixed(1)}` : eqMid.toFixed(1)} dB</Text>
+                        </View>
+                        <TouchSlider
+                          value={eqMid}
+                          min={-8}
+                          max={10}
+                          step={0.5}
+                          onChange={(m) => {
+                            setEqMid(m);
+                            WaveJamNative.setEq(eqBass, m, eqTreble);
+                          }}
+                        />
+                        <View style={styles.sliderHead}>
+                          <Text style={styles.mutedXs}>Treble</Text>
+                          <Text style={styles.monoXs}>{eqTreble > 0 ? `+${eqTreble.toFixed(1)}` : eqTreble.toFixed(1)} dB</Text>
+                        </View>
+                        <TouchSlider
+                          value={eqTreble}
+                          min={-8}
+                          max={10}
+                          step={0.5}
+                          onChange={(t) => {
+                            setEqTreble(t);
+                            WaveJamNative.setEq(eqBass, eqMid, t);
+                          }}
+                        />
                       </View>
                     </View>
 
@@ -1354,56 +1507,99 @@ function WaveJamApp() {
             </View>
           </ScrollView>
 
-          {/* Animated Floating Mini Player Dock on Receiver Scroll */}
-          {role !== 'host' && (
-            <Animated.View
-              pointerEvents={miniDockVisible ? 'auto' : 'none'}
-              style={[
-                styles.miniDock,
-                {
-                  bottom: Math.max(14, insets.bottom + 8),
-                  opacity: miniDockAnim,
-                  transform: [{ translateY: miniDockTranslateY }],
-                },
-              ]}
+          {/* Animated Floating Mini Player Dock on Scroll (Receiver & Host) */}
+          <Animated.View
+            pointerEvents={miniDockVisible ? 'auto' : 'none'}
+            style={[
+              styles.miniDock,
+              {
+                bottom: Math.max(14, insets.bottom + 8),
+                opacity: miniDockAnim,
+                transform: [{ translateY: miniDockTranslateY }],
+              },
+            ]}
+          >
+            <Pressable
+              style={styles.miniDockLeft}
+              onPress={() => scrollRef.current?.scrollTo({ y: 0, animated: true })}
             >
-              <Pressable
-                style={styles.miniDockLeft}
-                onPress={() => scrollRef.current?.scrollTo({ y: 0, animated: true })}
-              >
-                <CircularSpectrum
-                  size={44}
-                  bins={levels.bins}
-                  peak={levels.peak}
-                  active={streamActive && audioUnlocked && !playerMuted}
-                  mode={vizMode}
-                  mini
-                />
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.miniDockTitle} numberOfLines={1}>
-                    {streamActive ? (room.streamConfig.nowPlaying || 'LIVE DEVICE AUDIO').toUpperCase() : room.title}
-                  </Text>
-                  <Text style={styles.mutedXs} numberOfLines={1}>
-                    {playerMuted ? 'Muted • Tap ▶ to resume' : readoutText}
-                  </Text>
-                </View>
-              </Pressable>
-
-              <View style={styles.miniDockRight}>
-                <Pressable
-                  style={[styles.miniIconBtn, playerMuted && styles.mutedIconBg]}
-                  onPress={togglePlayPause}
-                >
-                  <SpeakerIcon size={18} color={playerMuted ? COLORS.danger : COLORS.ink} muted={playerMuted} />
-                </Pressable>
-                <Pressable style={styles.miniPlayBtn} onPress={togglePlayPause}>
-                  <Text style={{ color: '#fff', fontSize: 15, fontWeight: '700' }}>
-                    {audioUnlocked && !playerMuted ? '❚❚' : '▶'}
-                  </Text>
-                </Pressable>
+              <CircularSpectrum
+                size={44}
+                bins={levels.bins}
+                peak={levels.peak}
+                active={role === 'host' ? capturing && !captureMuted : streamActive && audioUnlocked && !playerMuted}
+                mode={vizMode}
+                mini
+              />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.miniDockTitle} numberOfLines={1}>
+                  {streamActive ? (room.streamConfig.nowPlaying || 'LIVE DEVICE AUDIO').toUpperCase() : room.title}
+                </Text>
+                <Text style={styles.mutedXs} numberOfLines={1}>
+                  {role === 'host'
+                    ? !capturing
+                      ? 'Ready to capture • Tap to scroll up'
+                      : captureMuted
+                        ? 'Broadcast muted • Tap ▶ to resume'
+                        : `Live (${captureSource}) • ${roomLatency}ms`
+                    : playerMuted
+                      ? 'Muted • Tap ▶ to resume'
+                      : readoutText}
+                </Text>
               </View>
-            </Animated.View>
-          )}
+            </Pressable>
+
+            <View style={styles.miniDockRight}>
+              {role === 'host' ? (
+                <>
+                  <Pressable
+                    style={[styles.miniIconBtn, captureMuted && styles.mutedIconBg]}
+                    onPress={() => {
+                      if (!capturing) {
+                        handleStartSystemAudio();
+                        return;
+                      }
+                      const next = !captureMuted;
+                      setCaptureMuted(next);
+                      WaveJamNative.setCaptureMuted(next);
+                    }}
+                  >
+                    <SpeakerIcon size={18} color={captureMuted ? COLORS.danger : COLORS.ink} muted={captureMuted} />
+                  </Pressable>
+                  <Pressable
+                    style={styles.miniPlayBtn}
+                    onPress={() => {
+                      if (!capturing) {
+                        handleStartSystemAudio();
+                        return;
+                      }
+                      const next = !captureMuted;
+                      setCaptureMuted(next);
+                      WaveJamNative.setCaptureMuted(next);
+                    }}
+                  >
+                    <Text style={{ color: '#fff', fontSize: 15, fontWeight: '700' }}>
+                      {capturing && !captureMuted ? '❚❚' : '▶'}
+                    </Text>
+                  </Pressable>
+                </>
+              ) : (
+                <>
+                  <Pressable
+                    style={[styles.miniIconBtn, playerMuted && styles.mutedIconBg]}
+                    onPress={togglePlayPause}
+                  >
+                    <SpeakerIcon size={18} color={playerMuted ? COLORS.danger : COLORS.ink} muted={playerMuted} />
+                  </Pressable>
+                  <Pressable style={styles.miniPlayBtn} onPress={togglePlayPause}>
+                    <Text style={{ color: '#fff', fontSize: 15, fontWeight: '700' }}>
+                      {audioUnlocked && !playerMuted ? '❚❚' : '▶'}
+                    </Text>
+                  </Pressable>
+                </>
+              )}
+            </View>
+          </Animated.View>
         </View>
       )}
 
@@ -1496,6 +1692,12 @@ function WaveJamApp() {
           </View>
         </View>
       </Modal>
+      {/* Global Screen Reaction Overlay matching browser floatUpGlobal */}
+      <View pointerEvents="none" style={styles.globalReactionOverlay}>
+        {globalBursts.map((b) => (
+          <FloatingEmojiBurst key={b.id} burst={b} />
+        ))}
+      </View>
     </View>
   );
 }
@@ -1764,7 +1966,18 @@ const styles = StyleSheet.create({
   stageReadoutMeta: { gap: 4, alignItems: 'flex-start' },
   vizToggle: { flexDirection: 'row' },
   spectrumWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center', marginVertical: 10 },
-  floatingEmoji: { position: 'absolute', bottom: 20, fontSize: 28 },
+  stageReactionOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflow: 'hidden' },
+  globalReactionOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 60, overflow: 'hidden' },
+  floatingEmoji: { position: 'absolute', bottom: 10, fontSize: 28 },
+  globalFloatingEmoji: {
+    position: 'absolute',
+    bottom: 84,
+    fontSize: 32,
+    textShadowColor: 'rgba(0,0,0,0.22)',
+    textShadowOffset: { width: 0, height: 4 },
+    textShadowRadius: 8,
+  },
+  eqSlidersStack: { marginTop: 6, gap: 2 },
   trackTitle: { fontSize: 16, fontWeight: '700', color: COLORS.ink, letterSpacing: 0.6 },
   transportRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, marginTop: 8 },
   transportBtn: {

@@ -103,7 +103,7 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
     msg.put("deviceType", "mobile")
     val codec = if (opts.hasKey("codec")) opts.getString("codec") ?: "adpcm" else "adpcm"
     msg.put("codec", codec)
-    val lat = if (opts.hasKey("targetLatencyMs")) opts.getInt("targetLatencyMs") else 400
+    val lat = if (opts.hasKey("targetLatencyMs")) opts.getInt("targetLatencyMs") else 260
     msg.put("targetLatencyMs", lat)
     coordinator.setCodec(codec, true)
     coordinator.targetLatencyMs = lat

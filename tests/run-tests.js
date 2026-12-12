@@ -880,6 +880,17 @@ await test('SyncAudioEngine holds exact 1.0x pitch lock under +/-5ms LAN clock j
       assert.equal(engine.speedRatio, 1.0, `Expected exact 1.0 pitch lock at ${ms.toFixed(0)}ms, got ${engine.speedRatio}`);
     }
   }
+
+  // Sudden >20ms step snaps cleanly via crossfade without dragging song speed slower for seconds
+  const lJump = new Float32Array(frameCount).fill(0.2);
+  const rJump = new Float32Array(frameCount).fill(0.2);
+  engine.pushPacket(
+    { generation: 1, seq: seq++, sampleRate: sr, frameCount, captureServerTimeMs: cap, left: lJump, right: rJump },
+    clock + 1500 + 42
+  );
+  engine.render(outL, outR, clock + 1500 + 42);
+  assert.ok(Math.abs(engine.syncErrorMs) < 3, `Expected instant <3ms snap recovery, got ${engine.syncErrorMs}`);
+  assert.equal(engine.speedRatio, 1.0, 'Expected pitch lock 1.0x after snap recovery');
 });
 
 await test('Host room:close disbands room, notifies receivers, and blocks rejoining', async () => {

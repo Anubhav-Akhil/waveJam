@@ -1221,7 +1221,7 @@ function setNetworkMode(mode, { applyPresets = true, manageTunnel = false } = {}
 
   if (applyPresets) {
     const codec = isOnline ? 'auto' : 'adpcm';
-    const lat = isOnline ? '400' : '120';
+    const lat = isOnline ? '260' : '80';
     $('hostInitCodec').value = codec;
     $('hostLiveCodec').value = codec;
     $('hostInitLatency').value = lat;

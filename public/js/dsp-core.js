@@ -643,8 +643,8 @@ export class SyncAudioEngine {
     const rawErrorMs = nowServerMs - scheduledReadServerMs;
     this.syncErrorMs = rawErrorMs;
 
-    // Hard snap-sync only if error exceeds adaptive jitter margin so slow internet won't constantly reset
-    const snapThresholdMs = Math.max(160, Math.min(500, this.targetLatencyMs * 0.6));
+    // Snap immediately with crossfade when drift exceeds 20ms instead of bending song pitch for 10+ seconds
+    const snapThresholdMs = 20;
     if (rawErrorMs > snapThresholdMs) {
       const idealQueuedFrames = ((this.writePosServerMs - nowServerMs) / 1000) * this.sourceSampleRate;
       if (idealQueuedFrames >= 2 && idealQueuedFrames < queuedFrames) {
@@ -655,6 +655,7 @@ export class SyncAudioEngine {
         this.filteredErrorMs = 0;
         this.speedRatio = 1.0;
         this.pitchLocked = true;
+        this.status = 'synced';
       } else if (idealQueuedFrames < 2) {
         this.readPos = Math.max(this.readPos, this.writePos - 2);
         this._fillDecayingSilence(outL, outR, 0);
@@ -666,24 +667,25 @@ export class SyncAudioEngine {
       this.holdOutputFrames = Math.round((-rawErrorMs / 1000) * this.outputSampleRate);
       this.fadeSamplesRemaining = this.fadeTotalSamples;
       this._fillDecayingSilence(outL, outR, 0);
+      this.syncErrorMs = 0;
       this.filteredErrorMs = 0;
       this.speedRatio = 1.0;
       this.pitchLocked = true;
-      this.status = 'syncing';
+      this.status = 'synced';
       return;
     }
 
-    // Smooth error with low-pass EMA + tight hysteresis deadband so every speaker
-    // converges within ±2ms while remaining pitch-locked at exact 1.0x once synced.
+    // Smooth error with low-pass EMA + tight hysteresis deadband.
+    // Clamp micro-tracking speed trim to ±0.28% (<5 cents) so playback never sounds slow or distorted.
     this.filteredErrorMs = this.filteredErrorMs * 0.90 + rawErrorMs * 0.10;
     const errMag = Math.abs(this.filteredErrorMs);
     let targetRatio = 1.0;
 
     if (this.pitchLocked) {
-      if (errMag > 4.0) {
+      if (errMag > 4.2) {
         this.pitchLocked = false;
       }
-    } else if (errMag <= 1.8) {
+    } else if (errMag <= 2.0) {
       this.pitchLocked = true;
     }
 
@@ -691,7 +693,7 @@ export class SyncAudioEngine {
       targetRatio = 1.0;
       this.status = 'synced';
     } else {
-      const adj = Math.max(-0.012, Math.min(0.012, this.filteredErrorMs * 0.00095));
+      const adj = Math.max(-0.0028, Math.min(0.0028, this.filteredErrorMs * 0.00035));
       targetRatio = 1.0 + adj;
       this.status = Math.abs(rawErrorMs) <= 12 ? 'synced' : 'syncing';
     }

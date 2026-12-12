@@ -19,9 +19,9 @@ export class ClockSync {
 
   start() {
     this.stop();
-    // Initial burst for quick lock within ~500ms
-    for (let i = 0; i < 6; i++) {
-      const id = setTimeout(() => this.ping(), i * 85);
+    // Fast initial burst for sub-millisecond lock within ~450ms
+    for (let i = 0; i < 8; i++) {
+      const id = setTimeout(() => this.ping(), i * 55);
       this._burstTimers.push(id);
     }
     this._pingIntervalMs = 800;
@@ -93,14 +93,6 @@ export class ClockSync {
     const targetOffset = sumOffset / best.length;
     const bestRtt = sumRtt / best.length;
 
-    if (!this.initialized || Math.abs(targetOffset - this.offsetMs) > 200) {
-      this.offsetMs = targetOffset;
-      this.initialized = true;
-    } else {
-      // Gentle smoothing keeps clock aligned without abrupt steps
-      this.offsetMs = this.offsetMs * 0.90 + targetOffset * 0.10;
-    }
-
     // Real-time live RTT for UI ping readout & fast network adaptation,
     // while bestRttMs tracks minimum-queue path baseline.
     this.bestRttMs = bestRtt;
@@ -114,6 +106,20 @@ export class ClockSync {
         if (s.rtt > maxR) maxR = s.rtt;
       }
       this.jitterMs = Math.max(0, maxR - minR);
+    }
+
+    // Reject asymmetric high-latency spike packets from skewing clock offset once baseline is established
+    if (this.initialized && this.samples.length >= 6 && rtt > bestRtt * 2.5 + 35) {
+      return;
+    }
+
+    if (!this.initialized || Math.abs(targetOffset - this.offsetMs) > 120) {
+      this.offsetMs = targetOffset;
+      this.initialized = true;
+    } else {
+      // Converge quickly during startup, then smooth gently once settled
+      const alpha = this.samples.length <= 8 ? 0.35 : 0.08;
+      this.offsetMs = this.offsetMs * (1 - alpha) + targetOffset * alpha;
     }
   }
 

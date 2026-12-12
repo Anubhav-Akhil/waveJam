@@ -51,13 +51,13 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     running = true
     samples.clear()
     initialized = false
-    // Initial 6-ping burst for lock inside ~500ms
-    for (i in 0 until 6) {
+    // Fast initial 8-ping burst for lock inside ~450ms
+    for (i in 0 until 8) {
       val r = Runnable {
         if (running) ping()
       }
       burstRunnables.add(r)
-      handler.postDelayed(r, i * 85L)
+      handler.postDelayed(r, i * 55L)
     }
     pingIntervalMs = 800L
     handler.postDelayed(loopRunnable, pingIntervalMs)
@@ -102,13 +102,6 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     val targetOffset = sumOffset / best.size
     val bestRtt = sumRtt / best.size
 
-    if (!initialized || abs(targetOffset - offsetMs) > 200.0) {
-      offsetMs = targetOffset
-      initialized = true
-    } else {
-      offsetMs = offsetMs * 0.90 + targetOffset * 0.10
-    }
-
     bestRttMs = bestRtt
     rttMs = rtt
 
@@ -117,6 +110,19 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
       val minR = recent.minOf { it.rtt }
       val maxR = recent.maxOf { it.rtt }
       jitterMs = max(0.0, maxR - minR)
+    }
+
+    // Reject asymmetric queue-spike packets once baseline offset is established
+    if (initialized && samples.size >= 6 && rtt > bestRtt * 2.5 + 35.0) {
+      return
+    }
+
+    if (!initialized || abs(targetOffset - offsetMs) > 120.0) {
+      offsetMs = targetOffset
+      initialized = true
+    } else {
+      val alpha = if (samples.size <= 8) 0.35 else 0.08
+      offsetMs = offsetMs * (1.0 - alpha) + targetOffset * alpha
     }
   }
 }

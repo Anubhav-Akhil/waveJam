@@ -202,8 +202,9 @@
             <button class="arvo-filter-pill preset-codec-pill" data-codec="auto" type="button">Smart Auto (77k–398k)</button>
             <button class="arvo-filter-pill preset-codec-pill" data-codec="adpcm-ultra" type="button">Ultra-Slow 77k Mono</button>
             <button class="arvo-filter-pill preset-codec-pill" data-codec="pcm16" type="button">Hi-Fi PCM 1.5M</button>
-            <button class="arvo-filter-pill active preset-lat-pill" data-latency="120" type="button">120ms Tight Sync</button>
-            <button class="arvo-filter-pill preset-lat-pill" data-latency="400" type="button">400ms Online / 4G-5G</button>
+            <button class="arvo-filter-pill active preset-lat-pill" data-latency="80" type="button">80ms Tight Sync</button>
+            <button class="arvo-filter-pill preset-lat-pill" data-latency="260" type="button">260ms Online / 4G-5G</button>
+            <button class="arvo-filter-pill preset-lat-pill" data-latency="400" type="button">400ms High-Jitter</button>
             <button class="arvo-filter-pill preset-lat-pill" data-latency="700" type="button">700ms Slow Internet</button>
           </div>
         </div>
@@ -221,7 +222,7 @@
               <div class="net-mode-switch" role="group" aria-label="Connection Mode">
                 <button id="modeWifiBtn" class="net-mode-btn active" type="button">
                   <strong>Same Wi-Fi</strong>
-                  <small>Local LAN • 120ms Tight Sync</small>
+                  <small>Local LAN • 80ms Tight Sync</small>
                 </button>
                 <button id="modeOnlineBtn" class="net-mode-btn" type="button">
                   <strong>Online Anywhere</strong>
@@ -265,10 +266,11 @@
                 <label class="field">
                   <span>Sync Buffer</span>
                   <select id="hostInitLatency">
-                    <option value="80">80ms (Ultra-Low Latency)</option>
-                    <option value="120" selected>120ms (Tight Sync Wi-Fi)</option>
-                    <option value="260">260ms (Stable Wi-Fi)</option>
-                    <option value="400">400ms (Online / Mobile Data)</option>
+                    <option value="60">60ms (Ultra-Tight LAN)</option>
+                    <option value="80" selected>80ms (Tight Sync Wi-Fi)</option>
+                    <option value="120">120ms (Balanced Wi-Fi)</option>
+                    <option value="260">260ms (Online / Mobile Data)</option>
+                    <option value="400">400ms (High-Jitter Online)</option>
                     <option value="700">700ms (Very Slow Internet)</option>
                   </select>
                 </label>
@@ -558,8 +560,8 @@
                 </label>
 
                 <label class="inline-range">
-                  <span>Room Buffer: <strong id="roomLatencyVal">120ms</strong></span>
-                  <input id="roomLatencySlider" type="range" min="60" max="1000" step="20" value="120" />
+                  <span>Room Buffer: <strong id="roomLatencyVal">80ms</strong></span>
+                  <input id="roomLatencySlider" type="range" min="60" max="1000" step="20" value="80" />
                 </label>
               </div>
 
