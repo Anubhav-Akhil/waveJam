@@ -1,10 +1,10 @@
-import { ClockSync } from './clock-sync.js?v=23';
-import { AudioCaptureEngine } from './capture-engine.js?v=23';
-import { ADAPTIVE_PROFILE_LADDER, computeAutoTargetLatencyMs, getStreamProfile } from './dsp-core.js?v=23';
-import { SyncPlayerEngine } from './player-engine.js?v=23';
-import { renderQrSvg } from './qrcode.js?v=23';
-import { QrCameraScanner } from './qr-scanner.js?v=23';
-import { AudioVisualizer } from './visualizer.js?v=23';
+import { ClockSync } from './clock-sync.js?v=22';
+import { AudioCaptureEngine } from './capture-engine.js?v=22';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=22';
+import { SyncPlayerEngine } from './player-engine.js?v=22';
+import { renderQrSvg } from './qrcode.js?v=22';
+import { QrCameraScanner } from './qr-scanner.js?v=22';
+import { AudioVisualizer } from './visualizer.js?v=22';
 
 const $ = (id) => document.getElementById(id);
 
@@ -24,8 +24,6 @@ const state = {
   desiredSession: null, // persists across transient WebSocket drops for auto-rejoin
   inRoomHistoryEntry: false,
   autoAdaptMode: false,
-  autoLatencyMode: true,
-  lastAutoLatencyBumpAt: 0,
   networkMode: 'wifi', // 'wifi' | 'online'
   serverOrigin: location.origin,
   onlineStatus: null,
@@ -240,7 +238,6 @@ function handleServerMessage(msg) {
           deviceType: isMobile ? 'mobile' : 'desktop',
           codec: $('hostLiveCodec').value,
           targetLatencyMs: msg.room.targetLatencyMs || 120,
-          autoLatencyMode: state.autoLatencyMode,
         };
         persistActiveSession(state.desiredSession);
         if (captureEngine.isCapturing) {
@@ -309,7 +306,6 @@ function handleServerMessage(msg) {
       playerEngine.setTargetLatency(msg.targetLatencyMs);
       $('roomLatencyVal').textContent = `${msg.targetLatencyMs}ms`;
       $('roomLatencySlider').value = String(msg.targetLatencyMs);
-      $('dockTiming').textContent = `${msg.targetLatencyMs}ms`;
       break;
 
     case 'room:master-volume':
@@ -504,7 +500,6 @@ function enterRoomUI() {
   playerEngine.setTargetLatency(state.room.targetLatencyMs || 120);
   $('roomLatencySlider').value = String(state.room.targetLatencyMs || 120);
   $('roomLatencyVal').textContent = `${state.room.targetLatencyMs || 120}ms`;
-  $('autoLatencyBtn').classList.toggle('active', Boolean(state.autoLatencyMode));
 
   // Restore saved trim & volume
   const savedTrim = Number(localStorage.getItem('wavejam_trim') || 0);
@@ -625,9 +620,6 @@ function updateRoomStateUI() {
   syncRoomCardPlacement(isHost);
   const members = state.room.members || [];
   syncRoleIdentityUI(isHost);
-  if (isHost && state.autoLatencyMode) {
-    maybeAutoTuneRoomLatency();
-  }
   $('hostDeck').classList.toggle('hidden', !isHost);
   $('playerDeck').classList.toggle('hidden', isHost && !state.hostMonitorEnabled);
   $('receiverTransportRow').classList.toggle('hidden', isHost);
@@ -831,47 +823,6 @@ setInterval(() => {
     });
   }
 }, 2000);
-
-function computeRoomOptimalLatencyMs() {
-  const members = state.room?.members || [];
-  const listenerRtts = members
-    .filter((m) => m.role !== 'host' && Number.isFinite(m.stats?.rttMs))
-    .map((m) => m.stats.rttMs);
-  return computeAutoTargetLatencyMs({
-    hostRttMs: clockSync.rttMs ?? 0,
-    listenerRtts,
-    jitterMs: clockSync.jitterMs || 10,
-    isOnline: state.networkMode === 'online',
-  });
-}
-
-function maybeAutoTuneRoomLatency({ force = false } = {}) {
-  if (state.role !== 'host' || !state.autoLatencyMode || !state.room) return;
-  const optimalMs = computeRoomOptimalLatencyMs();
-  const currentMs = state.room.targetLatencyMs || Number($('roomLatencySlider').value) || 120;
-  const now = Date.now();
-  const diff = optimalMs - currentMs;
-
-  const shouldRaise = diff >= 40;
-  const shouldLower = diff <= -40 && now - state.lastAutoLatencyBumpAt >= 6500;
-
-  if (!force && !shouldRaise && !shouldLower) return;
-  if (optimalMs === currentMs) return;
-
-  if (diff > 0) {
-    state.lastAutoLatencyBumpAt = now;
-  }
-  state.room.targetLatencyMs = optimalMs;
-  $('roomLatencyVal').textContent = `${optimalMs}ms`;
-  $('roomLatencySlider').value = String(optimalMs);
-  playerEngine.setTargetLatency(optimalMs);
-  if (state.desiredSession) {
-    state.desiredSession.targetLatencyMs = optimalMs;
-    state.desiredSession.autoLatencyMode = true;
-    persistActiveSession(state.desiredSession);
-  }
-  sendJson({ type: 'host:target-latency', targetLatencyMs: optimalMs });
-}
 
 function resolveInitialCodecChoice(selection) {
   state.autoAdaptMode = selection === 'auto';
@@ -1270,8 +1221,7 @@ function setNetworkMode(mode, { applyPresets = true, manageTunnel = false } = {}
 
   if (applyPresets) {
     const codec = isOnline ? 'auto' : 'adpcm';
-    const lat = 'auto';
-    state.autoLatencyMode = true;
+    const lat = isOnline ? '400' : '120';
     $('hostInitCodec').value = codec;
     $('hostLiveCodec').value = codec;
     $('hostInitLatency').value = lat;
@@ -1521,15 +1471,6 @@ $('createRoomForm').addEventListener('submit', (e) => {
   const roomTitle = customTitle || `${name}'s Jam`;
   const codec = $('hostInitCodec').value;
   $('hostLiveCodec').value = codec;
-  const latChoice = $('hostInitLatency').value;
-  state.autoLatencyMode = latChoice === 'auto';
-  const initialLatencyMs = state.autoLatencyMode
-    ? computeAutoTargetLatencyMs({
-        hostRttMs: clockSync.rttMs ?? 0,
-        jitterMs: clockSync.jitterMs || 10,
-        isOnline: state.networkMode === 'online',
-      })
-    : Number(latChoice);
 
   sendJson({
     type: 'room:create',
@@ -1538,7 +1479,7 @@ $('createRoomForm').addEventListener('submit', (e) => {
     name,
     deviceType: isMobile ? 'mobile' : 'desktop',
     codec,
-    targetLatencyMs: initialLatencyMs,
+    targetLatencyMs: Number($('hostInitLatency').value),
   });
 });
 
@@ -1740,29 +1681,10 @@ $('inputGainSlider').addEventListener('input', (e) => {
   $('inputGainVal').textContent = `${val.toFixed(1)}x`;
 });
 
-$('autoLatencyBtn').addEventListener('click', () => {
-  state.autoLatencyMode = !state.autoLatencyMode;
-  $('autoLatencyBtn').classList.toggle('active', state.autoLatencyMode);
-  if (state.autoLatencyMode) {
-    maybeAutoTuneRoomLatency({ force: true });
-    showBanner(`Auto Sync active — tuned buffer to ${$('roomLatencyVal').textContent} for current ping.`, 'info');
-  }
-  if (state.desiredSession) {
-    state.desiredSession.autoLatencyMode = state.autoLatencyMode;
-    persistActiveSession(state.desiredSession);
-  }
-});
-
 $('roomLatencySlider').addEventListener('input', (e) => {
   const val = Number(e.target.value);
-  state.autoLatencyMode = false;
-  $('autoLatencyBtn').classList.remove('active');
   $('roomLatencyVal').textContent = `${val}ms`;
-  if (state.desiredSession) {
-    state.desiredSession.targetLatencyMs = val;
-    state.desiredSession.autoLatencyMode = false;
-    persistActiveSession(state.desiredSession);
-  }
+  if (state.desiredSession) state.desiredSession.targetLatencyMs = val;
   sendJson({ type: 'host:target-latency', targetLatencyMs: val });
 });
 
@@ -2167,7 +2089,6 @@ $('modalCopyBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget
 
   if (savedSession) {
     state.desiredSession = savedSession;
-    state.autoLatencyMode = savedSession.autoLatencyMode !== undefined ? Boolean(savedSession.autoLatencyMode) : true;
     localStorage.removeItem('wavejam_trim');
     localStorage.removeItem('wavejam_volume');
     $('volSlider').value = '1.4';

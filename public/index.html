@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>waveJam — Capture Device Audio &amp; Sync Every Speaker</title>
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=23" />
-  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=23" />
-  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=23" />
-  <link rel="manifest" href="/manifest.webmanifest?v=23" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=22" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=22" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=22" />
+  <link rel="manifest" href="/manifest.webmanifest?v=22" />
   <meta id="themeColorMeta" name="theme-color" content="#121213" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -37,7 +37,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=23" />
+  <link rel="stylesheet" href="/styles.css?v=22" />
 </head>
 <body class="theme-host">
   <script>
@@ -202,8 +202,7 @@
             <button class="arvo-filter-pill preset-codec-pill" data-codec="auto" type="button">Smart Auto (77k–398k)</button>
             <button class="arvo-filter-pill preset-codec-pill" data-codec="adpcm-ultra" type="button">Ultra-Slow 77k Mono</button>
             <button class="arvo-filter-pill preset-codec-pill" data-codec="pcm16" type="button">Hi-Fi PCM 1.5M</button>
-            <button class="arvo-filter-pill active preset-lat-pill" data-latency="auto" type="button">Auto Sync (Lowest Lag)</button>
-            <button class="arvo-filter-pill preset-lat-pill" data-latency="120" type="button">120ms Tight Sync</button>
+            <button class="arvo-filter-pill active preset-lat-pill" data-latency="120" type="button">120ms Tight Sync</button>
             <button class="arvo-filter-pill preset-lat-pill" data-latency="400" type="button">400ms Online / 4G-5G</button>
             <button class="arvo-filter-pill preset-lat-pill" data-latency="700" type="button">700ms Slow Internet</button>
           </div>
@@ -266,9 +265,8 @@
                 <label class="field">
                   <span>Sync Buffer</span>
                   <select id="hostInitLatency">
-                    <option value="auto" selected>Auto Sync (Optimal for Ping)</option>
                     <option value="80">80ms (Ultra-Low Latency)</option>
-                    <option value="120">120ms (Tight Sync Wi-Fi)</option>
+                    <option value="120" selected>120ms (Tight Sync Wi-Fi)</option>
                     <option value="260">260ms (Stable Wi-Fi)</option>
                     <option value="400">400ms (Online / Mobile Data)</option>
                     <option value="700">700ms (Very Slow Internet)</option>
@@ -559,11 +557,10 @@
                   <input id="inputGainSlider" type="range" min="0.5" max="4.0" step="0.1" value="1.4" />
                 </label>
 
-                <div class="inline-range">
-                  <button id="autoLatencyBtn" class="chip-btn active" type="button" title="Auto-optimize Room Buffer from live ping &amp; jitter">Auto Sync</button>
-                  <span>Buffer: <strong id="roomLatencyVal">120ms</strong></span>
-                  <input id="roomLatencySlider" type="range" min="60" max="1000" step="20" value="120" aria-label="Room Sync Buffer" />
-                </div>
+                <label class="inline-range">
+                  <span>Room Buffer: <strong id="roomLatencyVal">120ms</strong></span>
+                  <input id="roomLatencySlider" type="range" min="60" max="1000" step="20" value="120" />
+                </label>
               </div>
 
               <button id="stopCaptureBtn" class="btn btn-danger btn-pill btn-sm" type="button">Stop Audio Capture</button>
@@ -879,6 +876,6 @@
   </div>
 
   <div id="globalReactionOverlay" class="global-reaction-overlay" aria-hidden="true"></div>
-  <script type="module" src="/js/app.js?v=23"></script>
+  <script type="module" src="/js/app.js?v=22"></script>
 </body>
 </html>
