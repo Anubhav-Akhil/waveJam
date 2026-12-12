@@ -1,9 +1,10 @@
-import { ClockSync } from './clock-sync.js?v=14';
-import { AudioCaptureEngine } from './capture-engine.js?v=14';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=14';
-import { SyncPlayerEngine } from './player-engine.js?v=14';
-import { renderQrSvg } from './qrcode.js?v=14';
-import { AudioVisualizer } from './visualizer.js?v=14';
+import { ClockSync } from './clock-sync.js?v=15';
+import { AudioCaptureEngine } from './capture-engine.js?v=15';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=15';
+import { SyncPlayerEngine } from './player-engine.js?v=15';
+import { renderQrSvg } from './qrcode.js?v=15';
+import { QrCameraScanner } from './qr-scanner.js?v=15';
+import { AudioVisualizer } from './visualizer.js?v=15';
 
 const $ = (id) => document.getElementById(id);
 
@@ -326,7 +327,7 @@ function handleServerMessage(msg) {
       break;
 
     case 'jam:reaction':
-      spawnFloatingEmoji(msg.emoji);
+      spawnFloatingEmoji(msg.emoji, msg.fromName);
       break;
 
     case 'jam:chat':
@@ -444,6 +445,7 @@ function primeRestoredRoomUI(session) {
 
 function enterRoomUI() {
   clearRestoringBootClasses();
+  closeQrScanner();
   $('disbandedModal').classList.add('hidden');
   $('closeRoomModal').classList.add('hidden');
   $('lobbyView').classList.add('hidden');
@@ -573,6 +575,13 @@ function leaveRoomCleanup({ targetTab = null } = {}) {
   }
   applyTheme(isMobile ? 'receiver' : 'host');
   syncRoomCardPlacement(false);
+  closeQrScanner();
+  clearTimeout(vibeBadgeTimer);
+  $('vibeLastBadge').classList.add('hidden');
+  $('chatEmojiStrip').classList.add('hidden');
+  $('chatEmojiToggle').classList.remove('active');
+  $('chatEmojiToggle').setAttribute('aria-expanded', 'false');
+  $('globalReactionOverlay').innerHTML = '';
   setLobbyTab(targetTab || (isMobile ? 'join' : 'home'));
   syncPlayButtonUI();
   $('chatLog').innerHTML = '<div class="chat-empty">Say hello to everyone in the jam!</div>';
@@ -1346,14 +1355,58 @@ function updateQrUrl() {
 }
 
 // Chat & Emoji Bursts
-function spawnFloatingEmoji(emoji) {
-  const overlay = $('reactionOverlay');
+let vibeBadgeTimer = null;
+
+function appendFloatingBurst(container, emoji, leftPct) {
+  if (!container) return;
   const el = document.createElement('span');
   el.className = 'floating-emoji';
   el.textContent = emoji;
-  el.style.left = `${12 + Math.random() * 76}%`;
-  overlay.appendChild(el);
-  setTimeout(() => el.remove(), 2000);
+  el.style.left = `${leftPct}%`;
+  container.appendChild(el);
+  setTimeout(() => el.remove(), 2200);
+}
+
+function appendVibeMessage(author, emoji) {
+  const log = $('chatLog');
+  if (!log) return;
+  const empty = log.querySelector('.chat-empty');
+  if (empty) empty.remove();
+
+  const row = document.createElement('div');
+  row.className = 'chat-msg chat-vibe';
+  row.innerHTML = `<strong>${escapeHtml(author)}</strong><span>sent</span><span class="chat-vibe-emoji">${escapeHtml(emoji)}</span>`;
+  log.appendChild(row);
+  while (log.children.length > 60) {
+    log.firstElementChild?.remove();
+  }
+  log.scrollTop = log.scrollHeight;
+}
+
+function spawnFloatingEmoji(emoji, fromName = '') {
+  const safeEmoji = emoji || '🔥';
+  const stageOverlay = $('reactionOverlay');
+  const globalOverlay = $('globalReactionOverlay');
+
+  // Floating burst inside circular player stage AND global screen overlay so emojis are always visible
+  appendFloatingBurst(stageOverlay, safeEmoji, 16 + Math.random() * 68);
+  appendFloatingBurst(globalOverlay, safeEmoji, 14 + Math.random() * 72);
+  setTimeout(() => {
+    appendFloatingBurst(globalOverlay, safeEmoji, 18 + Math.random() * 64);
+  }, 140);
+
+  if (fromName) {
+    appendVibeMessage(fromName, safeEmoji);
+    const badge = $('vibeLastBadge');
+    if (badge) {
+      badge.textContent = `${safeEmoji} ${fromName}`;
+      badge.classList.remove('hidden');
+      clearTimeout(vibeBadgeTimer);
+      vibeBadgeTimer = setTimeout(() => {
+        badge.classList.add('hidden');
+      }, 3200);
+    }
+  }
 }
 
 function appendChatMessage(author, text) {
@@ -1365,6 +1418,9 @@ function appendChatMessage(author, text) {
   row.className = 'chat-msg';
   row.innerHTML = `<strong>${escapeHtml(author)}:</strong><span>${escapeHtml(text)}</span>`;
   log.appendChild(row);
+  while (log.children.length > 60) {
+    log.firstElementChild?.remove();
+  }
   log.scrollTop = log.scrollHeight;
 }
 
@@ -1694,7 +1750,36 @@ $('vizWaveBtn').addEventListener('click', () => {
 
 document.querySelectorAll('.react-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
-    sendJson({ type: 'jam:reaction', emoji: btn.dataset.emoji });
+    btn.classList.remove('is-popped');
+    void btn.offsetWidth;
+    btn.classList.add('is-popped');
+    setTimeout(() => btn.classList.remove('is-popped'), 220);
+
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      showBanner('Connecting to room… please wait a moment before sending vibes.', 'info');
+      return;
+    }
+    sendJson({ type: 'jam:reaction', emoji: btn.dataset.emoji || '🔥' });
+  });
+});
+
+$('chatEmojiToggle').addEventListener('click', () => {
+  const strip = $('chatEmojiStrip');
+  const isOpen = !strip.classList.toggle('hidden');
+  $('chatEmojiToggle').classList.toggle('active', isOpen);
+  $('chatEmojiToggle').setAttribute('aria-expanded', String(isOpen));
+});
+
+document.querySelectorAll('.chat-emoji-pick').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const input = $('chatInput');
+    const emoji = btn.dataset.emoji || '🔥';
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? input.value.length;
+    input.value = `${input.value.slice(0, start)}${emoji}${input.value.slice(end)}`;
+    input.focus();
+    const nextPos = start + emoji.length;
+    input.setSelectionRange(nextPos, nextPos);
   });
 });
 
@@ -1704,6 +1789,88 @@ $('chatForm').addEventListener('submit', (e) => {
   if (!text) return;
   sendJson({ type: 'jam:chat', text });
   $('chatInput').value = '';
+  $('chatEmojiStrip').classList.add('hidden');
+  $('chatEmojiToggle').classList.remove('active');
+  $('chatEmojiToggle').setAttribute('aria-expanded', 'false');
+});
+
+// Direct In-Website QR Code Scanner (Join Section)
+let qrScanner = null;
+
+function setQrScanStatus(text, tone = 'info') {
+  const el = $('qrScanStatus');
+  if (!el) return;
+  el.textContent = text;
+  el.className = tone === 'warn' ? 'tiny warn' : 'muted tiny';
+}
+
+function closeQrScanner() {
+  if (qrScanner) qrScanner.stop();
+  const panel = $('qrScannerPanel');
+  if (panel) panel.classList.add('hidden');
+  const btn = $('openQrScanBtn');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function handleScannedQr(parsed) {
+  closeQrScanner();
+  $('joinCodeInput').value = parsed.roomCode;
+  if (parsed.url && parsed.origin && parsed.origin !== location.origin) {
+    showBanner(`Scanned room ${parsed.roomCode} — opening host invite link…`, 'info');
+    location.href = parsed.url;
+    return;
+  }
+  showBanner(`QR scanned! Joining room ${parsed.roomCode}…`, 'info');
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    const name = $('listenerNameInput').value.trim() || (isMobile ? 'Phone Speaker' : 'Laptop Speaker');
+    localStorage.setItem('wavejam_listener_name', name);
+    sendJson({
+      type: 'room:join',
+      roomCode: parsed.roomCode,
+      name,
+      deviceType: isMobile ? 'mobile' : 'desktop',
+    });
+  } else {
+    $('joinCodeInput').focus();
+  }
+}
+
+$('openQrScanBtn').addEventListener('click', async () => {
+  const panel = $('qrScannerPanel');
+  if (!panel.classList.contains('hidden')) {
+    closeQrScanner();
+    return;
+  }
+  if (!qrScanner) {
+    qrScanner = new QrCameraScanner({
+      videoEl: $('qrScannerVideo'),
+      onStatus: setQrScanStatus,
+      onDetected: handleScannedQr,
+    });
+  }
+  panel.classList.remove('hidden');
+  $('openQrScanBtn').setAttribute('aria-expanded', 'true');
+  await qrScanner.start();
+});
+
+$('closeQrScanBtn').addEventListener('click', closeQrScanner);
+
+$('qrScanFileInput').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  if (!qrScanner) {
+    qrScanner = new QrCameraScanner({
+      videoEl: $('qrScannerVideo'),
+      onStatus: setQrScanStatus,
+      onDetected: handleScannedQr,
+    });
+  }
+  try {
+    await qrScanner.scanImageFile(file);
+  } catch (err) {
+    setQrScanStatus(err?.message || 'Could not read image file.', 'warn');
+  }
 });
 
 // QR & Copy Actions
@@ -1778,6 +1945,9 @@ function setLobbyTab(tab) {
   $('lobbyHomePanel').classList.toggle('hidden', activeTab !== 'home');
   $('lobbyBroadcastPanel').classList.toggle('hidden', activeTab !== 'broadcast');
   $('lobbyJoinPanel').classList.toggle('hidden', activeTab !== 'join');
+  if (activeTab !== 'join') {
+    closeQrScanner();
+  }
 }
 
 $('navHomeBtn').addEventListener('click', () => {
@@ -1915,7 +2085,11 @@ $('modalCopyBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget
     }
   };
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') wakeResume();
+    if (document.visibilityState === 'visible') {
+      wakeResume();
+    } else {
+      closeQrScanner();
+    }
   });
   window.addEventListener('online', wakeResume);
 })();

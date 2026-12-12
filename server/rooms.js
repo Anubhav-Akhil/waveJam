@@ -217,7 +217,7 @@ export class RoomManager {
       case 'jam:reaction':
         this._broadcastRoomEvent(client, {
           type: 'jam:reaction',
-          emoji: sanitizeText(msg.emoji, 8, '🔥'),
+          emoji: sanitizeText(msg.emoji, 12, '🔥'),
           fromId: client.id,
         });
         break;

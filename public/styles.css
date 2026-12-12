@@ -920,11 +920,29 @@ select:focus {
 #visualizerCanvas { width: 100%; height: 100%; display: block; }
 
 .reaction-overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 4; }
+.global-reaction-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 45;
+}
 .floating-emoji { position: absolute; bottom: 10px; font-size: 1.75rem; animation: floatUp 1.9s ease-out forwards; }
+.global-reaction-overlay .floating-emoji {
+  bottom: 78px;
+  font-size: 2rem;
+  filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.22));
+  animation: floatUpGlobal 2.1s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
 @keyframes floatUp {
   0% { transform: translateY(0) scale(0.7); opacity: 0; }
   15% { opacity: 1; transform: translateY(-16px) scale(1.1); }
   100% { transform: translateY(-180px) scale(0.95); opacity: 0; }
+}
+@keyframes floatUpGlobal {
+  0% { transform: translateY(0) scale(0.65); opacity: 0; }
+  16% { opacity: 1; transform: translateY(-28px) scale(1.18); }
+  100% { transform: translateY(-260px) scale(0.96); opacity: 0; }
 }
 
 .track-identity { max-width: 100%; margin-bottom: 14px; }
@@ -1266,9 +1284,20 @@ input[type="range"] { accent-color: var(--ink); cursor: pointer; }
   border: 1px solid var(--border);
   background: var(--surface-2);
   cursor: pointer;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, background 0.16s ease;
+}
+.react-btn:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+.react-btn:active,
+.react-btn.is-popped {
+  transform: scale(1.16);
+  border-color: var(--ink);
+  background: var(--chip-bg);
 }
 .chat-log {
-  height: 130px;
+  height: 144px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1282,9 +1311,141 @@ input[type="range"] { accent-color: var(--ink); cursor: pointer; }
 }
 .chat-msg strong { color: var(--ink); margin-right: 6px; }
 .chat-msg span { color: var(--muted); }
+.chat-msg.chat-vibe {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+}
+.chat-vibe-emoji {
+  font-size: 1rem;
+  line-height: 1;
+}
 .chat-empty { color: var(--muted-soft); font-size: 0.79rem; margin: auto; }
-.chat-form { display: flex; gap: 8px; }
+.chat-emoji-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.chat-emoji-pick {
+  flex: 1 0 auto;
+  min-width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 1rem;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: transform 0.12s ease, background 0.14s ease;
+}
+.chat-emoji-pick:hover { background: var(--chip-bg); transform: scale(1.12); }
+.chat-emoji-btn {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 1.05rem;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: transform 0.14s ease, border-color 0.16s ease;
+}
+.chat-emoji-btn:hover,
+.chat-emoji-btn.active { border-color: var(--ink); transform: scale(1.04); }
+.chat-form { display: flex; gap: 8px; align-items: center; }
 .chat-form input { min-width: 0; flex: 1; }
+
+/* In-Page Join QR Scanner */
+.code-scan-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.code-scan-row .input-code {
+  flex: 1;
+  min-width: 0;
+}
+.qr-scan-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  padding: 0 14px;
+  flex-shrink: 0;
+}
+.qr-scanner-panel {
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: deckSlideIn 0.22s ease;
+}
+.qr-scanner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.qr-scanner-head .warn { color: var(--amber); font-weight: 500; }
+.qr-scan-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 260px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #0c0c0e;
+}
+#qrScannerVideo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.qr-scan-reticle {
+  position: absolute;
+  inset: 14% 22%;
+  border-radius: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.34);
+  pointer-events: none;
+  overflow: hidden;
+}
+.qr-scan-laser {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #4ef09c, transparent);
+  box-shadow: 0 0 10px rgba(78, 240, 156, 0.8);
+  animation: qrLaserSweep 2s ease-in-out infinite;
+}
+@keyframes qrLaserSweep {
+  0%, 100% { top: 10%; }
+  50% { top: 88%; }
+}
+.qr-scanner-actions {
+  display: flex;
+  justify-content: center;
+}
+.qr-upload-btn { cursor: pointer; }
 
 /* Comfortable touch targets & thumb-friendly range sliders */
 @media (pointer: coarse), (max-width: 960px) {

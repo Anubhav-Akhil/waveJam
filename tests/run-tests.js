@@ -18,6 +18,7 @@ import {
   getStreamProfile,
 } from '../public/js/dsp-core.js';
 import { generateQrMatrix, renderQrSvg, rsComputeEcc } from '../public/js/qrcode.js';
+import { decodeQrFromImageData, parseScannedQrPayload } from '../public/js/qr-scanner.js';
 import { ClockSync } from '../public/js/clock-sync.js';
 import { AudioVisualizer } from '../public/js/visualizer.js';
 import { createWaveJamServer } from '../server/index.js';
@@ -785,9 +786,10 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'app.js'), 'utf8');
     const stylesCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles.css'), 'utf8');
-    assert.match(html, /\/styles\.css\?v=14/);
-    assert.match(html, /\/js\/app\.js\?v=14/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=14/);
+    assert.match(html, /\/styles\.css\?v=15/);
+    assert.match(html, /\/js\/app\.js\?v=15/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=15/);
+    assert.match(appJs, /\.\/qr-scanner\.js\?v=15/);
     assert.equal(html.includes('topQrShortcut'), false);
     assert.match(html, /__WAVEJAM_THEME__/);
     assert.match(html, /__WAVEJAM_RESTORE_SESSION__/);
@@ -796,6 +798,12 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /id="sideCol"/);
     assert.match(html, /id="stageCard"/);
     assert.match(html, /id="vibesCard"/);
+    assert.match(html, /id="openQrScanBtn"/);
+    assert.match(html, /id="qrScannerPanel"/);
+    assert.match(html, /id="qrScanFileInput"/);
+    assert.match(html, /id="chatEmojiToggle"/);
+    assert.match(html, /id="chatEmojiStrip"/);
+    assert.match(html, /id="globalReactionOverlay"/);
     assert.match(html, /hostGuideTitle/);
     assert.match(html, /roomGuideTitle/);
     assert.match(html, /400ms/);
@@ -807,10 +815,14 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(stylesCss, /html\.theme-host,\s*body\.theme-host/);
     assert.match(stylesCss, /html\.session-restoring #lobbyView/);
     assert.match(stylesCss, /\.receiver-mini-dock\.is-visible/);
+    assert.match(stylesCss, /\.qr-scanner-panel/);
+    assert.match(stylesCss, /\.global-reaction-overlay/);
     assert.match(appJs, /openExitConfirmModal/);
     assert.match(appJs, /wavejam_active_session/);
     assert.match(appJs, /primeRestoredRoomUI/);
     assert.match(appJs, /syncRoomCardPlacement/);
+    assert.match(appJs, /appendVibeMessage/);
+    assert.match(appJs, /QrCameraScanner/);
     assert.match(appJs, /updateHostGuides/);
     assert.match(appJs, /updateReceiverMiniDockVisibility/);
     assert.match(appJs, /rawVol === null \? NaN : Number\(rawVol\)/);
@@ -1112,6 +1124,90 @@ await test('TunnelManager URL parsing & Online APIs expose public share origin s
       body: JSON.stringify({ provider: 'auto' }),
     });
     assert.equal(blockedRes.status, 403);
+  } finally {
+    await srv.close();
+  }
+});
+
+await test('QR Scanner decodes Host invite QR ImageData offline & Vibes broadcasts emojis cleanly', async () => {
+  const inviteUrl = 'https://wavejam.onrender.com/?room=JAM77';
+  const { size, grid } = generateQrMatrix(inviteUrl);
+  const margin = 4;
+  const scale = 6;
+  const totalDim = (size + margin * 2) * scale;
+  const rgba = new Uint8ClampedArray(totalDim * totalDim * 4).fill(255);
+
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      if (!grid[r][c]) continue;
+      for (let dy = 0; dy < scale; dy++) {
+        for (let dx = 0; dx < scale; dx++) {
+          const px = (c + margin) * scale + dx;
+          const py = (r + margin) * scale + dy;
+          const idx = (py * totalDim + px) * 4;
+          rgba[idx] = 15;
+          rgba[idx + 1] = 15;
+          rgba[idx + 2] = 15;
+          rgba[idx + 3] = 255;
+        }
+      }
+    }
+  }
+
+  const decoded = decodeQrFromImageData({ data: rgba, width: totalDim, height: totalDim });
+  assert.equal(decoded, inviteUrl);
+  const parsed = parseScannedQrPayload(decoded);
+  assert.equal(parsed?.roomCode, 'JAM77');
+  assert.equal(parsed?.origin, 'https://wavejam.onrender.com');
+  assert.equal(parseScannedQrPayload('room:party99')?.roomCode, 'PARTY99');
+  assert.equal(parseScannedQrPayload('javascript:alert(1)'), null);
+
+  // Verify server broadcasts jam:reaction emojis cleanly with sender name intact
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+  const baseWs = `ws://127.0.0.1:${addr.port}`;
+  try {
+    const connectClient = () =>
+      new Promise((resolve, reject) => {
+        const ws = createTestWebSocket(baseWs);
+        const msgs = [];
+        ws.addEventListener('message', (ev) => {
+          if (typeof ev.data === 'string') msgs.push(JSON.parse(ev.data));
+        });
+        ws.addEventListener('open', () => resolve({ ws, msgs }));
+        ws.addEventListener('error', reject);
+      });
+
+    const waitMsg = (c, pred) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const poll = () => {
+          const idx = c.msgs.findIndex(pred);
+          if (idx >= 0) return resolve(c.msgs.splice(idx, 1)[0]);
+          if (Date.now() - start > 2500) return reject(new Error('Timeout waiting for msg'));
+          setTimeout(poll, 15);
+        };
+        poll();
+      });
+
+    const host = await connectClient();
+    const guest = await connectClient();
+    await waitMsg(host, (m) => m.type === 'hello');
+    await waitMsg(guest, (m) => m.type === 'hello');
+
+    host.ws.send(JSON.stringify({ type: 'room:create', name: 'DJ Pulse', deviceType: 'desktop' }));
+    const joined = await waitMsg(host, (m) => m.type === 'room:joined');
+
+    guest.ws.send(JSON.stringify({ type: 'room:join', roomCode: joined.room.code, name: 'Phone 1', deviceType: 'mobile' }));
+    await waitMsg(guest, (m) => m.type === 'room:joined');
+
+    guest.ws.send(JSON.stringify({ type: 'jam:reaction', emoji: '❤️‍🔥' }));
+    const reactionEvt = await waitMsg(host, (m) => m.type === 'jam:reaction');
+    assert.equal(reactionEvt.emoji, '❤️‍🔥');
+    assert.equal(reactionEvt.fromName, 'Phone 1');
+
+    host.ws.close();
+    guest.ws.close();
   } finally {
     await srv.close();
   }

@@ -32,7 +32,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=14" />
+  <link rel="stylesheet" href="/styles.css?v=15" />
 </head>
 <body class="theme-host">
   <script>
@@ -300,10 +300,36 @@
             </div>
 
             <form id="joinRoomForm" class="stack">
-              <label class="field">
+              <div class="field">
                 <span>Room Code</span>
-                <input id="joinCodeInput" class="input-code" type="text" maxlength="16" placeholder="ABC123" required />
-              </label>
+                <div class="code-scan-row">
+                  <input id="joinCodeInput" class="input-code" type="text" maxlength="16" placeholder="ABC123" required />
+                  <button id="openQrScanBtn" class="btn btn-secondary btn-pill qr-scan-trigger" type="button" title="Scan Host QR Code">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM19 19h2v2h-2zM14 20h2v1h-2zM19 14h2v3h-2z"/></svg>
+                    <span>Scan QR</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Direct In-Page Camera QR Scanner -->
+              <div id="qrScannerPanel" class="qr-scanner-panel hidden">
+                <div class="qr-scanner-head">
+                  <span id="qrScanStatus" class="muted tiny">Point camera at Host QR code…</span>
+                  <button id="closeQrScanBtn" class="circle-icon-btn sm" type="button" aria-label="Close QR Scanner">✕</button>
+                </div>
+                <div class="qr-scan-frame">
+                  <video id="qrScannerVideo" playsinline muted></video>
+                  <div class="qr-scan-reticle" aria-hidden="true">
+                    <span class="qr-scan-laser"></span>
+                  </div>
+                </div>
+                <div class="qr-scanner-actions">
+                  <label class="btn btn-xs btn-secondary btn-pill qr-upload-btn">
+                    <input id="qrScanFileInput" type="file" accept="image/*" capture="environment" hidden />
+                    <span>Upload / Snap QR Photo</span>
+                  </label>
+                </div>
+              </div>
 
               <label class="field">
                 <span>Device Nickname</span>
@@ -680,17 +706,32 @@
           <section id="vibesCard" class="card lyrics-card">
             <div class="section-head">
               <h3><strong>Vibes</strong> &amp; Notes</h3>
+              <span id="vibeLastBadge" class="pill pill-muted hidden">🔥 Live</span>
             </div>
             <div class="reactions-bar">
-              <button class="react-btn" data-emoji="🔥" type="button">🔥</button>
-              <button class="react-btn" data-emoji="🎵" type="button">🎵</button>
-              <button class="react-btn" data-emoji="💃" type="button">💃</button>
-              <button class="react-btn" data-emoji="🔊" type="button">🔊</button>
-              <button class="react-btn" data-emoji="⚡" type="button">⚡</button>
+              <button class="react-btn" data-emoji="🔥" type="button" title="Send 🔥 Vibe">🔥</button>
+              <button class="react-btn" data-emoji="🎵" type="button" title="Send 🎵 Vibe">🎵</button>
+              <button class="react-btn" data-emoji="💃" type="button" title="Send 💃 Vibe">💃</button>
+              <button class="react-btn" data-emoji="🔊" type="button" title="Send 🔊 Vibe">🔊</button>
+              <button class="react-btn" data-emoji="⚡" type="button" title="Send ⚡ Vibe">⚡</button>
+              <button class="react-btn" data-emoji="❤️" type="button" title="Send ❤️ Vibe">❤️</button>
             </div>
             <div id="chatLog" class="chat-log"></div>
+            <div id="chatEmojiStrip" class="chat-emoji-strip hidden" role="toolbar" aria-label="Insert emoji into note">
+              <button class="chat-emoji-pick" data-emoji="🔥" type="button">🔥</button>
+              <button class="chat-emoji-pick" data-emoji="🎵" type="button">🎵</button>
+              <button class="chat-emoji-pick" data-emoji="🎧" type="button">🎧</button>
+              <button class="chat-emoji-pick" data-emoji="💃" type="button">💃</button>
+              <button class="chat-emoji-pick" data-emoji="🔊" type="button">🔊</button>
+              <button class="chat-emoji-pick" data-emoji="⚡" type="button">⚡</button>
+              <button class="chat-emoji-pick" data-emoji="❤️" type="button">❤️</button>
+              <button class="chat-emoji-pick" data-emoji="🙌" type="button">🙌</button>
+              <button class="chat-emoji-pick" data-emoji="😎" type="button">😎</button>
+              <button class="chat-emoji-pick" data-emoji="🥳" type="button">🥳</button>
+            </div>
             <form id="chatForm" class="chat-form">
-              <input id="chatInput" type="text" maxlength="160" placeholder="Add a room note…" />
+              <button id="chatEmojiToggle" class="chat-emoji-btn" type="button" title="Insert emoji into note" aria-label="Insert emoji" aria-expanded="false">😊</button>
+              <input id="chatInput" type="text" maxlength="160" placeholder="Add a room note or tap an emoji…" />
               <button class="btn btn-sm btn-primary btn-pill" type="submit">Send</button>
             </form>
           </section>
@@ -826,6 +867,7 @@
     </div>
   </div>
 
-  <script type="module" src="/js/app.js?v=14"></script>
+  <div id="globalReactionOverlay" class="global-reaction-overlay" aria-hidden="true"></div>
+  <script type="module" src="/js/app.js?v=15"></script>
 </body>
 </html>
