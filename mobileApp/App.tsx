@@ -104,6 +104,7 @@ export default function App() {
 function WaveJamApp() {
   const insets = useSafeAreaInsets();
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const chatScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
 
   // Server & Socket connection
   const [serverUrl, setServerUrl] = useState(DEFAULT_SERVER_URL);
@@ -1450,16 +1451,25 @@ function WaveJamApp() {
               </View>
 
               <View style={styles.chatBox}>
-                {chatLog.length === 0 ? (
-                  <Text style={styles.mutedSm}>Say hello or tap an emoji vibe!</Text>
-                ) : (
-                  chatLog.slice(-16).map((item) => (
-                    <Text key={item.id} style={styles.chatRow}>
-                      <Text style={styles.fwBold}>{item.author}</Text>
-                      {item.kind === 'vibe' ? ` sent ${item.text}` : `: ${item.text}`}
-                    </Text>
-                  ))
-                )}
+                <ScrollView
+                  ref={chatScrollRef}
+                  style={styles.chatScroll}
+                  nestedScrollEnabled
+                  showsVerticalScrollIndicator
+                  contentContainerStyle={styles.chatBoxContent}
+                  onContentSizeChange={() => chatScrollRef.current?.scrollToEnd({ animated: true })}
+                >
+                  {chatLog.length === 0 ? (
+                    <Text style={styles.mutedSm}>Say hello or tap an emoji vibe!</Text>
+                  ) : (
+                    chatLog.map((item) => (
+                      <Text key={item.id} style={styles.chatRow}>
+                        <Text style={styles.fwBold}>{item.author}</Text>
+                        {item.kind === 'vibe' ? ` sent ${item.text}` : `: ${item.text}`}
+                      </Text>
+                    ))
+                  )}
+                </ScrollView>
               </View>
 
               {emojiPickerOpen && (
@@ -2058,11 +2068,18 @@ const styles = StyleSheet.create({
   chatBox: {
     minHeight: 84,
     maxHeight: 156,
-    padding: 10,
     borderRadius: 12,
     backgroundColor: COLORS.surfaceMuted,
     borderWidth: 1,
     borderColor: COLORS.border,
+    overflow: 'hidden',
+  },
+  chatScroll: {
+    maxHeight: 154,
+    flexGrow: 0,
+  },
+  chatBoxContent: {
+    padding: 10,
     gap: 5,
   },
   chatRow: { fontSize: 13, color: COLORS.ink },
