@@ -16,9 +16,23 @@
       var cls = isPortable ? 'theme-receiver' : 'theme-host';
       document.documentElement.classList.add(cls);
       window.__WAVEJAM_THEME__ = cls;
+
+      try {
+        var params = new URLSearchParams(location.search);
+        var urlRoom = (params.get('room') || '').trim().toUpperCase();
+        var raw = sessionStorage.getItem('wavejam_active_session');
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (parsed && parsed.roomCode && (!urlRoom || parsed.roomCode === urlRoom)) {
+            window.__WAVEJAM_RESTORE_SESSION__ = parsed;
+            document.documentElement.classList.add('session-restoring');
+            document.documentElement.classList.add(parsed.role === 'host' ? 'restoring-host' : 'restoring-receiver');
+          }
+        }
+      } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=12" />
+  <link rel="stylesheet" href="/styles.css?v=13" />
 </head>
 <body class="theme-host">
   <script>
@@ -812,6 +826,6 @@
     </div>
   </div>
 
-  <script type="module" src="/js/app.js?v=12"></script>
+  <script type="module" src="/js/app.js?v=13"></script>
 </body>
 </html>

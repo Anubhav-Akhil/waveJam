@@ -1,9 +1,9 @@
-import { ClockSync } from './clock-sync.js?v=12';
-import { AudioCaptureEngine } from './capture-engine.js?v=12';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=12';
-import { SyncPlayerEngine } from './player-engine.js?v=12';
-import { renderQrSvg } from './qrcode.js?v=12';
-import { AudioVisualizer } from './visualizer.js?v=12';
+import { ClockSync } from './clock-sync.js?v=13';
+import { AudioCaptureEngine } from './capture-engine.js?v=13';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=13';
+import { SyncPlayerEngine } from './player-engine.js?v=13';
+import { renderQrSvg } from './qrcode.js?v=13';
+import { AudioVisualizer } from './visualizer.js?v=13';
 
 const $ = (id) => document.getElementById(id);
 
@@ -245,6 +245,7 @@ function handleServerMessage(msg) {
         state.desiredSession = {
           role: 'listener',
           roomCode: msg.room.code,
+          roomTitle: msg.room.title,
           name: $('listenerNameInput').value.trim() || (isMobile ? 'Phone Speaker' : 'Laptop Speaker'),
           deviceType: isMobile ? 'mobile' : 'desktop',
         };
@@ -280,7 +281,7 @@ function handleServerMessage(msg) {
       if (msg.code === 'ROOM_NOT_FOUND' && !state.room) {
         state.desiredSession = null;
         persistActiveSession(null);
-        setConnectionPill('hidden', '');
+        leaveRoomCleanup();
       }
       showBanner(msg.message || 'Room error');
       break;
@@ -371,7 +372,49 @@ function hideBanner() {
   $('alertBanner').classList.add('hidden');
 }
 
+function clearRestoringBootClasses() {
+  document.documentElement.classList.remove('session-restoring', 'restoring-host', 'restoring-receiver');
+}
+
+function primeRestoredRoomUI(session) {
+  if (!session) return;
+  const isRestoredHost = session.role === 'host';
+  state.role = isRestoredHost ? 'host' : 'listener';
+  $('lobbyView').classList.add('hidden');
+  $('lobbyTopNav').classList.add('hidden');
+  $('roomView').classList.remove('hidden');
+
+  $('roomTitleDisplay').textContent = session.roomTitle || 'Jam Room';
+  $('roomCodeDisplay').textContent = session.roomCode || '------';
+  $('roleBadge').textContent = isRestoredHost ? 'HOST' : 'RECEIVER';
+  $('roleBadge').className = `badge ${isRestoredHost ? 'badge-dark' : 'badge-outline'}`;
+
+  $('hostDeck').classList.toggle('hidden', !isRestoredHost);
+  $('playerDeck').classList.toggle('hidden', isRestoredHost);
+  $('receiverTransportRow').classList.toggle('hidden', isRestoredHost);
+  $('hostBottomDock').classList.toggle('hidden', !isRestoredHost);
+  $('receiverMiniDock').classList.toggle('hidden', isRestoredHost);
+
+  $('unlockGate').classList.remove('hidden');
+  $('playerControls').classList.add('hidden');
+  $('syncStatusPill').textContent = 'Rejoining…';
+  $('syncStatusPill').className = 'pill pill-amber';
+  $('stageTimingReadout').textContent = 'REJOINING…';
+  $('dockTitle').textContent = 'Ready to capture';
+  $('dockSub').textContent = `Room ${session.roomCode} • Rejoining…`;
+  $('receiverDockTitle').textContent = session.roomTitle || 'Jam Room';
+  $('receiverDockSub').textContent = 'Rejoining room…';
+
+  const url = new URL(location.href);
+  if (session.roomCode && url.searchParams.get('room') !== session.roomCode) {
+    url.searchParams.set('room', session.roomCode);
+    history.replaceState(null, '', url.toString());
+  }
+  clearRestoringBootClasses();
+}
+
 function enterRoomUI() {
+  clearRestoringBootClasses();
   $('disbandedModal').classList.add('hidden');
   $('closeRoomModal').classList.add('hidden');
   $('lobbyView').classList.add('hidden');
@@ -464,6 +507,7 @@ function enterRoomUI() {
 }
 
 function leaveRoomCleanup({ targetTab = null } = {}) {
+  clearRestoringBootClasses();
   captureEngine.stop(null, { silentCallback: true });
   playerEngine.disable();
   state.role = null;
@@ -1782,18 +1826,20 @@ $('modalCopyBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget
     $('joinCodeInput').value = urlRoom;
   }
 
-  // Restore active Jam Session on page refresh and reset local audio UI defaults cleanly
-  let savedSession = null;
-  try {
-    const rawSession = sessionStorage.getItem('wavejam_active_session');
-    if (rawSession) {
-      const parsed = JSON.parse(rawSession);
-      if (parsed?.roomCode && (!urlRoom || parsed.roomCode === urlRoom)) {
-        savedSession = parsed;
+  // Restore active Jam Session directly on page refresh without flashing lobby/home screen
+  let savedSession = window.__WAVEJAM_RESTORE_SESSION__ || null;
+  if (!savedSession) {
+    try {
+      const rawSession = sessionStorage.getItem('wavejam_active_session');
+      if (rawSession) {
+        const parsed = JSON.parse(rawSession);
+        if (parsed?.roomCode && (!urlRoom || parsed.roomCode === urlRoom)) {
+          savedSession = parsed;
+        }
       }
+    } catch {
+      // ignore corrupted storage
     }
-  } catch {
-    // ignore corrupted storage
   }
 
   if (savedSession) {
@@ -1814,7 +1860,12 @@ $('modalCopyBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget
 
   // Strictly enforce Light UI on phones/tablets and Dark UI on PCs/desktops (zero flash)
   applyTheme(isMobile ? 'receiver' : 'host');
-  setLobbyTab(isMobile || urlRoom ? 'join' : 'home');
+  if (savedSession) {
+    primeRestoredRoomUI(savedSession);
+  } else {
+    clearRestoringBootClasses();
+    setLobbyTab(isMobile || urlRoom ? 'join' : 'home');
+  }
 
   $('chatLog').innerHTML = '<div class="chat-empty">Say hello to everyone in the jam!</div>';
   connectWebSocket();

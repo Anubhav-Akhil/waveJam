@@ -785,11 +785,13 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'app.js'), 'utf8');
     const stylesCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles.css'), 'utf8');
-    assert.match(html, /\/styles\.css\?v=12/);
-    assert.match(html, /\/js\/app\.js\?v=12/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=12/);
+    assert.match(html, /\/styles\.css\?v=13/);
+    assert.match(html, /\/js\/app\.js\?v=13/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=13/);
     assert.equal(html.includes('topQrShortcut'), false);
     assert.match(html, /__WAVEJAM_THEME__/);
+    assert.match(html, /__WAVEJAM_RESTORE_SESSION__/);
+    assert.match(html, /session-restoring/);
     assert.match(html, /hostGuideTitle/);
     assert.match(html, /roomGuideTitle/);
     assert.match(html, /400ms/);
@@ -799,9 +801,11 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /id="receiverDockMuteBtn"/);
     assert.match(stylesCss, /html\.theme-receiver,\s*body\.theme-receiver/);
     assert.match(stylesCss, /html\.theme-host,\s*body\.theme-host/);
+    assert.match(stylesCss, /html\.session-restoring #lobbyView/);
     assert.match(stylesCss, /\.receiver-mini-dock\.is-visible/);
     assert.match(appJs, /openExitConfirmModal/);
     assert.match(appJs, /wavejam_active_session/);
+    assert.match(appJs, /primeRestoredRoomUI/);
     assert.match(appJs, /updateHostGuides/);
     assert.match(appJs, /updateReceiverMiniDockVisibility/);
     assert.match(appJs, /rawVol === null \? NaN : Number\(rawVol\)/);

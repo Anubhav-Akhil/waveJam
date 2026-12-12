@@ -64,6 +64,23 @@ html, body {
 .hidden { display: none !important; }
 .fw-light { font-weight: 300; }
 
+/* Direct Session Restore on Page Refresh (prevents Home/Lobby flash before WebSocket rejoin) */
+html.session-restoring #lobbyView,
+html.session-restoring #lobbyTopNav {
+  display: none !important;
+}
+html.session-restoring #roomView {
+  display: block !important;
+}
+html.session-restoring.restoring-host #playerDeck,
+html.session-restoring.restoring-host #receiverTransportRow {
+  display: none !important;
+}
+html.session-restoring.restoring-receiver #hostDeck,
+html.session-restoring.restoring-receiver #hostBottomDock {
+  display: none !important;
+}
+
 /* Visibility helpers per theme */
 body.theme-host .receiver-only { display: none !important; }
 body.theme-receiver .arvo-only { display: none !important; }
