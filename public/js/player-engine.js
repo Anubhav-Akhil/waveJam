@@ -105,7 +105,7 @@ class ScheduledAudioEngine {
       this.wasUnderrun = true;
       this.prevHadOverlap = false;
       this.filteredErrorMs = 0;
-      this.pitchLocked = true;
+      this.pitchLocked = false;
       this.speedRatio = 1.0;
     } else {
       const seqGap = curr.packet.seq - this.scheduledSeq - 1;
@@ -116,7 +116,7 @@ class ScheduledAudioEngine {
           this.wasUnderrun = true;
           this.prevHadOverlap = false;
           this.filteredErrorMs = 0;
-          this.pitchLocked = true;
+          this.pitchLocked = false;
           this.speedRatio = 1.0;
         } else {
           const gapSec = (seqGap * curr.packet.frameCount) / curr.packet.sampleRate;
@@ -146,12 +146,13 @@ class ScheduledAudioEngine {
       this.wasUnderrun = true;
       this.prevHadOverlap = false;
     } else {
-      // Smooth error with EMA + ±10ms hysteresis deadband so music stays at exact 1.0x pitch
-      this.filteredErrorMs = this.filteredErrorMs * 0.90 + syncErrorMs * 0.10;
+      // Smooth error with tight ±4ms hysteresis deadband so every speaker pulls
+      // strictly into < 2.5ms sync without audibly shifting pitch on jitter.
+      this.filteredErrorMs = this.filteredErrorMs * 0.85 + syncErrorMs * 0.15;
       const errMag = Math.abs(this.filteredErrorMs);
       if (this.pitchLocked) {
-        if (errMag > 10.0) this.pitchLocked = false;
-      } else if (errMag <= 2.5) {
+        if (errMag > 4.2) this.pitchLocked = false;
+      } else if (errMag <= 2.0) {
         this.pitchLocked = true;
       }
 
@@ -159,9 +160,9 @@ class ScheduledAudioEngine {
         targetRate = 1.0;
         this.status = 'synced';
       } else {
-        const adj = Math.max(-0.007, Math.min(0.007, this.filteredErrorMs * 0.00035));
+        const adj = Math.max(-0.009, Math.min(0.009, this.filteredErrorMs * 0.0007));
         targetRate = 1.0 + adj;
-        this.status = Math.abs(syncErrorMs) <= 15 ? 'synced' : 'syncing';
+        this.status = Math.abs(syncErrorMs) <= 12 ? 'synced' : 'syncing';
       }
     }
 
@@ -579,35 +580,15 @@ export class SyncPlayerEngine {
     }
   }
 
-  _updateAdaptiveJitterCushion(stats) {
-    const now = Date.now();
-    const activelyStreaming = now - this._lastPacketAt < 2500;
-    let nextCushion = this.adaptiveBufferMs;
-
-    if (activelyStreaming && stats?.status === 'buffering' && now - this._lastUnderrunAt > 2000) {
-      this._lastUnderrunAt = now;
-      this._lastBufferDecayAt = now;
-      nextCushion = Math.min(500, nextCushion + 60);
-    } else if ((this.clockSync?.jitterMs || 0) > 45) {
-      const floor = Math.min(380, Math.round((this.clockSync.jitterMs - 25) * 1.4));
-      if (floor > nextCushion) {
-        nextCushion = floor;
-        this._lastBufferDecayAt = now;
-      }
-    } else if (stats?.status === 'synced' && nextCushion > 0 && now - this._lastBufferDecayAt > 18000) {
-      this._lastBufferDecayAt = now;
-      nextCushion = Math.max(0, nextCushion - 20);
-    }
-
-    if (nextCushion !== this.adaptiveBufferMs) {
-      this.adaptiveBufferMs = nextCushion;
-      this._pushParams();
-    }
+  _updateAdaptiveJitterCushion() {
+    // Keep targetLatencyMs strictly synchronized across all speakers in the room.
+    // Individual receivers must not shift their own playout delay asynchronously.
+    this.adaptiveBufferMs = 0;
   }
 
   _pushParams() {
     const params = {
-      targetLatencyMs: Math.min(2500, this.targetLatencyMs + this.adaptiveBufferMs),
+      targetLatencyMs: Math.min(2500, this.targetLatencyMs),
       deviceTrimMs: this.deviceTrimMs,
       hardwareLatencyMs: this._getHardwareLatencyMs(),
     };

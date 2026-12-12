@@ -464,12 +464,12 @@ export class AudioCaptureEngine {
       this.captureOriginServerMs + (this.captureSampleCount / this.sampleRate) * 1000;
     const driftMs = measuredStartMs - expectedStartMs;
 
-    if (Math.abs(driftMs) > 150) {
+    if (Math.abs(driftMs) > 120) {
       this.captureOriginServerMs =
         measuredStartMs - (this.captureSampleCount / this.sampleRate) * 1000;
-    } else if (Math.abs(driftMs) > 8) {
-      // Deadband ignores routine ping jitter; only gently tracks true hardware crystal drift
-      this.captureOriginServerMs += driftMs * 0.002;
+    } else {
+      // Smoothly lock sample timeline to monotonic server time without deadband drift
+      this.captureOriginServerMs += driftMs * 0.008;
     }
 
     const captureServerTimeMs =

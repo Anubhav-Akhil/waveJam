@@ -9,21 +9,22 @@ export class ClockSync {
     this.maxSamples = 24;
     this.offsetMs = 0;
     this.rttMs = null;
+    this.bestRttMs = null;
     this.jitterMs = 0;
     this.initialized = false;
     this._timer = null;
     this._burstTimers = [];
-    this._pingIntervalMs = 1500;
+    this._pingIntervalMs = 800;
   }
 
   start() {
     this.stop();
-    // Initial burst for quick lock within ~500ms even over slower networks
+    // Initial burst for quick lock within ~500ms
     for (let i = 0; i < 6; i++) {
-      const id = setTimeout(() => this.ping(), i * 95);
+      const id = setTimeout(() => this.ping(), i * 85);
       this._burstTimers.push(id);
     }
-    this._pingIntervalMs = 1500;
+    this._pingIntervalMs = 800;
     this._scheduleLoop();
   }
 
@@ -31,8 +32,8 @@ export class ClockSync {
     clearTimeout(this._timer);
     this._timer = setTimeout(() => {
       this.ping();
-      // Back off ping frequency slightly on very slow links so pings don't compete with audio
-      this._pingIntervalMs = this.rttMs && this.rttMs > 350 ? 2500 : 1500;
+      // Realtime 800ms ping updates (1200ms on very high RTT > 400ms)
+      this._pingIntervalMs = this.rttMs && this.rttMs > 400 ? 1200 : 800;
       this._scheduleLoop();
     }, this._pingIntervalMs);
   }
@@ -92,15 +93,18 @@ export class ClockSync {
     const targetOffset = sumOffset / best.length;
     const bestRtt = sumRtt / best.length;
 
-    if (!this.initialized || Math.abs(targetOffset - this.offsetMs) > 250) {
+    if (!this.initialized || Math.abs(targetOffset - this.offsetMs) > 200) {
       this.offsetMs = targetOffset;
       this.initialized = true;
     } else {
-      // Gentle smoothing prevents Wi-Fi ping jitter from pulling playback pitch
-      this.offsetMs = this.offsetMs * 0.95 + targetOffset * 0.05;
+      // Gentle smoothing keeps clock aligned without abrupt steps
+      this.offsetMs = this.offsetMs * 0.90 + targetOffset * 0.10;
     }
 
-    this.rttMs = bestRtt;
+    // Real-time live RTT for UI ping readout & fast network adaptation,
+    // while bestRttMs tracks minimum-queue path baseline.
+    this.bestRttMs = bestRtt;
+    this.rttMs = rtt;
     const recent = this.samples.slice(-8);
     if (recent.length >= 2) {
       let minR = Infinity;

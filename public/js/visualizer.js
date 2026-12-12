@@ -13,6 +13,12 @@ export class AudioVisualizer {
     this.barCount = 108;
     this.peaks = new Float32Array(this.barCount);
     this.smoothLevels = new Float32Array(this.barCount);
+    this.wavePoints = 72;
+    this.waveRadii = [
+      new Float32Array(this.wavePoints),
+      new Float32Array(this.wavePoints),
+      new Float32Array(this.wavePoints),
+    ];
     this.freqData = null;
     this.timeData = null;
     this.phase = 0;
@@ -155,7 +161,7 @@ export class AudioVisualizer {
     }
 
     if (this.mode === 'wave') {
-      this._drawCircularWave(ctx, w, h, dpr, hasEnergy);
+      this._drawCircularWave(ctx, w, h, dpr, hasEnergy, recentExt);
     } else {
       this._drawCircularMeter(ctx, w, h, dpr, hasEnergy, recentExt);
     }
@@ -265,40 +271,156 @@ export class AudioVisualizer {
     }
   }
 
-  _drawCircularWave(ctx, w, h, dpr, hasEnergy) {
+  _drawCircularWave(ctx, w, h, dpr, hasEnergy, recentExt = 0) {
     const cx = w / 2;
     const cy = h / 2;
     const minDim = Math.min(w, h);
-    const rBase = minDim * 0.355 + this.beatPulse * minDim * 0.012;
-    const amp = minDim * (0.095 + this.beatPulse * 0.032);
+    const minSafeR = minDim * 0.292;
+    const rBase = minDim * 0.342 + this.beatPulse * minDim * 0.014;
+    const maxOffset = minDim * 0.115;
     const isLight = this._isLightTheme();
-    const pts = 108;
+    const pts = this.wavePoints;
 
-    const drawRing = (scale, color, widthMul) => {
+    // Extract multi-band energy so each harmonic wave dances to real instruments
+    let subBass = recentExt * 0.6;
+    let lowMid = recentExt * 0.5;
+    let highMid = recentExt * 0.4;
+    let air = recentExt * 0.25;
+
+    if (hasEnergy && this.freqData && this.freqData.length > 0) {
+      const bandAvg = (start, end) => {
+        const s = Math.max(0, Math.min(this.freqData.length - 1, start));
+        const e = Math.max(s + 1, Math.min(this.freqData.length, end));
+        let sum = 0;
+        for (let i = s; i < e; i++) sum += this.freqData[i] / 255;
+        return sum / (e - s);
+      };
+      subBass = Math.max(subBass, bandAvg(1, 5));
+      lowMid = Math.max(lowMid, bandAvg(5, 18));
+      highMid = Math.max(highMid, bandAvg(18, 42));
+      air = Math.max(air, bandAvg(42, 84));
+    }
+
+    const ribbonConfigs = [
+      {
+        idx: 0,
+        radiusScale: 1.0,
+        speed: 1.0,
+        phaseShift: 0,
+        ampScale: 1.0,
+        strokeWidth: 2.3,
+        strokeColor: isLight
+          ? `rgba(18, 18, 18, ${(0.84 + this.beatPulse * 0.14).toFixed(2)})`
+          : `rgba(255, 255, 255, ${(0.90 + this.beatPulse * 0.10).toFixed(2)})`,
+        fillColor: isLight
+          ? `rgba(18, 18, 18, ${(0.045 + this.beatPulse * 0.04).toFixed(3)})`
+          : `rgba(255, 255, 255, ${(0.06 + this.beatPulse * 0.055).toFixed(3)})`,
+      },
+      {
+        idx: 1,
+        radiusScale: 0.985,
+        speed: -0.78,
+        phaseShift: 1.9,
+        ampScale: 0.82,
+        strokeWidth: 1.65,
+        strokeColor: isLight
+          ? `rgba(24, 24, 24, ${(0.44 + this.rmsLevel * 0.26).toFixed(2)})`
+          : `rgba(165, 225, 255, ${(0.56 + this.beatPulse * 0.28).toFixed(2)})`,
+        fillColor: null,
+      },
+      {
+        idx: 2,
+        radiusScale: 1.022,
+        speed: 0.54,
+        phaseShift: 3.7,
+        ampScale: 0.65,
+        strokeWidth: 1.25,
+        strokeColor: isLight
+          ? `rgba(24, 24, 24, ${(0.22 + this.beatPulse * 0.22).toFixed(2)})`
+          : `rgba(255, 255, 255, ${(0.28 + this.beatPulse * 0.24).toFixed(2)})`,
+        fillColor: null,
+      },
+    ];
+
+    // Subtle expanding beat halo circle on kick transients
+    if (this.beatPulse > 0.08) {
+      const rHalo = rBase + (0.04 + (1 - this.beatPulse) * 0.09) * minDim;
       ctx.beginPath();
-      for (let i = 0; i <= pts; i++) {
-        const idx = i % pts;
-        const angle = (idx / pts) * Math.PI * 2 - Math.PI / 2;
-        let sample = 0;
-        if (hasEnergy && this.timeData) {
-          const sampleIdx = Math.floor((idx / pts) * (this.timeData.length - 1));
-          sample = (this.timeData[sampleIdx] - 128) / 128;
+      ctx.arc(cx, cy, Math.min(minDim * 0.485, rHalo), 0, Math.PI * 2);
+      ctx.strokeStyle = isLight
+        ? `rgba(20, 20, 20, ${(this.beatPulse * 0.22).toFixed(2)})`
+        : `rgba(255, 255, 255, ${(this.beatPulse * 0.26).toFixed(2)})`;
+      ctx.lineWidth = Math.max(1, 1.2 * dpr);
+      ctx.stroke();
+    }
+
+    for (const cfg of ribbonConfigs) {
+      const stateBuf = this.waveRadii[cfg.idx];
+      const baseR = rBase * cfg.radiusScale;
+      const t = this.phase * cfg.speed + cfg.phaseShift;
+      const coordsX = new Float32Array(pts);
+      const coordsY = new Float32Array(pts);
+
+      for (let i = 0; i < pts; i++) {
+        const theta = (i / pts) * Math.PI * 2;
+        let offset = 0;
+
+        if (hasEnergy) {
+          // Pure periodic harmonics guarantee f(0) == f(2pi) -> zero 12-o'clock seam
+          const h2 = Math.sin(theta * 2 + t * 1.45) * (0.28 + subBass * 0.72);
+          const h3 = Math.cos(theta * 3 - t * 1.15) * (0.20 + lowMid * 0.80);
+          const h5 = Math.sin(theta * 5 + t * 1.85) * (highMid * 0.62);
+          const h7 = Math.cos(theta * 7 - t * 2.3) * (air * 0.36);
+
+          // Windowed symmetrical time-domain nuance (Hann-windowed so seam delta == 0)
+          let tdNuance = 0;
+          if (this.timeData && this.timeData.length > 0) {
+            const halfSin = Math.sin(theta * 0.5); // 0 at 0 and 2pi
+            const sampleIdx = Math.floor((i / pts) * (this.timeData.length - 1));
+            const raw = (this.timeData[sampleIdx] - 128) / 128;
+            tdNuance = raw * halfSin * 0.22;
+          }
+
+          const combined = (h2 * 0.42 + h3 * 0.32 + h5 * 0.18 + h7 * 0.08 + tdNuance) * cfg.ampScale;
+          offset = combined * maxOffset * (0.72 + this.beatPulse * 0.42);
         } else {
-          sample = 0.09 * Math.sin(this.phase * 1.6 + idx * 0.26);
+          // Calm velvety ambient breathing wave when idle
+          const idleWave =
+            Math.sin(theta * 2 + t * 0.9) * 0.55 +
+            Math.cos(theta * 3 - t * 0.65) * 0.45;
+          offset = idleWave * minDim * 0.016 * cfg.ampScale;
         }
-        const r = rBase + sample * amp * scale;
-        const x = cx + Math.cos(angle) * r;
-        const y = cy + Math.sin(angle) * r;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+
+        const targetR = Math.max(minSafeR, Math.min(minDim * 0.478, baseR + offset));
+        stateBuf[i] = stateBuf[i] === 0 ? targetR : stateBuf[i] * 0.68 + targetR * 0.32;
+
+        const drawAngle = theta - Math.PI / 2;
+        coordsX[i] = cx + Math.cos(drawAngle) * stateBuf[i];
+        coordsY[i] = cy + Math.sin(drawAngle) * stateBuf[i];
+      }
+
+      // Draw closed C1-smooth spline using quadratic midpoint interpolation
+      ctx.beginPath();
+      const firstMidX = (coordsX[pts - 1] + coordsX[0]) * 0.5;
+      const firstMidY = (coordsY[pts - 1] + coordsY[0]) * 0.5;
+      ctx.moveTo(firstMidX, firstMidY);
+      for (let i = 0; i < pts; i++) {
+        const nextIdx = (i + 1) % pts;
+        const midX = (coordsX[i] + coordsX[nextIdx]) * 0.5;
+        const midY = (coordsY[i] + coordsY[nextIdx]) * 0.5;
+        ctx.quadraticCurveTo(coordsX[i], coordsY[i], midX, midY);
       }
       ctx.closePath();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = widthMul * dpr;
-      ctx.stroke();
-    };
 
-    drawRing(1.0, isLight ? 'rgba(20, 20, 20, 0.9)' : 'rgba(250, 250, 252, 0.94)', 2.4);
-    drawRing(0.52, isLight ? 'rgba(20, 20, 20, 0.34)' : 'rgba(255, 255, 255, 0.42)', 1.35);
+      if (cfg.fillColor) {
+        ctx.fillStyle = cfg.fillColor;
+        ctx.fill();
+      }
+      ctx.strokeStyle = cfg.strokeColor;
+      ctx.lineWidth = cfg.strokeWidth * dpr;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
   }
 }

@@ -30,27 +30,27 @@ export const STREAM_PROFILES = {
     codecId: CODEC_ADPCM,
     downsampleFactor: 2,
     channels: 2,
-    chunkMultiple: 2,
-    kbps: 199,
-    label: 'Eco Stereo 199k',
+    chunkMultiple: 1,
+    kbps: 206,
+    label: 'Eco Stereo 206k',
   },
   'adpcm-low': {
     id: 'adpcm-low',
     codecId: CODEC_ADPCM,
     downsampleFactor: 2,
     channels: 1,
-    chunkMultiple: 2,
-    kbps: 102,
-    label: 'Low-Data Mono 102k',
+    chunkMultiple: 1,
+    kbps: 109,
+    label: 'Low-Data Mono 109k',
   },
   'adpcm-ultra': {
     id: 'adpcm-ultra',
     codecId: CODEC_ADPCM,
     downsampleFactor: 3,
     channels: 1,
-    chunkMultiple: 2,
-    kbps: 70,
-    label: 'Ultra-Slow 70k',
+    chunkMultiple: 1,
+    kbps: 77,
+    label: 'Ultra-Slow 77k',
   },
 };
 
@@ -673,17 +673,17 @@ export class SyncAudioEngine {
       return;
     }
 
-    // Smooth error with low-pass EMA + hysteresis deadband so normal clock jitter
-    // leaves playback locked at an exact 1.0000x ratio (zero audible pitch warble).
-    this.filteredErrorMs = this.filteredErrorMs * 0.94 + rawErrorMs * 0.06;
+    // Smooth error with low-pass EMA + tight hysteresis deadband so every speaker
+    // converges within ±2ms while remaining pitch-locked at exact 1.0x once synced.
+    this.filteredErrorMs = this.filteredErrorMs * 0.90 + rawErrorMs * 0.10;
     const errMag = Math.abs(this.filteredErrorMs);
     let targetRatio = 1.0;
 
     if (this.pitchLocked) {
-      if (errMag > 7.5) {
+      if (errMag > 4.0) {
         this.pitchLocked = false;
       }
-    } else if (errMag <= 2.2) {
+    } else if (errMag <= 1.8) {
       this.pitchLocked = true;
     }
 
@@ -691,13 +691,13 @@ export class SyncAudioEngine {
       targetRatio = 1.0;
       this.status = 'synced';
     } else {
-      const adj = Math.max(-0.010, Math.min(0.010, this.filteredErrorMs * 0.0009));
+      const adj = Math.max(-0.012, Math.min(0.012, this.filteredErrorMs * 0.00095));
       targetRatio = 1.0 + adj;
-      this.status = Math.abs(rawErrorMs) <= 15 ? 'synced' : 'syncing';
+      this.status = Math.abs(rawErrorMs) <= 12 ? 'synced' : 'syncing';
     }
 
-    // Slew speedRatio gradually to prevent sudden musical pitch jumps
-    this.speedRatio += (targetRatio - this.speedRatio) * 0.05;
+    // Slew speedRatio smoothly to prevent audible pitch jumps
+    this.speedRatio += (targetRatio - this.speedRatio) * 0.08;
     if (this.pitchLocked && Math.abs(this.speedRatio - 1.0) < 0.0002) {
       this.speedRatio = 1.0;
     }
