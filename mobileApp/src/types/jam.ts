@@ -1,0 +1,90 @@
+export type Role = 'host' | 'listener';
+export type NetworkMode = 'wifi' | 'online';
+export type LobbyTab = 'home' | 'join' | 'broadcast';
+export type VizMode = 'bars' | 'wave';
+
+export interface MemberStats {
+  rttMs?: number | null;
+  syncErrorMs?: number | null;
+  bufferMs?: number | null;
+  trimMs?: number;
+  status?: string;
+}
+
+export interface RoomMember {
+  id: string;
+  name: string;
+  role: Role;
+  deviceType: string;
+  stats?: MemberStats;
+}
+
+export interface StreamConfig {
+  active: boolean;
+  generation: number;
+  codec: string;
+  sampleRate: number;
+  channels: number;
+  sourceType: string;
+  nowPlaying: string;
+}
+
+export interface RoomState {
+  code: string;
+  title: string;
+  hostName?: string;
+  hostId: string;
+  targetLatencyMs: number;
+  masterVolume: number;
+  streamConfig: StreamConfig;
+  members: RoomMember[];
+}
+
+export interface ChatEntry {
+  id: string;
+  kind: 'chat' | 'vibe';
+  author: string;
+  text: string;
+}
+
+export const CODEC_OPTIONS = [
+  { id: 'adpcm', label: 'ADPCM 398k (Smooth Wi-Fi)' },
+  { id: 'auto', label: 'Smart Auto (77k–398k)' },
+  { id: 'adpcm-eco', label: 'Eco Stereo 206k' },
+  { id: 'adpcm-low', label: 'Low-Data Mono 109k' },
+  { id: 'adpcm-ultra', label: 'Ultra-Slow 77k Mono' },
+  { id: 'pcm16', label: 'Hi-Fi PCM 1.5M (Strong LAN)' },
+] as const;
+
+export const LATENCY_OPTIONS = [
+  { ms: 80, label: '80ms Ultra-Low' },
+  { ms: 120, label: '120ms Tight Wi-Fi' },
+  { ms: 260, label: '260ms Stable Wi-Fi' },
+  { ms: 400, label: '400ms Online / 4G-5G' },
+  { ms: 700, label: '700ms Slow Network' },
+] as const;
+
+export const EQ_PRESETS = {
+  flat: { label: 'Flat', bass: 0, mid: 0, treble: 0 },
+  bass: { label: 'Bass', bass: 6.5, mid: -1, treble: 1.5 },
+  club: { label: 'Club', bass: 5.5, mid: -2, treble: 4.5 },
+  vocal: { label: 'Vocal', bass: -2, mid: 4.5, treble: 2.5 },
+} as const;
+
+export const QUICK_EMOJIS = ['🔥', '🎵', '🎧', '💃', '🔊', '⚡', '❤️', '🙌', '😎', '🥳'];
+
+export const COLORS = {
+  bg: '#ecebe6',
+  surface: '#faf9f6',
+  surfaceMuted: '#f0efe9',
+  cardDark: '#171719',
+  ink: '#121212',
+  muted: '#6e6d68',
+  border: 'rgba(17, 17, 17, 0.10)',
+  borderStrong: 'rgba(17, 17, 17, 0.22)',
+  green: '#147a43',
+  amber: '#a86400',
+  danger: '#c62828',
+  peach: '#f3b391',
+  cobalt: '#2747c6',
+};

@@ -1,0 +1,406 @@
+package com.wavejammobile
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.min
+
+/**
+ * Foreground service responsible for live Android 10+ system audio capture (Spotify / YT Music / device speakers)
+ * via MediaProjection + AudioPlaybackCapture, as well as Microphone capture, encoding JAM1 packets in native Kotlin.
+ */
+class WaveJamCaptureService : Service() {
+  companion object {
+    const val CHANNEL_ID = "wavejam_capture_channel"
+    const val NOTIF_ID = 4091
+    const val ACTION_START_SYSTEM = "com.wavejammobile.ACTION_START_SYSTEM"
+    const val ACTION_START_MIC = "com.wavejammobile.ACTION_START_MIC"
+    const val ACTION_STOP = "com.wavejammobile.ACTION_STOP"
+    const val EXTRA_RESULT_CODE = "resultCode"
+    const val EXTRA_RESULT_DATA = "resultData"
+
+    @Volatile var activeInstance: WaveJamCaptureService? = null
+      private set
+  }
+
+  private val capturing = AtomicBoolean(false)
+  private var captureThread: Thread? = null
+  private var mediaProjection: MediaProjection? = null
+  private var audioRecord: AudioRecord? = null
+  private var wakeLock: PowerManager.WakeLock? = null
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onCreate() {
+    super.onCreate()
+    activeInstance = this
+    ensureNotificationChannel()
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    when (intent?.action) {
+      ACTION_STOP -> {
+        stopCaptureInternal(notifyEngine = true)
+        stopSelf()
+        return START_NOT_STICKY
+      }
+      ACTION_START_SYSTEM -> {
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+        val resultData = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+          @Suppress("DEPRECATION")
+          intent.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
+        startSystemForegroundAndCapture(resultCode, resultData)
+      }
+      ACTION_START_MIC -> {
+        startMicForegroundAndCapture()
+      }
+    }
+    return START_NOT_STICKY
+  }
+
+  override fun onDestroy() {
+    stopCaptureInternal(notifyEngine = false)
+    if (activeInstance === this) activeInstance = null
+    super.onDestroy()
+  }
+
+  private fun ensureNotificationChannel() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
+        val ch = NotificationChannel(
+          CHANNEL_ID,
+          "WaveJam Audio Broadcast",
+          NotificationManager.IMPORTANCE_LOW
+        ).apply {
+          description = "Active while capturing and streaming synchronized device audio"
+        }
+        mgr.createNotificationChannel(ch)
+      }
+    }
+  }
+
+  private fun buildNotification(subtitle: String): Notification {
+    val openIntent = Intent(this, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val openPending = PendingIntent.getActivity(
+      this, 10, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    val stopIntent = Intent(this, WaveJamCaptureService::class.java).apply {
+      action = ACTION_STOP
+    }
+    val stopPending = PendingIntent.getService(
+      this, 11, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+
+    return NotificationCompat.Builder(this, CHANNEL_ID)
+      .setContentTitle("waveJam Live Broadcast")
+      .setContentText(subtitle)
+      .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+      .setOngoing(true)
+      .setContentIntent(openPending)
+      .addAction(android.R.drawable.ic_media_pause, "Stop", stopPending)
+      .build()
+  }
+
+  private fun startForegroundCompat(notification: Notification, typeFlags: Int) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      startForeground(NOTIF_ID, notification, typeFlags)
+    } else {
+      startForeground(NOTIF_ID, notification)
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun startSystemForegroundAndCapture(resultCode: Int, resultData: Intent?) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+      WaveJamCoordinator.shared?.onCaptureError("Whole-device audio capture requires Android 10 or newer.")
+      stopSelf()
+      return
+    }
+    if (resultCode != Activity.RESULT_OK || resultData == null) {
+      WaveJamCoordinator.shared?.onCaptureError("Screen audio capture permission was cancelled.")
+      stopSelf()
+      return
+    }
+
+    val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+    } else 0
+    startForegroundCompat(buildNotification("Sharing Whole Device Audio…"), fgType)
+
+    val projMgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+    val projection = projMgr.getMediaProjection(resultCode, resultData)
+    if (projection == null) {
+      WaveJamCoordinator.shared?.onCaptureError("Could not acquire MediaProjection session.")
+      stopSelf()
+      return
+    }
+
+    stopCaptureInternal(notifyEngine = false)
+    mediaProjection = projection
+    projection.registerCallback(object : MediaProjection.Callback() {
+      override fun onStop() {
+        stopCaptureInternal(notifyEngine = true)
+        stopSelf()
+      }
+    }, null)
+
+    val config = AudioPlaybackCaptureConfiguration.Builder(projection)
+      .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+      .addMatchingUsage(AudioAttributes.USAGE_GAME)
+      .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+      .excludeUid(android.os.Process.myUid())
+      .build()
+
+    val sampleRate = 48000
+    val format = AudioFormat.Builder()
+      .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+      .setSampleRate(sampleRate)
+      .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+      .build()
+
+    val minBytes = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+      .coerceAtLeast(960 * 4 * 4)
+
+    val record = AudioRecord.Builder()
+      .setAudioFormat(format)
+      .setBufferSizeInBytes(minBytes)
+      .setAudioPlaybackCaptureConfig(config)
+      .build()
+
+    if (record.state != AudioRecord.STATE_INITIALIZED) {
+      record.release()
+      WaveJamCoordinator.shared?.onCaptureError("Failed to initialize system AudioPlaybackCapture.")
+      stopSelf()
+      return
+    }
+
+    beginCaptureLoop(record, sampleRate, channels = 2, sourceType = "system", title = "Phone Device Audio")
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun startMicForegroundAndCapture() {
+    val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+    } else 0
+    startForegroundCompat(buildNotification("Streaming Live Microphone…"), fgType)
+
+    stopCaptureInternal(notifyEngine = false)
+
+    val sampleRate = 48000
+    var channelMask = AudioFormat.CHANNEL_IN_STEREO
+    var inChannels = 2
+    var minBytes = AudioRecord.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
+    var record = try {
+      AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT, minBytes.coerceAtLeast(960 * 4 * 4))
+    } catch (_: Exception) {
+      null
+    }
+
+    if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
+      record?.release()
+      channelMask = AudioFormat.CHANNEL_IN_MONO
+      inChannels = 1
+      minBytes = AudioRecord.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
+      record = AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT, minBytes.coerceAtLeast(960 * 2 * 4))
+    }
+
+    if (record.state != AudioRecord.STATE_INITIALIZED) {
+      record.release()
+      WaveJamCoordinator.shared?.onCaptureError("Could not open microphone audio input.")
+      stopSelf()
+      return
+    }
+
+    beginCaptureLoop(record, sampleRate, channels = inChannels, sourceType = "mic", title = "Phone Live Mic")
+  }
+
+  private fun beginCaptureLoop(
+    record: AudioRecord,
+    sampleRate: Int,
+    channels: Int,
+    sourceType: String,
+    title: String,
+  ) {
+    acquireWakeLock()
+    audioRecord = record
+    capturing.set(true)
+    record.startRecording()
+
+    WaveJamCoordinator.shared?.onCaptureStarted(sourceType, title, sampleRate)
+
+    val chunkFrames = 960 // 20ms @ 48kHz
+    val readBuf = ShortArray(chunkFrames * channels)
+    val stereoInterleaved = ShortArray(chunkFrames * 2)
+
+    captureThread = Thread({
+      android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+      val coord = WaveJamCoordinator.shared
+      var generation = coord?.nextCaptureGeneration() ?: 1
+      var seq = 0L
+      val adpcmState = intArrayOf(0, 0)
+      var originServerMs: Double? = null
+      var totalSrcFrames = 0L
+      var lastLevelEmit = 0L
+
+      while (capturing.get()) {
+        val readShorts = record.read(readBuf, 0, readBuf.size)
+        if (readShorts <= 0) continue
+
+        val framesRead = readShorts / channels
+        if (channels == 1) {
+          for (i in 0 until framesRead) {
+            val s = readBuf[i]
+            stereoInterleaved[i * 2] = s
+            stereoInterleaved[i * 2 + 1] = s
+          }
+        } else {
+          System.arraycopy(readBuf, 0, stereoInterleaved, 0, framesRead * 2)
+        }
+
+        val c = WaveJamCoordinator.shared ?: continue
+        val clockNowMs = c.clockSync.nowServerMs()
+        if (originServerMs == null) {
+          originServerMs = clockNowMs
+          totalSrcFrames = 0L
+        }
+        val expectedTs = originServerMs + (totalSrcFrames * 1000.0) / sampleRate
+        if (abs(clockNowMs - expectedTs) > 85.0) {
+          originServerMs = clockNowMs - (totalSrcFrames * 1000.0) / sampleRate
+        }
+        val chunkCaptureServerMs = originServerMs + (totalSrcFrames * 1000.0) / sampleRate
+        totalSrcFrames += framesRead
+
+        val profile = JamProtocol.getProfile(c.effectiveCodec)
+        if (c.consumeGenerationReset()) {
+          generation = c.currentGeneration
+          adpcmState[0] = 0
+          adpcmState[1] = 0
+        }
+
+        val resampled = JamProtocol.preparePlanarFromInterleaved(
+          interleaved = stereoInterleaved,
+          srcFrames = framesRead,
+          srcSampleRate = sampleRate,
+          factor = profile.downsampleFactor,
+          targetChannels = profile.channels,
+          gain = c.inputGain,
+          muted = c.captureMuted,
+        )
+
+        val packet = JamProtocol.encodePacket(
+          codecId = profile.codecId,
+          channels = resampled.channels,
+          generation = generation,
+          seq = seq++,
+          sampleRate = resampled.sampleRate,
+          captureServerTimeMs = chunkCaptureServerMs,
+          left = resampled.left,
+          right = resampled.right,
+          adpcmState = adpcmState,
+        )
+
+        c.sendBinaryPacket(packet)
+
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastLevelEmit >= 45L) {
+          lastLevelEmit = nowMs
+          emitCaptureLevels(resampled.left, resampled.frameCount, c.captureMuted)
+        }
+      }
+    }, "WaveJamCaptureThread").apply { start() }
+  }
+
+  private fun emitCaptureLevels(left: ShortArray, frameCount: Int, muted: Boolean) {
+    if (muted || frameCount <= 0) {
+      WaveJamCoordinator.shared?.emitCaptureLevels(0f, FloatArray(32))
+      return
+    }
+    val bins = FloatArray(32)
+    val step = (frameCount / 32).coerceAtLeast(1)
+    var peak = 0f
+    for (b in 0 until 32) {
+      var maxAmp = 0f
+      val start = b * step
+      val end = min(frameCount, start + step)
+      for (i in start until end) {
+        val v = abs(left[i] / 32768f)
+        if (v > maxAmp) maxAmp = v
+        if (v > peak) peak = v
+      }
+      bins[b] = min(1f, maxAmp * 1.25f)
+    }
+    WaveJamCoordinator.shared?.emitCaptureLevels(peak, bins)
+  }
+
+  private fun stopCaptureInternal(notifyEngine: Boolean) {
+    val wasCapturing = capturing.getAndSet(false)
+    try {
+      audioRecord?.stop()
+    } catch (_: Exception) {
+    }
+    try {
+      captureThread?.join(500)
+    } catch (_: InterruptedException) {
+    }
+    captureThread = null
+    try {
+      audioRecord?.release()
+    } catch (_: Exception) {
+    }
+    audioRecord = null
+    try {
+      mediaProjection?.stop()
+    } catch (_: Exception) {
+    }
+    mediaProjection = null
+    releaseWakeLock()
+    if (notifyEngine && wasCapturing) {
+      WaveJamCoordinator.shared?.onCaptureStopped("Broadcast capture stopped")
+    }
+  }
+
+  private fun acquireWakeLock() {
+    if (wakeLock != null) return
+    try {
+      val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+      wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WaveJam::CaptureWakeLock").apply {
+        acquire(4 * 60 * 60 * 1000L)
+      }
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun releaseWakeLock() {
+    try {
+      wakeLock?.let { if (it.isHeld) it.release() }
+    } catch (_: Exception) {
+    }
+    wakeLock = null
+  }
+}

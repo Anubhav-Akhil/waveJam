@@ -1,0 +1,180 @@
+import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
+
+const NativeBridge = NativeModules.WaveJamNative;
+const emitter = NativeBridge ? new NativeEventEmitter(NativeBridge) : null;
+
+export interface ParsedQrPayload {
+  roomCode: string;
+  url: string | null;
+  origin: string | null;
+}
+
+export function parseScannedQrPayload(rawText: string): ParsedQrPayload | null {
+  const text = String(rawText || '').trim();
+  if (!text) return null;
+
+  const urlMatch = text.match(/^(https?:\/\/[^/?#\s]+)([^#\s]*)/i);
+  if (urlMatch) {
+    const origin = urlMatch[1];
+    const queryMatch = text.match(/[?&]room=([A-Za-z0-9_-]{2,16})/i);
+    if (queryMatch) {
+      return {
+        roomCode: queryMatch[1].toUpperCase(),
+        url: text,
+        origin,
+      };
+    }
+  }
+
+  const bare = text.toUpperCase().replace(/^ROOM[:=\s]+/, '').trim();
+  if (/^[A-Z0-9_-]{2,16}$/.test(bare)) {
+    return {
+      roomCode: bare,
+      url: null,
+      origin: null,
+    };
+  }
+  return null;
+}
+
+export function normalizeServerUrl(raw: string): string {
+  const clean = raw.trim().replace(/\/+$/, '');
+  if (!clean) return 'https://wavejam.onrender.com';
+  if (/^https?:\/\//i.test(clean) || /^wss?:\/\//i.test(clean)) return clean;
+  if (/^(localhost|127\.|10\.|172\.|192\.168\.)/i.test(clean)) {
+    return clean.includes(':') ? `http://${clean}` : `http://${clean}:3000`;
+  }
+  return `https://${clean}`;
+}
+
+export const WaveJamNative = {
+  isAvailable: Boolean(NativeBridge && Platform.OS === 'android'),
+
+  addListener(event: string, cb: (payload: any) => void) {
+    if (!emitter) return { remove: () => {} };
+    return emitter.addListener(event, cb);
+  },
+
+  connect(serverUrl: string) {
+    NativeBridge?.connect(serverUrl);
+  },
+
+  disconnect() {
+    NativeBridge?.disconnect();
+  },
+
+  createRoom(opts: {
+    roomTitle?: string;
+    roomCode?: string;
+    name: string;
+    codec: string;
+    targetLatencyMs: number;
+  }) {
+    NativeBridge?.createRoom(opts);
+  },
+
+  joinRoom(opts: { roomCode: string; name: string }) {
+    NativeBridge?.joinRoom(opts);
+  },
+
+  reclaimRoom(opts: {
+    roomCode: string;
+    hostToken: string;
+    roomTitle?: string;
+    name: string;
+  }) {
+    NativeBridge?.reclaimRoom(opts);
+  },
+
+  leaveRoom() {
+    NativeBridge?.leaveRoom();
+  },
+
+  closeRoom() {
+    NativeBridge?.closeRoom();
+  },
+
+  async requestSystemAudioCapture(codec: string, isOnline: boolean): Promise<boolean> {
+    if (!NativeBridge) throw new Error('Native Android audio engine unavailable');
+    return NativeBridge.requestSystemAudioCapture(codec, isOnline);
+  },
+
+  async startMicCapture(codec: string, isOnline: boolean): Promise<boolean> {
+    if (!NativeBridge) throw new Error('Native Android audio engine unavailable');
+    return NativeBridge.startMicCapture(codec, isOnline);
+  },
+
+  stopCapture() {
+    NativeBridge?.stopCapture();
+  },
+
+  setCaptureMuted(muted: boolean) {
+    NativeBridge?.setCaptureMuted(muted);
+  },
+
+  setInputGain(gain: number) {
+    NativeBridge?.setInputGain(gain);
+  },
+
+  setCodec(codec: string, isOnline: boolean) {
+    NativeBridge?.setCodec(codec, isOnline);
+  },
+
+  setHostTargetLatency(ms: number) {
+    NativeBridge?.setHostTargetLatency(ms);
+  },
+
+  setHostMasterVolume(vol: number) {
+    NativeBridge?.setHostMasterVolume(vol);
+  },
+
+  enableReceiverAudio() {
+    NativeBridge?.enableReceiverAudio();
+  },
+
+  disableReceiverAudio() {
+    NativeBridge?.disableReceiverAudio();
+  },
+
+  setReceiverMuted(muted: boolean) {
+    NativeBridge?.setReceiverMuted(muted);
+  },
+
+  setReceiverVolume(vol: number) {
+    NativeBridge?.setReceiverVolume(vol);
+  },
+
+  setDeviceTrim(ms: number) {
+    NativeBridge?.setDeviceTrim(ms);
+  },
+
+  setEq(bass: number, mid: number, treble: number) {
+    NativeBridge?.setEq(bass, mid, treble);
+  },
+
+  sendChat(text: string) {
+    NativeBridge?.sendChat(text);
+  },
+
+  sendReaction(emoji: string) {
+    NativeBridge?.sendReaction(emoji);
+  },
+
+  async scanQrCode(): Promise<string> {
+    if (!NativeBridge) throw new Error('QR scanner requires Android Play Services');
+    return NativeBridge.scanQrCode();
+  },
+
+  async getPref(key: string): Promise<string> {
+    if (!NativeBridge) return '';
+    return NativeBridge.getPref(key);
+  },
+
+  setPref(key: string, val: string) {
+    NativeBridge?.setPref(key, val);
+  },
+
+  copyText(text: string) {
+    NativeBridge?.copyText(text);
+  },
+};
