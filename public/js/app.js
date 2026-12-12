@@ -1,10 +1,10 @@
-import { ClockSync } from './clock-sync.js?v=20';
-import { AudioCaptureEngine } from './capture-engine.js?v=20';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=20';
-import { SyncPlayerEngine } from './player-engine.js?v=20';
-import { renderQrSvg } from './qrcode.js?v=20';
-import { QrCameraScanner } from './qr-scanner.js?v=20';
-import { AudioVisualizer } from './visualizer.js?v=20';
+import { ClockSync } from './clock-sync.js?v=21';
+import { AudioCaptureEngine } from './capture-engine.js?v=21';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=21';
+import { SyncPlayerEngine } from './player-engine.js?v=21';
+import { renderQrSvg } from './qrcode.js?v=21';
+import { QrCameraScanner } from './qr-scanner.js?v=21';
+import { AudioVisualizer } from './visualizer.js?v=21';
 
 const $ = (id) => document.getElementById(id);
 
@@ -72,6 +72,10 @@ function applyTheme(mode) {
   document.documentElement.classList.toggle('theme-receiver', !isHostTheme);
   document.body.classList.toggle('theme-host', isHostTheme);
   document.body.classList.toggle('theme-receiver', !isHostTheme);
+  const meta = $('themeColorMeta');
+  if (meta) {
+    meta.setAttribute('content', isHostTheme ? '#121213' : '#ecebe6');
+  }
 }
 
 function persistActiveSession(session) {

@@ -21,6 +21,7 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
 function sendJson(res, status, data) {
@@ -69,6 +70,7 @@ function readJsonBody(req, maxBytes = 8192) {
 
 function serveStaticFile(req, res, pathname) {
   let cleanPath = pathname === '/' ? '/index.html' : pathname;
+  if (cleanPath === '/favicon.ico') cleanPath = '/favicon-32.png';
   try {
     cleanPath = decodeURIComponent(cleanPath);
   } catch {

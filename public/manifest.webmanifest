@@ -1,0 +1,21 @@
+{
+  "name": "waveJam",
+  "short_name": "waveJam",
+  "description": "Capture whole-device system audio and sync every speaker in real time.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#121213",
+  "theme_color": "#121213",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    }
+  ]
+}

@@ -786,10 +786,19 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'app.js'), 'utf8');
     const stylesCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles.css'), 'utf8');
-    assert.match(html, /\/styles\.css\?v=20/);
-    assert.match(html, /\/js\/app\.js\?v=20/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=20/);
-    assert.match(appJs, /\.\/qr-scanner\.js\?v=20/);
+    assert.match(html, /\/styles\.css\?v=21/);
+    assert.match(html, /\/js\/app\.js\?v=21/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=21/);
+    assert.match(appJs, /\.\/qr-scanner\.js\?v=21/);
+    assert.match(html, /href="\/favicon\.svg\?v=21"/);
+    assert.match(html, /href="\/favicon-32\.png\?v=21"/);
+    assert.match(html, /href="\/apple-touch-icon\.png\?v=21"/);
+    assert.match(html, /href="\/manifest\.webmanifest\?v=21"/);
+    assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon.svg')));
+    assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
+    assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'apple-touch-icon.png')));
+    assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'icon-192.png')));
+    assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'manifest.webmanifest')));
     const roomsJs = fs.readFileSync(path.join(process.cwd(), 'server', 'rooms.js'), 'utf8');
     assert.equal(appJs.includes('DJ Host'), false);
     assert.equal(roomsJs.includes('DJ Host'), false);
@@ -1005,6 +1014,16 @@ await test('Static server compresses assets with gzip for slow connections when 
     assert.ok(body.length < rawSize * 0.4, `Expected strong gzip compression (${body.length} vs ${rawSize})`);
     const inflated = zlib.gunzipSync(body).toString('utf8');
     assert.match(inflated, /\.scallop-stage/);
+
+    // Browser icon & webmanifest endpoints return 200 cleanly
+    const icoRes = await fetch(`http://127.0.0.1:${addr.port}/favicon.ico`);
+    assert.equal(icoRes.status, 200);
+    assert.equal(icoRes.headers.get('content-type'), 'image/png');
+    const svgRes = await fetch(`http://127.0.0.1:${addr.port}/favicon.svg`);
+    assert.equal(svgRes.status, 200);
+    assert.equal(svgRes.headers.get('content-type'), 'image/svg+xml');
+    const manRes = await fetch(`http://127.0.0.1:${addr.port}/manifest.webmanifest`);
+    assert.equal(manRes.status, 200);
   } finally {
     await srv.close();
   }

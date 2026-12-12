@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="wjBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1d1d22"/>
+      <stop offset="100%" stop-color="#0d0d10"/>
+    </linearGradient>
+    <linearGradient id="wjPrism" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f2a7d3"/>
+      <stop offset="52%" stop-color="#b9b5f8"/>
+      <stop offset="100%" stop-color="#76b4ff"/>
+    </linearGradient>
+    <linearGradient id="wjBars" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d7e4ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#wjBg)" stroke="url(#wjPrism)" stroke-width="2.5"/>
+  <circle cx="32" cy="32" r="22" fill="none" stroke="url(#wjPrism)" stroke-opacity="0.28" stroke-width="1.6"/>
+  <circle cx="32" cy="10" r="2.2" fill="#f2a7d3"/>
+  <rect x="16" y="25" width="4.4" height="14" rx="2.2" fill="url(#wjBars)"/>
+  <rect x="23" y="18" width="4.4" height="28" rx="2.2" fill="url(#wjBars)"/>
+  <rect x="30" y="23" width="4.4" height="18" rx="2.2" fill="url(#wjPrism)"/>
+  <rect x="37" y="16" width="4.4" height="32" rx="2.2" fill="url(#wjBars)"/>
+  <rect x="44" y="24" width="4.4" height="16" rx="2.2" fill="url(#wjBars)"/>
+</svg>
