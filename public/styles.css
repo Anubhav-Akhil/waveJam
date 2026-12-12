@@ -140,12 +140,10 @@ body.theme-receiver .app-shell {
   gap: 10px;
 }
 
-.brand-logo {
-  width: 28px;
-  height: 28px;
-  display: block;
-  border-radius: 7px;
-  flex-shrink: 0;
+.brand-prism {
+  color: #ffffff;
+  display: grid;
+  place-items: center;
 }
 
 .brand-wordmark {

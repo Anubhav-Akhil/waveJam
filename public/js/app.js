@@ -1,10 +1,10 @@
-import { ClockSync } from './clock-sync.js?v=21';
-import { AudioCaptureEngine } from './capture-engine.js?v=21';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=21';
-import { SyncPlayerEngine } from './player-engine.js?v=21';
-import { renderQrSvg } from './qrcode.js?v=21';
-import { QrCameraScanner } from './qr-scanner.js?v=21';
-import { AudioVisualizer } from './visualizer.js?v=21';
+import { ClockSync } from './clock-sync.js?v=22';
+import { AudioCaptureEngine } from './capture-engine.js?v=22';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=22';
+import { SyncPlayerEngine } from './player-engine.js?v=22';
+import { renderQrSvg } from './qrcode.js?v=22';
+import { QrCameraScanner } from './qr-scanner.js?v=22';
+import { AudioVisualizer } from './visualizer.js?v=22';
 
 const $ = (id) => document.getElementById(id);
 
