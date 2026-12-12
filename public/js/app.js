@@ -1,0 +1,1444 @@
+import { ClockSync } from './clock-sync.js?v=6';
+import { AudioCaptureEngine } from './capture-engine.js?v=6';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=6';
+import { SyncPlayerEngine } from './player-engine.js?v=6';
+import { renderQrSvg } from './qrcode.js?v=6';
+import { AudioVisualizer } from './visualizer.js?v=6';
+
+const $ = (id) => document.getElementById(id);
+
+const SPEAKER_ON_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5zm6.5 7c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>';
+const SPEAKER_MUTED_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
+
+const state = {
+  ws: null,
+  clientId: null,
+  role: null, // 'host' | 'listener'
+  room: null,
+  hostMonitorEnabled: false,
+  networkInfo: null,
+  playlist: [],
+  playlistIndex: 0,
+  reconnectTimer: null,
+  desiredSession: null, // persists across transient WebSocket drops for auto-rejoin
+  inRoomHistoryEntry: false,
+  autoAdaptMode: true,
+  lastAdaptAt: 0,
+  lastPoorNetworkAt: 0,
+  wsBackoffMs: 1800,
+};
+
+const isMobile = /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+
+function applyTheme(mode) {
+  document.body.classList.toggle('theme-host', mode === 'host');
+  document.body.classList.toggle('theme-receiver', mode === 'receiver');
+}
+
+// Core Engines
+const clockSync = new ClockSync((msg) => sendJson(msg));
+
+const playerEngine = new SyncPlayerEngine({
+  clockSync,
+  onStats: (stats) => updatePlayerTelemetry(stats),
+});
+
+const captureEngine = new AudioCaptureEngine({
+  clockSync,
+  onPacket: (buffer) => {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      // Backpressure guard: avoid queueing seconds of stale packets over slow upload links
+      if (state.ws.bufferedAmount > 48 * 1024) {
+        maybeAdaptStreamQuality('poor', 'adpcm-ultra');
+      } else {
+        state.ws.send(buffer);
+      }
+    }
+    if (state.hostMonitorEnabled && playerEngine.enabled) {
+      playerEngine.pushPacketBuffer(buffer);
+    }
+  },
+  onLevels: ({ peakL, peakR }) => {
+    const peak = Math.max(peakL, peakR);
+    $('vuLeft').style.width = `${Math.round(peakL * 100)}%`;
+    $('vuRight').style.width = `${Math.round(peakR * 100)}%`;
+    $('dockMeterBar').style.width = `${Math.round(peak * 100)}%`;
+    visualizer.setLivePeak(peak);
+  },
+  onFileState: (info) => updateFileTransportUI(info),
+  onStop: (reason) => {
+    sendJson({ type: 'host:stream-stop' });
+    if (state.hostMonitorEnabled) {
+      playerEngine.resetBuffer();
+    }
+    visualizer.setAnalyser(null);
+    updateHostCaptureUI(false);
+    if (reason) showBanner(reason, 'info');
+  },
+});
+
+const visualizer = new AudioVisualizer($('visualizerCanvas'));
+visualizer.setPulseTarget($('livePulse'));
+visualizer.start();
+
+// WebSocket Connection
+function connectWebSocket() {
+  if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+
+  const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${wsProto}//${location.host}`);
+  ws.binaryType = 'arraybuffer';
+  state.ws = ws;
+
+  setConnectionPill('connecting', 'Connecting…');
+
+  ws.addEventListener('open', () => {
+    state.wsBackoffMs = 1800;
+    if (state.room) {
+      setConnectionPill('connected', 'Connected');
+    } else {
+      setConnectionPill('hidden', '');
+    }
+    clockSync.start();
+  });
+
+  ws.addEventListener('message', (event) => {
+    if (typeof event.data === 'string') {
+      handleServerMessage(JSON.parse(event.data));
+    } else if (event.data instanceof ArrayBuffer) {
+      // Only listeners (or hosts if not capturing locally) consume server broadcast
+      if (state.role !== 'host' && playerEngine.enabled) {
+        playerEngine.pushPacketBuffer(event.data);
+      }
+    }
+  });
+
+  ws.addEventListener('close', () => {
+    clockSync.stop();
+    setConnectionPill('disconnected', 'Reconnecting…');
+    clearTimeout(state.reconnectTimer);
+    const waitMs = state.wsBackoffMs;
+    state.wsBackoffMs = Math.min(7000, Math.round(state.wsBackoffMs * 1.35));
+    state.reconnectTimer = setTimeout(connectWebSocket, waitMs);
+  });
+}
+
+function sendJson(obj) {
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    state.ws.send(JSON.stringify(obj));
+  }
+}
+
+function handleServerMessage(msg) {
+  switch (msg.type) {
+    case 'hello':
+      state.clientId = msg.clientId;
+      if (state.desiredSession) {
+        const s = state.desiredSession;
+        if (s.role === 'host') {
+          sendJson({
+            type: 'room:reclaim',
+            roomCode: s.roomCode,
+            hostToken: s.hostToken,
+            roomTitle: s.roomTitle,
+            name: s.name,
+            deviceType: s.deviceType,
+            codec: s.codec,
+            targetLatencyMs: s.targetLatencyMs,
+          });
+        } else {
+          sendJson({
+            type: 'room:join',
+            roomCode: s.roomCode,
+            name: s.name,
+            deviceType: s.deviceType,
+          });
+        }
+      }
+      break;
+
+    case 'sync:pong':
+      clockSync.handlePong(msg);
+      updateClockPill();
+      break;
+
+    case 'room:joined':
+      state.role = msg.role;
+      state.room = msg.room;
+      if (msg.role === 'host') {
+        state.desiredSession = {
+          role: 'host',
+          roomCode: msg.room.code,
+          hostToken: msg.hostToken || state.desiredSession?.hostToken,
+          roomTitle: msg.room.title,
+          name: $('hostName').value.trim() || 'DJ Host',
+          deviceType: isMobile ? 'mobile' : 'desktop',
+          codec: $('hostLiveCodec').value,
+          targetLatencyMs: msg.room.targetLatencyMs || 120,
+        };
+        if (captureEngine.isCapturing) {
+          broadcastCurrentStreamConfig();
+        }
+      } else {
+        state.desiredSession = {
+          role: 'listener',
+          roomCode: msg.room.code,
+          name: $('listenerNameInput').value.trim() || (isMobile ? 'Phone Speaker' : 'Laptop Speaker'),
+          deviceType: isMobile ? 'mobile' : 'desktop',
+        };
+      }
+      enterRoomUI();
+      break;
+
+    case 'room:state':
+      state.room = msg.room;
+      updateRoomStateUI();
+      break;
+
+    case 'room:left':
+      state.desiredSession = null;
+      if (state.room) {
+        leaveRoomCleanup();
+      }
+      break;
+
+    case 'room:disbanded': {
+      const disbandedMsg = msg.message || 'This room has been disbanded by the host.';
+      state.desiredSession = null;
+      leaveRoomCleanup({ targetTab: 'home' });
+      showBanner(`${disbandedMsg} Choose Home or Join Another Room.`, 'info');
+      openDisbandedModal(disbandedMsg);
+      break;
+    }
+
+    case 'room:error':
+      if (msg.code === 'ROOM_NOT_FOUND' && !state.room) {
+        state.desiredSession = null;
+      }
+      showBanner(msg.message || 'Room error');
+      break;
+
+    case 'host:stream-config':
+      if (state.room) {
+        state.room.streamConfig = msg.streamConfig;
+        state.room.targetLatencyMs = msg.targetLatencyMs;
+      }
+      playerEngine.setTargetLatency(msg.targetLatencyMs);
+      playerEngine.updateMediaSession(msg.streamConfig?.nowPlaying, state.room?.title);
+      updateNowPlayingUI();
+      break;
+
+    case 'room:target-latency':
+      if (state.room) state.room.targetLatencyMs = msg.targetLatencyMs;
+      playerEngine.setTargetLatency(msg.targetLatencyMs);
+      $('roomLatencyVal').textContent = `${msg.targetLatencyMs}ms`;
+      $('roomLatencySlider').value = String(msg.targetLatencyMs);
+      break;
+
+    case 'room:master-volume':
+      if (state.room) state.room.masterVolume = msg.masterVolume;
+      applyRoomMasterVolume(msg.masterVolume);
+      break;
+
+    case 'host:stream-stop':
+      if (state.room) {
+        state.room.streamConfig.active = false;
+        state.room.streamConfig.nowPlaying = '';
+      }
+      if (state.role !== 'host') {
+        playerEngine.resetBuffer();
+      }
+      updateNowPlayingUI();
+      break;
+
+    case 'room:network-advisory':
+      if (state.role === 'host' && captureEngine.isCapturing) {
+        maybeAdaptStreamQuality(msg.quality, msg.suggestedCodec);
+      }
+      break;
+
+    case 'jam:reaction':
+      spawnFloatingEmoji(msg.emoji);
+      break;
+
+    case 'jam:chat':
+      appendChatMessage(msg.fromName, msg.text);
+      break;
+
+    default:
+      break;
+  }
+}
+
+// UI State Transitions
+function setConnectionPill(status, text) {
+  const pill = $('connPill');
+  if (status === 'hidden') {
+    pill.className = 'pill hidden';
+    return;
+  }
+  pill.className = 'pill';
+  if (status === 'connected') pill.classList.add('pill-green');
+  else if (status === 'connecting') pill.classList.add('pill-amber');
+  else pill.classList.add('pill-muted');
+  $('connText').textContent = text;
+}
+
+function updateClockPill() {
+  if (!clockSync.initialized || clockSync.rttMs === null) return;
+  const pill = $('clockPill');
+  pill.classList.toggle('hidden', !state.room);
+  pill.textContent = `Ping ${Math.round(clockSync.rttMs)}ms`;
+  const rttEl = $('telRtt');
+  if (rttEl) rttEl.textContent = `${Math.round(clockSync.rttMs)}ms`;
+}
+
+function showBanner(message, kind = 'error') {
+  const banner = $('alertBanner');
+  banner.className = `alert-banner ${kind === 'info' ? 'info' : ''}`;
+  $('alertText').textContent = message;
+  banner.classList.remove('hidden');
+}
+
+function hideBanner() {
+  $('alertBanner').classList.add('hidden');
+}
+
+function enterRoomUI() {
+  $('disbandedModal').classList.add('hidden');
+  $('closeRoomModal').classList.add('hidden');
+  $('lobbyView').classList.add('hidden');
+  $('lobbyTopNav').classList.add('hidden');
+  $('roomView').classList.remove('hidden');
+  setConnectionPill('connected', 'Connected');
+  updateClockPill();
+
+  const url = new URL(location.href);
+  url.searchParams.set('room', state.room.code);
+  if (!state.inRoomHistoryEntry) {
+    history.pushState({ wavejamRoom: state.room.code }, '', url.toString());
+    state.inRoomHistoryEntry = true;
+  } else {
+    history.replaceState({ wavejamRoom: state.room.code }, '', url.toString());
+  }
+
+  if (state.role === 'host') {
+    applyTheme('host');
+    $('hostDeck').classList.remove('hidden');
+    $('playerDeck').classList.toggle('hidden', !state.hostMonitorEnabled);
+    $('receiverTransportRow').classList.add('hidden');
+    $('hostBottomDock').classList.remove('hidden');
+    $('topQrShortcut').classList.remove('hidden');
+  } else {
+    applyTheme('receiver');
+    $('hostDeck').classList.add('hidden');
+    $('playerDeck').classList.remove('hidden');
+    $('receiverTransportRow').classList.remove('hidden');
+    $('hostBottomDock').classList.add('hidden');
+    $('topQrShortcut').classList.add('hidden');
+  }
+
+  playerEngine.setTargetLatency(state.room.targetLatencyMs || 120);
+  $('roomLatencySlider').value = String(state.room.targetLatencyMs || 120);
+  $('roomLatencyVal').textContent = `${state.room.targetLatencyMs || 120}ms`;
+
+  // Restore saved trim & volume
+  const savedTrim = Number(localStorage.getItem('wavejam_trim') || 0);
+  if (Number.isFinite(savedTrim)) {
+    $('trimSlider').value = String(savedTrim);
+    $('trimVal').textContent = `${savedTrim > 0 ? '+' : ''}${savedTrim}ms`;
+    playerEngine.setDeviceTrim(savedTrim);
+  }
+
+  const savedVol = Number(localStorage.getItem('wavejam_volume'));
+  const vol = Number.isFinite(savedVol) && savedVol >= 0 ? Math.min(2.5, savedVol) : 1.4;
+  $('volSlider').value = String(vol);
+  $('volVal').textContent = `${Math.round(vol * 100)}%`;
+  playerEngine.setVolume(vol);
+
+  applyRoomMasterVolume(state.room.masterVolume ?? 1.0);
+
+  if (playerEngine.enabled) {
+    $('unlockGate').classList.add('hidden');
+    $('playerControls').classList.remove('hidden');
+  }
+  syncPlayButtonUI();
+
+  updateRoomStateUI();
+  updateNowPlayingUI();
+  fetchNetworkInfo();
+
+  if (state.role === 'host' && state.pendingQuickSource) {
+    const q = state.pendingQuickSource;
+    state.pendingQuickSource = null;
+    if (q === 'synth') {
+      startHostCapture('synth');
+    } else if (q === 'system') {
+      showBanner('Room ready! Click "Whole Device Audio" below to share Spotify / YouTube / PC speakers.', 'info');
+    } else if (q === 'tab') {
+      showBanner('Room ready! Click "Browser Tab (Echo-Free)" below and pick your music tab.', 'info');
+    } else if (q === 'file') {
+      showBanner('Room ready! Click "Local Song / Playlist" below to pick audio files.', 'info');
+    } else if (q === 'mic') {
+      $('extraSourceRow').classList.remove('hidden');
+      showBanner('Room ready! Click "Capture Mic / Line-In" below to start.', 'info');
+    }
+  }
+}
+
+function leaveRoomCleanup({ targetTab = null } = {}) {
+  captureEngine.stop(null, { silentCallback: true });
+  playerEngine.disable();
+  state.role = null;
+  state.room = null;
+  state.hostMonitorEnabled = false;
+  state.inRoomHistoryEntry = false;
+  clearTimeout(deckCloseTimer);
+  $('closeRoomModal').classList.add('hidden');
+  $('qrModal').classList.add('hidden');
+  $('hostMonitorToggle').checked = false;
+  $('dockMonitorBtn').classList.remove('is-active');
+  $('hostTuneToggleBtn').classList.remove('is-active');
+  $('playerDeck').classList.remove('deck-animate-in', 'deck-animate-out');
+  applyRoomMasterVolume(1.0);
+  updateHostCaptureUI(false);
+
+  $('roomView').classList.add('hidden');
+  $('lobbyView').classList.remove('hidden');
+  $('lobbyTopNav').classList.remove('hidden');
+  $('unlockGate').classList.remove('hidden');
+  $('playerControls').classList.add('hidden');
+  $('receiverTransportRow').classList.add('hidden');
+  $('hostBottomDock').classList.add('hidden');
+  $('topQrShortcut').classList.add('hidden');
+  $('stageTimingReadout').textContent = 'WAITING | 120ms';
+  $('clockPill').classList.add('hidden');
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    setConnectionPill('hidden', '');
+  } else {
+    setConnectionPill('disconnected', 'Reconnecting…');
+  }
+  applyTheme(isMobile ? 'receiver' : 'host');
+  setLobbyTab(targetTab || (isMobile ? 'join' : 'home'));
+  syncPlayButtonUI();
+  $('chatLog').innerHTML = '<div class="chat-empty">Say hello to everyone in the jam!</div>';
+
+  const url = new URL(location.href);
+  url.searchParams.delete('room');
+  history.replaceState(null, '', url.toString());
+}
+
+function updateRoomStateUI() {
+  if (!state.room) return;
+  $('roomTitleDisplay').textContent = state.room.title;
+  $('roomCodeDisplay').textContent = state.room.code;
+
+  const isHost = state.room.hostId === state.clientId;
+  state.role = isHost ? 'host' : 'listener';
+  applyTheme(isHost ? 'host' : 'receiver');
+  $('roleBadge').textContent = isHost ? 'HOST' : 'RECEIVER';
+  $('roleBadge').className = `badge ${isHost ? 'badge-dark' : 'badge-outline'}`;
+  $('hostDeck').classList.toggle('hidden', !isHost);
+  $('playerDeck').classList.toggle('hidden', isHost && !state.hostMonitorEnabled);
+  $('receiverTransportRow').classList.toggle('hidden', isHost);
+  $('hostBottomDock').classList.toggle('hidden', !isHost);
+  $('topQrShortcut').classList.toggle('hidden', !isHost);
+  if (isHost && !state.hostMonitorEnabled && playerEngine.enabled) {
+    playerEngine.disable();
+  }
+
+  const members = state.room.members || [];
+  $('memberCountPill').textContent = `${members.length} online`;
+
+  const roster = $('rosterList');
+  roster.innerHTML = '';
+  for (const m of members) {
+    const li = document.createElement('li');
+    const isMemberHost = m.role === 'host';
+    const isSynced = m.stats?.status === 'synced';
+    li.className = `squad-bubble ${isMemberHost ? 'is-host' : ''} ${isSynced ? 'is-synced' : ''}`;
+
+    const isSelf = m.id === state.clientId;
+    const initials = (m.name || 'J')
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0].toUpperCase())
+      .join('') || 'J';
+
+    let metaStr = isMemberHost ? 'HOST' : (m.stats?.status || 'waiting');
+    if (!isMemberHost && m.stats?.syncErrorMs !== null && m.stats?.syncErrorMs !== undefined) {
+      metaStr = `±${Math.abs(m.stats.syncErrorMs).toFixed(1)}ms`;
+    }
+    if (!isMemberHost && m.stats?.trimMs) {
+      metaStr += ` • ${m.stats.trimMs > 0 ? '+' : ''}${m.stats.trimMs}ms`;
+    }
+
+    li.innerHTML = `
+      <div class="squad-avatar-wrap">
+        <div class="squad-avatar">${escapeHtml(initials)}</div>
+        ${(isMemberHost || isSynced) ? '<span class="squad-check" title="Synced">✓</span>' : ''}
+      </div>
+      <div class="squad-name">${escapeHtml(m.name)}${isSelf ? ' •' : ''}</div>
+      <div class="squad-meta">${escapeHtml(metaStr)}</div>
+    `;
+    roster.appendChild(li);
+  }
+}
+
+function updateNowPlayingUI() {
+  const cfg = state.room?.streamConfig;
+  const active = Boolean(cfg?.active);
+  const captureMuted = state.role === 'host' && captureEngine.isCapturing && captureEngine.captureMuted;
+  const profile = getStreamProfile(cfg?.codec);
+  const effectiveLabel = profile ? profile.label : 'ADPCM 398k';
+
+  $('livePulse').classList.toggle('spinning', active && !captureMuted);
+  $('streamStatusLabel').textContent = active
+    ? `${effectiveLabel} • ${cfg.sourceType?.toUpperCase() || 'LIVE'}${captureMuted ? ' • MUTED' : ''}`
+    : 'Waiting for host stream';
+  $('nowPlayingTitle').textContent = active
+    ? (cfg.nowPlaying || 'LIVE DEVICE AUDIO').toUpperCase()
+    : 'NO AUDIO CAPTURING YET';
+  if (!active) {
+    $('stageTimingReadout').textContent = `WAITING | ${state.room?.targetLatencyMs || 120}ms`;
+  } else if (captureMuted) {
+    $('stageTimingReadout').textContent = `MUTED | ${state.room?.targetLatencyMs || 120}ms`;
+  } else if (state.role === 'host' && (!state.hostMonitorEnabled || playerEngine.latestStats?.status === 'waiting')) {
+    $('stageTimingReadout').textContent = `LIVE | ${state.room?.targetLatencyMs || 120}ms`;
+  }
+
+  // Sync Arvo Host Floating Dock metadata
+  $('dockTitle').textContent = active ? (cfg.nowPlaying || 'Live Device Audio') : 'Ready to capture';
+  $('dockSub').textContent = state.room
+    ? `Room ${state.room.code} • ${active ? (captureMuted ? 'Broadcast muted (screen shared)' : (state.autoAdaptMode ? 'Auto-adaptive stream' : 'Streaming live')) : 'Pick a source card above'}`
+    : 'Not in room';
+  $('dockTiming').textContent = `${state.room?.targetLatencyMs || 120}ms`;
+  $('dockCodecTag').textContent = effectiveLabel;
+}
+
+function updateHostCaptureUI(active, sourceType = 'none') {
+  const paused = active && captureEngine.captureMuted;
+  $('activeHostBar').classList.toggle('hidden', !active);
+  $('captureGuideBox').classList.toggle('hidden', active);
+  $('fileControlsBox').classList.toggle('hidden', !(active && sourceType === 'file'));
+  $('hostSourcePill').textContent = !active ? 'Idle' : (paused ? `Muted (${sourceType})` : `Live (${sourceType})`);
+  $('hostSourcePill').className = `pill ${!active ? 'pill-muted' : (paused ? 'pill-amber' : 'pill-green')}`;
+
+  $('captureSystemBtn').classList.toggle('active', active && sourceType === 'system');
+  $('captureTabBtn').classList.toggle('active', active && sourceType === 'tab');
+  $('captureSynthBtn').classList.toggle('active', active && (sourceType === 'synth' || sourceType === 'mic'));
+
+  document.querySelectorAll('.arvo-tile').forEach((tile) => {
+    const isThisActive = tile.classList.contains('active');
+    tile.classList.toggle('is-capture-paused', Boolean(isThisActive && paused));
+    const badge = tile.querySelector('.arvo-tile-pause span');
+    if (badge) {
+      badge.textContent = isThisActive && paused ? '▶' : '❚❚';
+    }
+  });
+
+  const dockSvgs = {
+    system: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
+    tab: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/></svg>',
+    file: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+    synth: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="20" y1="21" x2="20" y2="16"/></svg>',
+    mic: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>',
+  };
+  $('dockThumbIcon').innerHTML = active ? (dockSvgs[sourceType] || dockSvgs.file) : dockSvgs.file;
+  const dockBtn = $('dockActionBtn');
+  dockBtn.textContent = active ? (paused ? '▶' : '❚❚') : '▶';
+  dockBtn.classList.toggle('is-capture-paused', paused);
+  dockBtn.title = active
+    ? (paused ? 'Resume Broadcast Audio' : 'Mute / Pause Broadcast Audio (keeps screen sharing)')
+    : 'Start Whole Device Audio';
+  if (!active) {
+    $('dockMeterBar').style.width = '0%';
+  }
+  updateNowPlayingUI();
+}
+
+function updatePlayerTelemetry(stats) {
+  if (!playerEngine.enabled) return;
+
+  const absErr = Math.abs(stats.syncErrorMs || 0);
+  const bufMs = Math.round(stats.bufferedMs || 0);
+  const extraBuf = Math.round(stats.adaptiveBufferMs || 0);
+  const targetMs = (state.room?.targetLatencyMs || 120) + extraBuf;
+  $('telSyncErr').textContent = `±${absErr.toFixed(1)}ms`;
+  $('telBuffer').textContent = extraBuf > 0 ? `${bufMs}ms (+${extraBuf})` : `${bufMs}ms`;
+  $('telEngine').textContent = stats.engineMode || '--';
+  const statusStr = stats.status || 'waiting';
+  $('stageTimingReadout').textContent = `${statusStr === 'synced' ? 'SYNC' : statusStr.toUpperCase()} ±${absErr.toFixed(1)}ms | ${bufMs}ms`;
+
+  // Update Screen 3 circular progress ring & orbiting dot
+  const circum = 2 * Math.PI * 130; // ~816.8
+  const fillRatio = Math.max(0.08, Math.min(1, bufMs / Math.max(80, targetMs)));
+  $('syncArcRing').setAttribute('stroke-dasharray', `${(circum * fillRatio).toFixed(1)} ${circum.toFixed(1)}`);
+  const angleRad = -Math.PI / 2 + fillRatio * Math.PI * 2;
+  $('orbitDot').setAttribute('cx', (140 + 130 * Math.cos(angleRad)).toFixed(1));
+  $('orbitDot').setAttribute('cy', (140 + 130 * Math.sin(angleRad)).toFixed(1));
+
+  const pill = $('syncStatusPill');
+  if (stats.status === 'synced') {
+    pill.textContent = `Locked ±${absErr.toFixed(1)}ms`;
+    pill.className = 'pill pill-green';
+  } else if (stats.status === 'syncing') {
+    pill.textContent = 'Syncing…';
+    pill.className = 'pill pill-amber';
+  } else if (stats.status === 'buffering') {
+    pill.textContent = 'Buffering…';
+    pill.className = 'pill pill-amber';
+  } else {
+    pill.textContent = 'Waiting for stream';
+    pill.className = 'pill pill-muted';
+  }
+}
+
+// Report listener stats every 2 seconds to update host roster
+setInterval(() => {
+  if (!state.room || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+  if (state.role === 'listener' || state.hostMonitorEnabled) {
+    const s = playerEngine.latestStats;
+    sendJson({
+      type: 'client:stats',
+      rttMs: clockSync.rttMs,
+      syncErrorMs: playerEngine.enabled ? s.syncErrorMs : null,
+      bufferMs: playerEngine.enabled ? s.bufferedMs : null,
+      trimMs: playerEngine.deviceTrimMs,
+      status: playerEngine.enabled ? s.status : 'awaiting-tap',
+    });
+  } else if (state.role === 'host') {
+    sendJson({
+      type: 'client:stats',
+      rttMs: clockSync.rttMs,
+      status: captureEngine.isCapturing ? 'broadcasting' : 'ready',
+    });
+  }
+}, 2000);
+
+function resolveInitialCodecChoice(selection) {
+  state.autoAdaptMode = selection === 'auto';
+  if (selection !== 'auto') {
+    return selection;
+  }
+  const rtt = clockSync.rttMs || 0;
+  if (rtt >= 280) return 'adpcm-ultra';
+  if (rtt >= 170) return 'adpcm-low';
+  if (rtt >= 95) return 'adpcm-eco';
+  return 'adpcm';
+}
+
+function broadcastCurrentStreamConfig() {
+  if (!captureEngine.isCapturing) return;
+  const meta = captureEngine.getEffectiveStreamMeta();
+  if (state.room) {
+    state.room.streamConfig = {
+      ...(state.room.streamConfig || {}),
+      active: true,
+      generation: meta.generation,
+      codec: meta.codec,
+      sampleRate: meta.sampleRate,
+      channels: meta.channels,
+      sourceType: meta.sourceType,
+      nowPlaying: meta.nowPlaying,
+    };
+  }
+  sendJson({
+    type: 'host:stream-config',
+    generation: meta.generation,
+    codec: meta.codec,
+    sampleRate: meta.sampleRate,
+    channels: meta.channels,
+    sourceType: meta.sourceType,
+    nowPlaying: meta.nowPlaying,
+    targetLatencyMs: Number($('roomLatencySlider').value),
+  });
+  updateNowPlayingUI();
+}
+
+function maybeAdaptStreamQuality(quality, suggestedCodec) {
+  if (!state.autoAdaptMode || !captureEngine.isCapturing) return;
+  const now = Date.now();
+  const currentIdx = ADAPTIVE_PROFILE_LADDER.indexOf(captureEngine.codec);
+  const idx = currentIdx >= 0 ? currentIdx : 0;
+
+  if (quality === 'poor' || quality === 'moderate') {
+    state.lastPoorNetworkAt = now;
+    if (now - state.lastAdaptAt < 4000) return;
+
+    let nextIdx = Math.min(ADAPTIVE_PROFILE_LADDER.length - 1, idx + 1);
+    if (quality === 'poor' && suggestedCodec) {
+      const sugIdx = ADAPTIVE_PROFILE_LADDER.indexOf(suggestedCodec);
+      if (sugIdx > idx) nextIdx = Math.min(ADAPTIVE_PROFILE_LADDER.length - 1, idx + 2, sugIdx);
+    }
+    if (nextIdx > idx) {
+      state.lastAdaptAt = now;
+      const targetProfile = ADAPTIVE_PROFILE_LADDER[nextIdx];
+      const meta = captureEngine.setCodec(targetProfile);
+      broadcastCurrentStreamConfig();
+      showBanner(`Slow connection detected — switched audio to ${meta.label} to prevent drops.`, 'info');
+    }
+  } else if (quality === 'good' && idx > 0) {
+    if (now - state.lastPoorNetworkAt > 18000 && now - state.lastAdaptAt > 12000) {
+      state.lastAdaptAt = now;
+      const targetProfile = ADAPTIVE_PROFILE_LADDER[idx - 1];
+      const meta = captureEngine.setCodec(targetProfile);
+      broadcastCurrentStreamConfig();
+    }
+  }
+}
+
+// Host Capture Starters
+async function startHostCapture(kind, extraArg = null) {
+  hideBanner();
+  try {
+    let info;
+    const chosen = $('hostLiveCodec').value;
+    const effectiveCodec = resolveInitialCodecChoice(chosen);
+    captureEngine.setCodec(effectiveCodec);
+
+    if (kind === 'system') {
+      info = await captureEngine.startSystemAudio({ suppressLocal: false });
+      await setHostMonitor(false);
+    } else if (kind === 'tab') {
+      info = await captureEngine.startSystemAudio({ suppressLocal: true });
+      await setHostMonitor(true);
+    } else if (kind === 'file') {
+      info = await captureEngine.startLocalFile(extraArg);
+      await setHostMonitor(true);
+    } else if (kind === 'mic') {
+      info = await captureEngine.startMicOrLineIn();
+      await setHostMonitor(false);
+    } else if (kind === 'synth') {
+      info = await captureEngine.startDemoSynth();
+      await setHostMonitor(true);
+    }
+
+    const meta = captureEngine.getEffectiveStreamMeta();
+    sendJson({
+      type: 'host:stream-config',
+      generation: meta.generation,
+      codec: meta.codec,
+      sampleRate: meta.sampleRate,
+      channels: meta.channels,
+      sourceType: info.sourceType,
+      nowPlaying: info.nowPlaying,
+      targetLatencyMs: Number($('roomLatencySlider').value),
+    });
+
+    updateHostCaptureUI(true, info.sourceType);
+    if (!state.hostMonitorEnabled) {
+      visualizer.setAnalyser(captureEngine.getAnalyserNode());
+    }
+  } catch (err) {
+    if (err.name === 'NotAllowedError') {
+      showBanner('Screen/audio permission was cancelled.', 'info');
+    } else {
+      showBanner(err.message || 'Failed to start audio capture.');
+    }
+  }
+}
+
+let deckCloseTimer = null;
+let lastNonZeroMasterVol = 1.0;
+
+function applyRoomMasterVolume(val) {
+  const clamped = Math.max(0, Math.min(2.0, Number.isFinite(Number(val)) ? Number(val) : 1.0));
+  if (clamped > 0) lastNonZeroMasterVol = clamped;
+  playerEngine.setMasterVolume(clamped);
+
+  const pct = Math.round(clamped * 100);
+  $('hostMasterVolSlider').value = String(clamped);
+  $('hostMasterVolVal').textContent = `${pct}%`;
+  $('dockMasterVolSlider').value = String(clamped);
+  $('dockMasterVolVal').textContent = `${pct}%`;
+  $('hostMasterMuteBtn').textContent = clamped === 0 ? 'Unmute All' : 'Mute All';
+
+  const notice = $('masterVolNotice');
+  if (pct === 100) {
+    notice.classList.add('hidden');
+  } else {
+    notice.classList.remove('hidden');
+    notice.textContent = clamped === 0 ? 'Muted by Host' : `Host Master ${pct}%`;
+    notice.classList.toggle('is-muted', clamped === 0);
+  }
+}
+
+async function setHostMonitor(enabled, { scroll = false } = {}) {
+  state.hostMonitorEnabled = enabled;
+  $('hostMonitorToggle').checked = enabled;
+  $('dockMonitorBtn').classList.toggle('is-active', enabled);
+  $('hostTuneToggleBtn').classList.toggle('is-active', enabled);
+
+  const deck = $('playerDeck');
+  clearTimeout(deckCloseTimer);
+
+  if (enabled) {
+    deck.classList.remove('hidden', 'deck-animate-out', 'deck-animate-in');
+    void deck.offsetWidth;
+    deck.classList.add('deck-animate-in');
+    await unlockPlayerAudio();
+    if (scroll) {
+      deck.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  } else {
+    await playerEngine.disable();
+    if (captureEngine.isCapturing) {
+      visualizer.setAnalyser(captureEngine.getAnalyserNode());
+    }
+    if (!deck.classList.contains('hidden')) {
+      deck.classList.remove('deck-animate-in');
+      deck.classList.add('deck-animate-out');
+      deckCloseTimer = setTimeout(() => {
+        if (!state.hostMonitorEnabled && state.role === 'host') {
+          deck.classList.add('hidden');
+          deck.classList.remove('deck-animate-out');
+        }
+      }, 210);
+    }
+  }
+}
+
+async function unlockPlayerAudio() {
+  await playerEngine.enable();
+  playerEngine.setTargetLatency(state.room?.targetLatencyMs || 120);
+  playerEngine.updateMediaSession(state.room?.streamConfig?.nowPlaying, state.room?.title);
+  visualizer.setAnalyser(playerEngine.getAnalyserNode());
+  $('unlockGate').classList.add('hidden');
+  $('playerControls').classList.remove('hidden');
+  syncPlayButtonUI();
+}
+
+function syncPlayButtonUI() {
+  const isPlaying = playerEngine.enabled && !playerEngine.muted;
+  $('heroPlayGlyph').textContent = isPlaying ? '❚❚' : '▶';
+  $('muteBtn').textContent = playerEngine.muted ? 'Unmute' : 'Mute';
+
+  const speakerBtn = $('heroMuteShortcut');
+  speakerBtn.innerHTML = playerEngine.muted ? SPEAKER_MUTED_SVG : SPEAKER_ON_SVG;
+  speakerBtn.classList.toggle('is-muted', playerEngine.muted);
+  speakerBtn.setAttribute('aria-pressed', String(playerEngine.muted));
+  speakerBtn.title = playerEngine.muted ? 'Unmute Speaker' : 'Mute Speaker';
+}
+
+function toggleHostCaptureMute() {
+  if (!captureEngine.isCapturing) return;
+  const muted = captureEngine.toggleCaptureMuted();
+  updateHostCaptureUI(true, captureEngine.sourceType);
+  showBanner(
+    muted
+      ? 'Broadcast audio muted — screen sharing is still running. Press ▶ to resume sound.'
+      : 'Broadcast audio resumed.',
+    'info'
+  );
+}
+
+// Local File Playlist UI
+function updateFileTransportUI(info) {
+  if (!info) return;
+  $('filePlayPauseBtn').textContent = info.playing ? 'Pause' : 'Play';
+  const slider = $('fileSeekSlider');
+  if (info.duration > 0) {
+    slider.max = String(info.duration);
+    slider.value = String(info.currentTime || 0);
+  }
+  $('fileTimeLabel').textContent = `${fmtTime(info.currentTime)} / ${fmtTime(info.duration)}`;
+  if (info.ended && state.playlist.length > 1) {
+    playPlaylistIndex((state.playlistIndex + 1) % state.playlist.length);
+  }
+}
+
+function renderPlaylistChips() {
+  const wrap = $('playlistQueue');
+  wrap.innerHTML = '';
+  state.playlist.forEach((file, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `playlist-chip ${idx === state.playlistIndex ? 'active' : ''}`;
+    btn.textContent = file.name.replace(/\.[^.]+$/, '');
+    btn.addEventListener('click', () => playPlaylistIndex(idx));
+    wrap.appendChild(btn);
+  });
+}
+
+function playPlaylistIndex(idx) {
+  if (!state.playlist[idx]) return;
+  state.playlistIndex = idx;
+  renderPlaylistChips();
+  startHostCapture('file', state.playlist[idx]);
+}
+
+function fmtTime(sec) {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00';
+  const s = Math.floor(sec);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+// QR & Network Discovery
+async function fetchNetworkInfo() {
+  try {
+    const res = await fetch('/api/network-info');
+    if (!res.ok) return;
+    state.networkInfo = await res.json();
+    populateLanSelect();
+  } catch {
+    // ignore
+  }
+}
+
+function populateLanSelect() {
+  const select = $('lanSelect');
+  select.innerHTML = '';
+  const info = state.networkInfo;
+  const currentOriginOpt = {
+    label: `Current Browser Origin (${location.host})`,
+    origin: `${location.protocol}//${location.host}`,
+  };
+
+  const isLoopback =
+    location.hostname === 'localhost' ||
+    location.hostname === '127.0.0.1' ||
+    location.hostname === '[::1]';
+
+  const options = [];
+  if (!isLoopback) {
+    // Public domain, HTTPS tunnel, or direct LAN IP: share the active browser origin first
+    options.push(currentOriginOpt);
+  }
+  if (info?.lanAddresses?.length) {
+    for (const item of info.lanAddresses) {
+      options.push({
+        label: `${item.name} (${item.address})`,
+        origin: `${info.protocol}://${item.address}:${info.port}`,
+      });
+    }
+  }
+  if (isLoopback) {
+    options.push(currentOriginOpt);
+  }
+
+  for (const opt of options) {
+    const el = document.createElement('option');
+    el.value = opt.origin;
+    el.textContent = opt.label;
+    select.appendChild(el);
+  }
+  updateQrUrl();
+}
+
+function updateQrUrl() {
+  if (!state.room) return;
+  const baseOrigin = $('lanSelect').value || location.origin;
+  const joinUrl = `${baseOrigin}/?room=${encodeURIComponent(state.room.code)}`;
+  $('shareUrlInput').value = joinUrl;
+  $('qrContainer').innerHTML = renderQrSvg(joinUrl);
+}
+
+// Chat & Emoji Bursts
+function spawnFloatingEmoji(emoji) {
+  const overlay = $('reactionOverlay');
+  const el = document.createElement('span');
+  el.className = 'floating-emoji';
+  el.textContent = emoji;
+  el.style.left = `${12 + Math.random() * 76}%`;
+  overlay.appendChild(el);
+  setTimeout(() => el.remove(), 2000);
+}
+
+function appendChatMessage(author, text) {
+  const log = $('chatLog');
+  const empty = log.querySelector('.chat-empty');
+  if (empty) empty.remove();
+
+  const row = document.createElement('div');
+  row.className = 'chat-msg';
+  row.innerHTML = `<strong>${escapeHtml(author)}:</strong><span>${escapeHtml(text)}</span>`;
+  log.appendChild(row);
+  log.scrollTop = log.scrollHeight;
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// Event Listeners
+$('alertClose').addEventListener('click', hideBanner);
+
+$('createRoomForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  hideBanner();
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+    showBanner('Connecting to WaveJam server… please try again in a second.', 'info');
+    return;
+  }
+  const name = $('hostName').value.trim() || 'DJ Host';
+  localStorage.setItem('wavejam_host_name', name);
+  const codec = $('hostInitCodec').value;
+  $('hostLiveCodec').value = codec;
+
+  sendJson({
+    type: 'room:create',
+    roomTitle: $('hostRoomTitle').value.trim() || undefined,
+    roomCode: $('hostCustomCode').value.trim() || undefined,
+    name,
+    deviceType: isMobile ? 'mobile' : 'desktop',
+    codec,
+    targetLatencyMs: Number($('hostInitLatency').value),
+  });
+});
+
+$('joinRoomForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  hideBanner();
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+    showBanner('Connecting to WaveJam server… please try again in a second.', 'info');
+    return;
+  }
+  const roomCode = $('joinCodeInput').value.trim().toUpperCase();
+  const name = $('listenerNameInput').value.trim() || (isMobile ? 'Phone Speaker' : 'Laptop Speaker');
+  localStorage.setItem('wavejam_listener_name', name);
+
+  sendJson({
+    type: 'room:join',
+    roomCode,
+    name,
+    deviceType: isMobile ? 'mobile' : 'desktop',
+  });
+});
+
+function openCloseRoomModal() {
+  if (!state.room) return;
+  const others = Math.max(0, (state.room.members?.length || 1) - 1);
+  $('closeRoomSummary').textContent = others > 0
+    ? `Do you want to close room "${state.room.title}" (${state.room.code})? Sharing will stop and ${others} connected listener${others === 1 ? '' : 's'} will be disconnected and redirected home.`
+    : `Do you want to close and disband room "${state.room.title}" (${state.room.code})?`;
+  $('closeRoomModal').classList.remove('hidden');
+}
+
+function closeCloseRoomModal() {
+  $('closeRoomModal').classList.add('hidden');
+}
+
+function confirmCloseRoom() {
+  closeCloseRoomModal();
+  captureEngine.stop(null, { silentCallback: true });
+  state.desiredSession = null;
+  sendJson({ type: 'room:close' });
+  leaveRoomCleanup({ targetTab: 'home' });
+}
+
+function openDisbandedModal(message) {
+  $('disbandedMessage').textContent =
+    message || 'This room has been disbanded by the host. Return to the main home page or join another room.';
+  $('disbandedModal').classList.remove('hidden');
+}
+
+function closeDisbandedModal() {
+  $('disbandedModal').classList.add('hidden');
+}
+
+$('leaveRoomBtn').addEventListener('click', () => {
+  if (state.role === 'host' && state.room) {
+    openCloseRoomModal();
+    return;
+  }
+  state.desiredSession = null;
+  sendJson({ type: 'room:leave' });
+  leaveRoomCleanup();
+});
+
+$('closeRoomCancelBtn').addEventListener('click', closeCloseRoomModal);
+$('closeRoomCloseBtn').addEventListener('click', closeCloseRoomModal);
+$('closeRoomBackdrop').addEventListener('click', closeCloseRoomModal);
+$('closeRoomConfirmBtn').addEventListener('click', confirmCloseRoom);
+
+$('disbandedCloseBtn').addEventListener('click', closeDisbandedModal);
+$('disbandedBackdrop').addEventListener('click', closeDisbandedModal);
+$('disbandedHomeBtn').addEventListener('click', () => {
+  closeDisbandedModal();
+  hideBanner();
+  setLobbyTab('home');
+});
+$('disbandedJoinBtn').addEventListener('click', () => {
+  closeDisbandedModal();
+  hideBanner();
+  setLobbyTab('join');
+  $('joinCodeInput').value = '';
+  $('joinCodeInput').focus();
+});
+
+window.addEventListener('popstate', () => {
+  if (!state.room) return;
+  if (state.role === 'host') {
+    const url = new URL(location.href);
+    url.searchParams.set('room', state.room.code);
+    history.pushState({ wavejamRoom: state.room.code }, '', url.toString());
+    openCloseRoomModal();
+  } else {
+    state.desiredSession = null;
+    sendJson({ type: 'room:leave' });
+    leaveRoomCleanup();
+  }
+});
+
+$('captureSystemBtn').addEventListener('click', () => {
+  if (captureEngine.isCapturing && captureEngine.sourceType === 'system') {
+    toggleHostCaptureMute();
+    return;
+  }
+  startHostCapture('system');
+});
+$('captureTabBtn').addEventListener('click', () => {
+  if (captureEngine.isCapturing && captureEngine.sourceType === 'tab') {
+    toggleHostCaptureMute();
+    return;
+  }
+  startHostCapture('tab');
+});
+$('captureSynthBtn').addEventListener('click', () => {
+  $('extraSourceRow').classList.toggle('hidden');
+});
+$('startSynthAction').addEventListener('click', () => {
+  $('extraSourceRow').classList.add('hidden');
+  startHostCapture('synth');
+});
+$('startMicAction').addEventListener('click', () => {
+  $('extraSourceRow').classList.add('hidden');
+  startHostCapture('mic');
+});
+
+$('localFileInput').addEventListener('change', (e) => {
+  const files = Array.from(e.target.files || []);
+  if (files.length === 0) return;
+  state.playlist = files;
+  renderPlaylistChips();
+  playPlaylistIndex(0);
+  e.target.value = '';
+});
+
+$('filePlayPauseBtn').addEventListener('click', () => {
+  const playing = captureEngine.toggleFilePlayPause();
+  if (playing !== null) $('filePlayPauseBtn').textContent = playing ? 'Pause' : 'Play';
+});
+$('filePrevBtn').addEventListener('click', () => {
+  if (!state.playlist.length) return;
+  playPlaylistIndex((state.playlistIndex - 1 + state.playlist.length) % state.playlist.length);
+});
+$('fileNextBtn').addEventListener('click', () => {
+  if (!state.playlist.length) return;
+  playPlaylistIndex((state.playlistIndex + 1) % state.playlist.length);
+});
+$('fileSeekSlider').addEventListener('input', (e) => {
+  captureEngine.seekFile(Number(e.target.value));
+});
+
+$('stopCaptureBtn').addEventListener('click', () => {
+  captureEngine.stop();
+  sendJson({ type: 'host:stream-stop' });
+  if (state.hostMonitorEnabled) {
+    playerEngine.resetBuffer();
+  }
+  visualizer.setAnalyser(null);
+  updateHostCaptureUI(false);
+});
+
+$('hostMonitorToggle').addEventListener('change', (e) => {
+  setHostMonitor(e.target.checked);
+});
+
+$('hostLiveCodec').addEventListener('change', (e) => {
+  const effectiveCodec = resolveInitialCodecChoice(e.target.value);
+  captureEngine.setCodec(effectiveCodec);
+  if (captureEngine.isCapturing) {
+    broadcastCurrentStreamConfig();
+  }
+});
+
+$('inputGainSlider').addEventListener('input', (e) => {
+  const val = Number(e.target.value);
+  captureEngine.setInputGain(val);
+  $('inputGainVal').textContent = `${val.toFixed(1)}x`;
+});
+
+$('roomLatencySlider').addEventListener('input', (e) => {
+  const val = Number(e.target.value);
+  $('roomLatencyVal').textContent = `${val}ms`;
+  if (state.desiredSession) state.desiredSession.targetLatencyMs = val;
+  sendJson({ type: 'host:target-latency', targetLatencyMs: val });
+});
+
+$('enableAudioBtn').addEventListener('click', async () => {
+  await unlockPlayerAudio();
+});
+
+$('heroPlayBtn').addEventListener('click', async () => {
+  if (!playerEngine.enabled) {
+    await unlockPlayerAudio();
+    return;
+  }
+  playerEngine.setMuted(!playerEngine.muted);
+  syncPlayButtonUI();
+});
+
+async function toggleMuteState() {
+  if (!playerEngine.enabled) {
+    await unlockPlayerAudio();
+  }
+  const next = !playerEngine.muted;
+  playerEngine.setMuted(next);
+  syncPlayButtonUI();
+}
+
+$('muteBtn').addEventListener('click', toggleMuteState);
+$('heroMuteShortcut').addEventListener('click', toggleMuteState);
+
+$('volSlider').addEventListener('input', (e) => {
+  const val = Number(e.target.value);
+  playerEngine.setVolume(val);
+  $('volVal').textContent = `${Math.round(val * 100)}%`;
+  localStorage.setItem('wavejam_volume', String(val));
+});
+
+function applyTrim(ms) {
+  const clamped = Math.max(-300, Math.min(300, ms));
+  $('trimSlider').value = String(clamped);
+  $('trimVal').textContent = `${clamped > 0 ? '+' : ''}${clamped}ms`;
+  playerEngine.setDeviceTrim(clamped);
+  localStorage.setItem('wavejam_trim', String(clamped));
+}
+
+$('trimSlider').addEventListener('input', (e) => applyTrim(Number(e.target.value)));
+document.querySelectorAll('.trim-nudge').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    applyTrim(Number($('trimSlider').value) + Number(btn.dataset.delta));
+  });
+});
+document.querySelectorAll('.trim-set').forEach((btn) => {
+  btn.addEventListener('click', () => applyTrim(Number(btn.dataset.val)));
+});
+
+document.querySelectorAll('.eq-preset').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.eq-preset').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    const eq = playerEngine.setEqPreset(btn.dataset.preset);
+    if (eq) {
+      $('eqBass').value = String(eq.bass);
+      $('eqMid').value = String(eq.mid);
+      $('eqTreble').value = String(eq.treble);
+    }
+  });
+});
+
+['eqBass', 'eqMid', 'eqTreble'].forEach((id) => {
+  $(id).addEventListener('input', () => {
+    document.querySelectorAll('.eq-preset').forEach((b) => b.classList.remove('active'));
+    playerEngine.setEqBands({
+      bass: Number($('eqBass').value),
+      mid: Number($('eqMid').value),
+      treble: Number($('eqTreble').value),
+    });
+  });
+});
+
+$('vizBarsBtn').addEventListener('click', () => {
+  visualizer.setMode('bars');
+  $('vizBarsBtn').classList.add('active');
+  $('vizWaveBtn').classList.remove('active');
+});
+
+$('vizWaveBtn').addEventListener('click', () => {
+  visualizer.setMode('wave');
+  $('vizWaveBtn').classList.add('active');
+  $('vizBarsBtn').classList.remove('active');
+});
+
+document.querySelectorAll('.react-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    sendJson({ type: 'jam:reaction', emoji: btn.dataset.emoji });
+  });
+});
+
+$('chatForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = $('chatInput').value.trim();
+  if (!text) return;
+  sendJson({ type: 'jam:chat', text });
+  $('chatInput').value = '';
+});
+
+// QR & Copy Actions
+function openQrModal() {
+  updateQrUrl();
+  $('qrModal').classList.remove('hidden');
+}
+$('showQrBtn').addEventListener('click', openQrModal);
+$('topQrShortcut').addEventListener('click', openQrModal);
+$('dockQrBtn').addEventListener('click', openQrModal);
+$('qrCloseBtn').addEventListener('click', () => $('qrModal').classList.add('hidden'));
+$('qrBackdrop').addEventListener('click', () => $('qrModal').classList.add('hidden'));
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    $('qrModal').classList.add('hidden');
+    closeCloseRoomModal();
+    closeDisbandedModal();
+  }
+});
+$('lanSelect').addEventListener('change', updateQrUrl);
+
+// Arvo Floating Dock Actions
+$('dockActionBtn').addEventListener('click', () => {
+  if (captureEngine.isCapturing) {
+    toggleHostCaptureMute();
+  } else {
+    $('captureSystemBtn').click();
+  }
+});
+
+$('dockMonitorBtn').addEventListener('click', () => {
+  setHostMonitor(!state.hostMonitorEnabled, { scroll: !state.hostMonitorEnabled });
+});
+
+$('hostTuneToggleBtn').addEventListener('click', () => {
+  setHostMonitor(!state.hostMonitorEnabled, { scroll: !state.hostMonitorEnabled });
+});
+
+function broadcastMasterVolume(val) {
+  const num = Math.max(0, Math.min(2.0, Number(val)));
+  applyRoomMasterVolume(num);
+  sendJson({ type: 'host:master-volume', masterVolume: num });
+}
+
+$('hostMasterVolSlider').addEventListener('input', (e) => broadcastMasterVolume(e.target.value));
+$('dockMasterVolSlider').addEventListener('input', (e) => broadcastMasterVolume(e.target.value));
+$('hostMasterMuteBtn').addEventListener('click', () => {
+  const current = Number($('hostMasterVolSlider').value);
+  const next = current === 0 ? (lastNonZeroMasterVol || 1.0) : 0;
+  broadcastMasterVolume(next);
+});
+
+// Lobby Page Tabs: Home (Landing), Broadcast (Host), Join Room (Receiver)
+function setLobbyTab(tab) {
+  const activeTab = ['home', 'broadcast', 'join'].includes(tab) ? tab : 'home';
+
+  $('navHomeBtn').classList.toggle('active', activeTab === 'home');
+  $('navBroadcastBtn').classList.toggle('active', activeTab === 'broadcast');
+  $('navJoinBtn').classList.toggle('active', activeTab === 'join');
+
+  $('showHomeCardBtn').classList.toggle('active', activeTab === 'home');
+  $('showHostCardBtn').classList.toggle('active', activeTab === 'broadcast');
+  $('showJoinCardBtn').classList.toggle('active', activeTab === 'join');
+
+  $('lobbyHomePanel').classList.toggle('hidden', activeTab !== 'home');
+  $('lobbyBroadcastPanel').classList.toggle('hidden', activeTab !== 'broadcast');
+  $('lobbyJoinPanel').classList.toggle('hidden', activeTab !== 'join');
+}
+
+$('navHomeBtn').addEventListener('click', () => {
+  setLobbyTab('home');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+});
+$('navBroadcastBtn').addEventListener('click', () => {
+  setLobbyTab('broadcast');
+  $('hostRoomTitle').focus();
+});
+$('navJoinBtn').addEventListener('click', () => {
+  setLobbyTab('join');
+  $('joinCodeInput').focus();
+});
+
+$('homeGoBroadcastBtn').addEventListener('click', () => {
+  setLobbyTab('broadcast');
+  $('hostRoomTitle').focus();
+});
+$('homeGoJoinBtn').addEventListener('click', () => {
+  setLobbyTab('join');
+  $('joinCodeInput').focus();
+});
+
+$('showHomeCardBtn').addEventListener('click', () => setLobbyTab('home'));
+$('showHostCardBtn').addEventListener('click', () => setLobbyTab('broadcast'));
+$('showJoinCardBtn').addEventListener('click', () => setLobbyTab('join'));
+
+$('arvoQuickLaunchBtn').addEventListener('click', () => {
+  $('createRoomForm').requestSubmit();
+});
+
+document.querySelectorAll('.preset-codec-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.preset-codec-pill').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    const c = btn.dataset.codec;
+    $('hostInitCodec').value = c;
+    $('hostLiveCodec').value = c;
+  });
+});
+
+document.querySelectorAll('.preset-lat-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.preset-lat-pill').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    $('hostInitLatency').value = btn.dataset.latency;
+  });
+});
+
+async function copyShareLink(btn) {
+  if (!state.room) return;
+  updateQrUrl();
+  const text = $('shareUrlInput').value || `${location.origin}/?room=${state.room.code}`;
+  try {
+    await navigator.clipboard.writeText(text);
+    const old = btn.textContent;
+    btn.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = old; }, 1500);
+  } catch {
+    $('shareUrlInput').select();
+  }
+}
+
+$('copyLinkBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget));
+$('modalCopyBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget));
+
+// Startup initialization
+(() => {
+  const savedHost = localStorage.getItem('wavejam_host_name');
+  const savedListener = localStorage.getItem('wavejam_listener_name');
+  if (savedHost) $('hostName').value = savedHost;
+  if (savedListener) $('listenerNameInput').value = savedListener;
+
+  const params = new URLSearchParams(location.search);
+  const urlRoom = params.get('room');
+  if (urlRoom) {
+    $('joinCodeInput').value = urlRoom.toUpperCase();
+  }
+
+  const startInReceiverMode = Boolean(urlRoom || isMobile);
+  applyTheme(startInReceiverMode ? 'receiver' : 'host');
+  setLobbyTab(startInReceiverMode ? 'join' : 'home');
+
+  $('chatLog').innerHTML = '<div class="chat-empty">Say hello to everyone in the jam!</div>';
+  connectWebSocket();
+
+  // Keep mobile browsers connected & AudioContext alive across screen locks / Wi-Fi shifts
+  const wakeResume = () => {
+    if (!state.ws || state.ws.readyState === WebSocket.CLOSED || state.ws.readyState === WebSocket.CLOSING) {
+      connectWebSocket();
+    } else if (state.ws.readyState === WebSocket.OPEN) {
+      clockSync.ping();
+    }
+    if (playerEngine.enabled && playerEngine.audioCtx?.state === 'suspended') {
+      playerEngine.audioCtx.resume().catch(() => {});
+    }
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') wakeResume();
+  });
+  window.addEventListener('online', wakeResume);
+})();

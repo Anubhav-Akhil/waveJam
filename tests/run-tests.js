@@ -1,0 +1,840 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import {
+  ADAPTIVE_PROFILE_LADDER,
+  CODEC_ADPCM,
+  CODEC_PCM16,
+  HEADER_BYTES,
+  SyncAudioEngine,
+  decodeAudioPacket,
+  downsampleAudioFrames,
+  encodeAudioPacket,
+  getStreamProfile,
+} from '../public/js/dsp-core.js';
+import { generateQrMatrix, renderQrSvg, rsComputeEcc } from '../public/js/qrcode.js';
+import { AudioVisualizer } from '../public/js/visualizer.js';
+import { createWaveJamServer } from '../server/index.js';
+import { getLanAddresses } from '../server/network.js';
+
+let passed = 0;
+
+async function test(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  PASS  ${name}`);
+  } catch (err) {
+    console.error(`  FAIL  ${name}`);
+    console.error(err);
+    process.exitCode = 1;
+  }
+}
+
+console.log('\nRunning WaveJam test suite...\n');
+
+await test('PCM16 stereo binary packet pack/unpack round-trip', () => {
+  const frameCount = 1920;
+  const left = new Float32Array(frameCount);
+  const right = new Float32Array(frameCount);
+  for (let i = 0; i < frameCount; i++) {
+    left[i] = Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.8;
+    right[i] = Math.cos((2 * Math.PI * 660 * i) / 48000) * 0.6;
+  }
+
+  const buf = encodeAudioPacket({
+    codec: CODEC_PCM16,
+    channels: 2,
+    generation: 3,
+    seq: 42,
+    sampleRate: 48000,
+    captureServerTimeMs: 12345.678,
+    left,
+    right,
+  });
+
+  assert.equal(buf.byteLength, HEADER_BYTES + frameCount * 4);
+  const decoded = decodeAudioPacket(buf);
+  assert.ok(decoded);
+  assert.equal(decoded.codec, CODEC_PCM16);
+  assert.equal(decoded.channels, 2);
+  assert.equal(decoded.generation, 3);
+  assert.equal(decoded.seq, 42);
+  assert.equal(decoded.sampleRate, 48000);
+  assert.equal(decoded.frameCount, frameCount);
+  assert.ok(Math.abs(decoded.captureServerTimeMs - 12345.678) < 1e-6);
+
+  let maxErr = 0;
+  for (let i = 0; i < frameCount; i++) {
+    maxErr = Math.max(maxErr, Math.abs(decoded.left[i] - left[i]), Math.abs(decoded.right[i] - right[i]));
+  }
+  assert.ok(maxErr < 0.0001, `PCM16 error too large: ${maxErr}`);
+});
+
+await test('IMA-ADPCM stereo encode/decode fidelity & 4x compression (even & odd frames)', () => {
+  for (const frameCount of [1920, 1921]) {
+    const left = new Float32Array(frameCount);
+    const right = new Float32Array(frameCount);
+    for (let i = 0; i < frameCount; i++) {
+      left[i] = Math.sin((2 * Math.PI * 330 * i) / 48000) * 0.7;
+      right[i] = Math.sin((2 * Math.PI * 550 * i) / 48000) * 0.5;
+    }
+
+    const state = new Int32Array(2);
+    const buf = encodeAudioPacket({
+      codec: CODEC_ADPCM,
+      channels: 2,
+      generation: 1,
+      seq: 7,
+      sampleRate: 48000,
+      captureServerTimeMs: 5000,
+      left,
+      right,
+      adpcmState: state,
+    });
+
+    // Verify ~4:1 size savings compared to PCM16 (7680 bytes -> ~1928 bytes)
+    assert.ok(buf.byteLength < HEADER_BYTES + frameCount * 1.1);
+
+    const decoded = decodeAudioPacket(buf);
+    assert.ok(decoded);
+    assert.equal(decoded.frameCount, frameCount);
+
+    let sigPow = 0;
+    let errPow = 0;
+    for (let i = 0; i < frameCount; i++) {
+      sigPow += left[i] * left[i] + right[i] * right[i];
+      const dl = decoded.left[i] - left[i];
+      const dr = decoded.right[i] - right[i];
+      errPow += dl * dl + dr * dr;
+    }
+    const snrDb = 10 * Math.log10(sigPow / Math.max(errPow, 1e-12));
+    assert.ok(snrDb > 28, `ADPCM SNR too low (${snrDb.toFixed(1)} dB)`);
+  }
+});
+
+await test('SyncAudioEngine pre-roll anchoring, cross-rate resampling & PLL convergence', () => {
+  const engine = new SyncAudioEngine(44100, 4);
+  engine.setParams({ targetLatencyMs: 200, deviceTrimMs: 0, hardwareLatencyMs: 0 });
+
+  const sr = 48000;
+  const frameCount = 1920; // 40ms
+  let seq = 0;
+  let captureTime = 1000;
+
+  const makeTone = (offset) => {
+    const l = new Float32Array(frameCount);
+    const r = new Float32Array(frameCount);
+    for (let i = 0; i < frameCount; i++) {
+      const s = Math.sin((2 * Math.PI * 440 * (offset + i)) / sr) * 0.5;
+      l[i] = s;
+      r[i] = s;
+    }
+    return { l, r };
+  };
+
+  // Push first packet when nowServerMs == 1020 -> playServerMs = 1200 -> 180ms lead silence
+  const tone0 = makeTone(0);
+  engine.pushPacket(
+    { generation: 1, seq: seq++, sampleRate: sr, frameCount, captureServerTimeMs: captureTime, left: tone0.l, right: tone0.r },
+    1020
+  );
+  captureTime += 40;
+
+  // Render 160ms of silence at 44100 Hz (still in pre-roll! 14 * 11.61ms = 162.5ms)
+  const outL = new Float32Array(512);
+  const outR = new Float32Array(512);
+  let clock = 1020;
+  let nextPushClock = 1040;
+  const blockMs = (512 / 44100) * 1000;
+
+  for (let b = 0; b < 13; b++) {
+    while (clock >= nextPushClock) {
+      const tone = makeTone(seq * frameCount);
+      engine.pushPacket(
+        { generation: 1, seq: seq++, sampleRate: sr, frameCount, captureServerTimeMs: captureTime, left: tone.l, right: tone.r },
+        clock
+      );
+      captureTime += 40;
+      nextPushClock += 40;
+    }
+    engine.render(outL, outR, clock);
+    clock += blockMs;
+  }
+  const maxPreRollAmp = Math.max(...outL.map(Math.abs));
+  assert.ok(maxPreRollAmp < 1e-6, `Expected silence during pre-roll, got ${maxPreRollAmp}`);
+
+  // Simulate 3.0s of real-time streaming while introducing a +22ms clock drift
+  const endClock = clock + 3000;
+  let driftInjected = false;
+  while (clock < endClock) {
+    while (clock >= nextPushClock) {
+      const tone = makeTone(seq * frameCount);
+      engine.pushPacket(
+        { generation: 1, seq: seq++, sampleRate: sr, frameCount, captureServerTimeMs: captureTime, left: tone.l, right: tone.r },
+        clock
+      );
+      captureTime += 40;
+      nextPushClock += 40;
+    }
+    if (!driftInjected && clock > 1400) {
+      driftInjected = true;
+    }
+    const effectiveClock = driftInjected ? clock + 22 : clock;
+    engine.render(outL, outR, effectiveClock);
+    clock += blockMs;
+  }
+
+  assert.ok(
+    Math.abs(engine.syncErrorMs) < 3,
+    `PLL failed to converge within 3ms, got ${engine.syncErrorMs.toFixed(2)}ms`
+  );
+  assert.equal(engine.status, 'synced');
+
+  // Verify large negative Bluetooth trim shift (>160ms) triggers instant snap-sync recovery
+  engine.setParams({ deviceTrimMs: -175 });
+  const toneExtra = makeTone(seq * frameCount);
+  engine.pushPacket(
+    { generation: 1, seq: seq++, sampleRate: sr, frameCount, captureServerTimeMs: captureTime, left: toneExtra.l, right: toneExtra.r },
+    clock + 22
+  );
+  engine.render(outL, outR, clock + 22);
+  assert.ok(
+    Math.abs(engine.syncErrorMs) < 3,
+    `Snap-sync failed to recover, got ${engine.syncErrorMs.toFixed(2)}ms`
+  );
+});
+
+await test('QR Code generator complies with ISO 18004 structure & Reed-Solomon check', () => {
+  // Verify known ISO 18004 Example (Version 1-M: 16 data bytes, 10 EC bytes)
+  const testData = new Uint8Array([
+    0x10, 0x20, 0x0c, 0x56, 0x61, 0x80, 0xec, 0x11,
+    0xec, 0x11, 0xec, 0x11, 0xec, 0x11, 0xec, 0x11,
+  ]);
+  const ecc = rsComputeEcc(testData, 10);
+  assert.equal(ecc.length, 10);
+  // Syndrome check: appending ecc to data and computing RS remainder must yield all zeros
+  const full = new Uint8Array(testData.length + ecc.length);
+  full.set(testData, 0);
+  full.set(ecc, testData.length);
+  const syndrome = rsComputeEcc(full, 10);
+  assert.ok(syndrome.every((b) => b === 0), 'Reed-Solomon syndrome check failed');
+
+  const url = 'http://192.168.1.42:3000/?room=JAM999';
+  const qr = generateQrMatrix(url);
+  assert.equal(qr.size, 29); // 37 bytes fits in Version 3-M (capacity 42 bytes -> 29x29)
+  assert.equal(qr.grid[qr.size - 8][8], 1); // Mandatory dark module
+
+  // Verify top-left 7x7 finder outer ring
+  for (let i = 0; i < 7; i++) {
+    assert.equal(qr.grid[0][i], 1);
+    assert.equal(qr.grid[6][i], 1);
+    assert.equal(qr.grid[i][0], 1);
+    assert.equal(qr.grid[i][6], 1);
+  }
+
+  const svg = renderQrSvg(url);
+  assert.ok(svg.startsWith('<svg') && svg.includes('</svg>'));
+});
+
+await test('Live HTTP + WebSocket multi-room audio broadcast & clock sync integration', async () => {
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+  const baseHttp = `http://127.0.0.1:${addr.port}`;
+  const baseWs = `ws://127.0.0.1:${addr.port}`;
+
+  try {
+    const healthRes = await fetch(`${baseHttp}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.ok, true);
+
+    const netRes = await fetch(`${baseHttp}/api/network-info`);
+    assert.equal(netRes.status, 200);
+    const netInfo = await netRes.json();
+    assert.equal(netInfo.port, addr.port);
+
+    const indexRes = await fetch(baseHttp);
+    assert.equal(indexRes.status, 200);
+    const html = await indexRes.text();
+    assert.ok(html.includes('waveJam'));
+
+    const connectClient = () =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(baseWs);
+        ws.binaryType = 'arraybuffer';
+        const messages = [];
+        const binaries = [];
+        ws.addEventListener('message', (ev) => {
+          if (typeof ev.data === 'string') {
+            messages.push(JSON.parse(ev.data));
+          } else {
+            binaries.push(ev.data);
+          }
+        });
+        ws.addEventListener('open', () => resolve({ ws, messages, binaries }));
+        ws.addEventListener('error', reject);
+      });
+
+    const waitForMsg = (client, pred, timeoutMs = 2000) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const check = () => {
+          const idx = client.messages.findIndex(pred);
+          if (idx >= 0) {
+            resolve(client.messages.splice(idx, 1)[0]);
+            return;
+          }
+          if (Date.now() - start > timeoutMs) {
+            reject(new Error('Timed out waiting for WebSocket message'));
+            return;
+          }
+          setTimeout(check, 15);
+        };
+        check();
+      });
+
+    const host = await connectClient();
+    const listener1 = await connectClient();
+    const listener2 = await connectClient();
+
+    await waitForMsg(host, (m) => m.type === 'hello');
+    await waitForMsg(listener1, (m) => m.type === 'hello');
+    await waitForMsg(listener2, (m) => m.type === 'hello');
+
+    // Test clock sync ping/pong
+    host.ws.send(JSON.stringify({ type: 'sync:ping', clientSendMs: 100.5 }));
+    const pong = await waitForMsg(host, (m) => m.type === 'sync:pong');
+    assert.equal(pong.clientSendMs, 100.5);
+    assert.ok(pong.serverSendMs >= pong.serverRecvMs);
+
+    // Host creates room
+    host.ws.send(
+      JSON.stringify({
+        type: 'room:create',
+        roomTitle: 'Test Party',
+        roomCode: 'SYNC01',
+        name: 'MacHost',
+        codec: 'pcm16',
+        targetLatencyMs: 220,
+      })
+    );
+    const created = await waitForMsg(host, (m) => m.type === 'room:joined');
+    assert.equal(created.role, 'host');
+    assert.equal(created.room.code, 'SYNC01');
+
+    // Join listeners
+    listener1.ws.send(JSON.stringify({ type: 'room:join', roomCode: 'SYNC01', name: 'PhoneA' }));
+    listener2.ws.send(JSON.stringify({ type: 'room:join', roomCode: 'SYNC01', name: 'PhoneB' }));
+    const j1 = await waitForMsg(listener1, (m) => m.type === 'room:joined');
+    const j2 = await waitForMsg(listener2, (m) => m.type === 'room:joined');
+    assert.equal(j1.role, 'listener');
+    assert.equal(j2.role, 'listener');
+
+    // Host publishes stream config and sends binary JAM1 frame (>126 bytes payload)
+    host.ws.send(
+      JSON.stringify({
+        type: 'host:stream-config',
+        generation: 1,
+        codec: 'pcm16',
+        sampleRate: 48000,
+        channels: 2,
+        sourceType: 'system',
+        nowPlaying: 'Spotify - Test Song',
+      })
+    );
+    const cfg1 = await waitForMsg(listener1, (m) => m.type === 'host:stream-config');
+    assert.equal(cfg1.streamConfig.nowPlaying, 'Spotify - Test Song');
+
+    const sampleL = new Float32Array(1920).fill(0.25);
+    const sampleR = new Float32Array(1920).fill(-0.25);
+    const packetBuf = encodeAudioPacket({
+      codec: CODEC_PCM16,
+      channels: 2,
+      generation: 1,
+      seq: 1,
+      sampleRate: 48000,
+      captureServerTimeMs: 9999.5,
+      left: sampleL,
+      right: sampleR,
+    });
+    host.ws.send(packetBuf);
+
+    // Wait briefly for binary relay
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(host.binaries.length, 0, 'Host must not receive echo of its own audio');
+    assert.equal(listener1.binaries.length, 1, 'Listener 1 should receive binary audio frame');
+    assert.equal(listener2.binaries.length, 1, 'Listener 2 should receive binary audio frame');
+
+    const decodedL1 = decodeAudioPacket(listener1.binaries[0]);
+    assert.equal(decodedL1.seq, 1);
+    assert.ok(Math.abs(decodedL1.left[100] - 0.25) < 0.001);
+    assert.ok(Math.abs(decodedL1.right[100] + 0.25) < 0.001);
+
+    // Chat broadcast check
+    listener1.ws.send(JSON.stringify({ type: 'jam:chat', text: 'Sounds synced!' }));
+    const chatOnHost = await waitForMsg(host, (m) => m.type === 'jam:chat');
+    assert.equal(chatOnHost.text, 'Sounds synced!');
+    assert.equal(chatOnHost.fromName, 'PhoneA');
+
+    // Host master volume broadcast check
+    host.ws.send(JSON.stringify({ type: 'host:master-volume', masterVolume: 0.65 }));
+    const volOnL1 = await waitForMsg(listener1, (m) => m.type === 'room:master-volume');
+    const volOnL2 = await waitForMsg(listener2, (m) => m.type === 'room:master-volume');
+    assert.equal(volOnL1.masterVolume, 0.65);
+    assert.equal(volOnL2.masterVolume, 0.65);
+
+    host.ws.close();
+    listener1.ws.close();
+    listener2.ws.close();
+    await new Promise((r) => setTimeout(r, 60));
+  } finally {
+    await srv.close();
+  }
+});
+
+await test('LAN discovery returns valid structured array', () => {
+  const lans = getLanAddresses();
+  assert.ok(Array.isArray(lans));
+  for (const item of lans) {
+    assert.ok(typeof item.address === 'string' && item.address.includes('.'));
+  }
+});
+
+await test('Frontend DOM element IDs match public/index.html', () => {
+  const html = fs.readFileSync(path.resolve('public/index.html'), 'utf8');
+  const js = fs.readFileSync(path.resolve('public/js/app.js'), 'utf8');
+  const ids = new Set([...js.matchAll(/\$\('([^']+)'\)/g)].map((m) => m[1]));
+  assert.ok(ids.size > 30, 'Expected DOM ID references in app.js');
+  for (const id of ids) {
+    assert.ok(html.includes(`id="${id}"`), `Missing id="${id}" in public/index.html`);
+  }
+});
+
+await test('Abrupt TCP reset (ECONNRESET) does not crash WebSocket server', async () => {
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+
+  try {
+    await new Promise((resolve, reject) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port: addr.port }, () => {
+        sock.write(
+          'GET / HTTP/1.1\r\n' +
+          `Host: 127.0.0.1:${addr.port}\r\n` +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+          'Sec-WebSocket-Version: 13\r\n\r\n'
+        );
+      });
+      sock.once('data', () => {
+        sock.resetAndDestroy();
+        setTimeout(resolve, 80);
+      });
+      sock.on('error', reject);
+    });
+
+    const health = await fetch(`http://127.0.0.1:${addr.port}/api/health`);
+    assert.equal(health.status, 200);
+    const body = await health.json();
+    assert.equal(body.connectedClients, 0);
+  } finally {
+    await srv.close();
+  }
+});
+
+await test('Host abrupt disconnect preserves room and allows seamless room:reclaim', async () => {
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+  const baseWs = `ws://127.0.0.1:${addr.port}`;
+
+  try {
+    const openWs = () =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(baseWs);
+        const msgs = [];
+        ws.addEventListener('message', (ev) => {
+          if (typeof ev.data === 'string') msgs.push(JSON.parse(ev.data));
+        });
+        ws.addEventListener('open', () => resolve({ ws, msgs }));
+        ws.addEventListener('error', reject);
+      });
+
+    const waitMsg = (c, pred) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const poll = () => {
+          const idx = c.msgs.findIndex(pred);
+          if (idx >= 0) return resolve(c.msgs.splice(idx, 1)[0]);
+          if (Date.now() - start > 2000) return reject(new Error('Timeout waiting for msg'));
+          setTimeout(poll, 15);
+        };
+        poll();
+      });
+
+    const host1 = await openWs();
+    const listener = await openWs();
+    await waitMsg(host1, (m) => m.type === 'hello');
+    await waitMsg(listener, (m) => m.type === 'hello');
+
+    host1.ws.send(JSON.stringify({ type: 'room:create', roomCode: 'RECLM1', name: 'HostA' }));
+    const created = await waitMsg(host1, (m) => m.type === 'room:joined');
+    assert.ok(created.hostToken);
+
+    listener.ws.send(JSON.stringify({ type: 'room:join', roomCode: 'RECLM1', name: 'Phone1' }));
+    await waitMsg(listener, (m) => m.type === 'room:joined');
+
+    // Host drops unexpectedly
+    host1.ws.close();
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Host reconnects and reclaims with hostToken while listener stays in room
+    const host2 = await openWs();
+    await waitMsg(host2, (m) => m.type === 'hello');
+    host2.ws.send(
+      JSON.stringify({
+        type: 'room:reclaim',
+        roomCode: 'RECLM1',
+        hostToken: created.hostToken,
+        name: 'HostA',
+      })
+    );
+    const reclaimed = await waitMsg(host2, (m) => m.type === 'room:joined');
+    assert.equal(reclaimed.role, 'host');
+    assert.equal(reclaimed.room.code, 'RECLM1');
+    assert.equal(reclaimed.room.members.length, 2);
+
+    host2.ws.close();
+    listener.ws.close();
+    await new Promise((r) => setTimeout(r, 50));
+  } finally {
+    await srv.close();
+  }
+});
+
+await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver and reacts to beats', async () => {
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  let activeTheme = 'theme-host';
+
+  globalThis.window = { devicePixelRatio: 2 };
+  globalThis.document = {
+    body: { classList: { contains: (c) => c === activeTheme } },
+  };
+
+  try {
+    const strokes = [];
+    const lengths = [];
+    let lastMove = null;
+    const ctx = {
+      clearRect: () => {},
+      beginPath: () => {},
+      moveTo: (x, y) => {
+        lastMove = { x, y };
+      },
+      lineTo: (x, y) => {
+        if (lastMove) {
+          lengths.push(Math.hypot(x - lastMove.x, y - lastMove.y));
+        }
+      },
+      arc: () => {},
+      closePath: () => {},
+      stroke: () => strokes.push(ctx.strokeStyle),
+      lineWidth: 1,
+      lineCap: '',
+      strokeStyle: '',
+    };
+
+    let visible = false;
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ctx,
+      getBoundingClientRect: () => (visible ? { width: 280, height: 280 } : { width: 0, height: 0 }),
+    };
+
+    const viz = new AudioVisualizer(canvas);
+    assert.equal(viz.barCount, 108);
+
+    // Hidden roomView skips drawing without throwing
+    viz._draw();
+    assert.equal(strokes.length, 0);
+
+    // Visible Host dark theme idle frame renders baseline + 108 standby radial bars
+    visible = true;
+    viz._draw();
+    assert.equal(canvas.width, 560);
+    assert.equal(strokes.length, 109);
+    assert.ok(strokes.some((s) => s.includes('248, 248, 250')));
+    const idleMaxLen = Math.max(...lengths);
+
+    // Active audio on Receiver light theme expands radial bar lengths with beats & switches ink color
+    activeTheme = 'theme-receiver';
+    strokes.length = 0;
+    lengths.length = 0;
+    const mockBins = new Uint8Array(256);
+    for (let i = 1; i < 40; i++) mockBins[i] = i % 3 === 0 ? 225 : 130;
+    viz.setAnalyser({
+      frequencyBinCount: 256,
+      fftSize: 512,
+      getByteFrequencyData: (arr) => arr.set(mockBins),
+      getByteTimeDomainData: (arr) => arr.fill(128),
+    });
+    viz._draw();
+    viz._draw();
+    const activeMaxLen = Math.max(...lengths);
+    assert.ok(strokes.some((s) => s.includes('22, 22, 22')));
+    assert.ok(activeMaxLen > idleMaxLen * 2, `Expected reactive burst (${activeMaxLen} > ${idleMaxLen * 2})`);
+
+    // Cache-bust query consistency check
+    const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
+    const appJs = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'app.js'), 'utf8');
+    assert.match(html, /\/styles\.css\?v=6/);
+    assert.match(html, /\/js\/app\.js\?v=6/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=6/);
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+  }
+});
+
+await test('SyncAudioEngine holds exact 1.0x pitch lock under +/-5ms LAN clock jitter once synced', () => {
+  const engine = new SyncAudioEngine(48000, 4);
+  engine.setParams({ targetLatencyMs: 120, deviceTrimMs: 0, hardwareLatencyMs: 0 });
+  const sr = 48000;
+  const frameCount = 960;
+  const outL = new Float32Array(128);
+  const outR = new Float32Array(128);
+
+  let clock = 1000;
+  let seq = 0;
+  let cap = 1000;
+  for (let ms = 0; ms < 1500; ms += (128 / 48000) * 1000) {
+    while (clock + ms >= cap + 20) {
+      const l = new Float32Array(frameCount).fill(0.2);
+      const r = new Float32Array(frameCount).fill(0.2);
+      engine.pushPacket(
+        { generation: 1, seq: seq++, sampleRate: sr, frameCount, captureServerTimeMs: cap, left: l, right: r },
+        clock + ms
+      );
+      cap += 20;
+    }
+    const jitter = Math.sin(ms * 0.025) * 4.5; // +/-4.5ms Wi-Fi clock noise
+    engine.render(outL, outR, clock + ms + jitter);
+    if (ms > 350) {
+      assert.equal(engine.speedRatio, 1.0, `Expected exact 1.0 pitch lock at ${ms.toFixed(0)}ms, got ${engine.speedRatio}`);
+    }
+  }
+});
+
+await test('Host room:close disbands room, notifies receivers, and blocks rejoining', async () => {
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+  const baseWs = `ws://127.0.0.1:${addr.port}`;
+
+  try {
+    const openWs = () =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(baseWs);
+        const msgs = [];
+        ws.addEventListener('message', (ev) => {
+          if (typeof ev.data === 'string') msgs.push(JSON.parse(ev.data));
+        });
+        ws.addEventListener('open', () => resolve({ ws, msgs }));
+        ws.addEventListener('error', reject);
+      });
+
+    const waitMsg = (c, pred) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const poll = () => {
+          const idx = c.msgs.findIndex(pred);
+          if (idx >= 0) return resolve(c.msgs.splice(idx, 1)[0]);
+          if (Date.now() - start > 2000) return reject(new Error('Timeout waiting for msg'));
+          setTimeout(poll, 15);
+        };
+        poll();
+      });
+
+    const host = await openWs();
+    const phone = await openWs();
+    await waitMsg(host, (m) => m.type === 'hello');
+    await waitMsg(phone, (m) => m.type === 'hello');
+
+    host.ws.send(JSON.stringify({ type: 'room:create', roomCode: 'CLOSE1', name: 'Host' }));
+    await waitMsg(host, (m) => m.type === 'room:joined');
+
+    phone.ws.send(JSON.stringify({ type: 'room:join', roomCode: 'CLOSE1', name: 'Phone' }));
+    await waitMsg(phone, (m) => m.type === 'room:joined');
+
+    host.ws.send(JSON.stringify({ type: 'room:close' }));
+    const hostLeft = await waitMsg(host, (m) => m.type === 'room:left');
+    const phoneDisbanded = await waitMsg(phone, (m) => m.type === 'room:disbanded');
+
+    assert.equal(hostLeft.disbanded, true);
+    assert.equal(phoneDisbanded.roomCode, 'CLOSE1');
+    assert.match(phoneDisbanded.message, /disbanded/i);
+
+    // Room should no longer exist
+    phone.ws.send(JSON.stringify({ type: 'room:join', roomCode: 'CLOSE1', name: 'Phone' }));
+    const err = await waitMsg(phone, (m) => m.type === 'room:error');
+    assert.equal(err.code, 'ROOM_NOT_FOUND');
+
+    host.ws.close();
+    phone.ws.close();
+    await new Promise((r) => setTimeout(r, 50));
+  } finally {
+    await srv.close();
+  }
+});
+
+await test('Low-bandwidth profiles (Eco 199k, Low-Data 102k, Ultra-Slow 70k) downsample, pack & play cleanly', () => {
+  const srcFrames = 1920; // 40ms @ 48kHz
+  const left = new Float32Array(srcFrames);
+  const right = new Float32Array(srcFrames);
+  for (let i = 0; i < srcFrames; i++) {
+    const s = Math.sin((2 * Math.PI * 300 * i) / 48000) * 0.6;
+    left[i] = s;
+    right[i] = s * 0.8;
+  }
+
+  for (const id of ADAPTIVE_PROFILE_LADDER) {
+    const profile = getStreamProfile(id);
+    const down = downsampleAudioFrames({
+      left,
+      right,
+      sampleRate: 48000,
+      factor: profile.downsampleFactor,
+      channels: profile.channels,
+    });
+    const pkt = encodeAudioPacket({
+      codec: profile.codecId,
+      channels: down.channels,
+      generation: 1,
+      seq: 0,
+      sampleRate: down.sampleRate,
+      captureServerTimeMs: 2000,
+      left: down.left,
+      right: down.right,
+    });
+
+    if (id === 'adpcm-ultra') {
+      assert.equal(down.sampleRate, 16000);
+      assert.equal(down.channels, 1);
+      assert.ok(pkt.byteLength <= 360, `Ultra packet too large: ${pkt.byteLength} bytes`);
+    } else if (id === 'adpcm-low') {
+      assert.equal(down.sampleRate, 24000);
+      assert.equal(down.channels, 1);
+      assert.ok(pkt.byteLength <= 520, `Low packet too large: ${pkt.byteLength} bytes`);
+    }
+
+    const decoded = decodeAudioPacket(pkt);
+    assert.ok(decoded);
+    const engine = new SyncAudioEngine(48000, 4);
+    engine.setParams({ targetLatencyMs: 600, deviceTrimMs: 0, hardwareLatencyMs: 0 });
+    engine.pushPacket(decoded, 2100);
+    assert.equal(engine.initialized, true);
+  }
+});
+
+await test('Static server compresses assets with gzip for slow connections when Accept-Encoding allows', async () => {
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+
+  try {
+    const { headers, body } = await new Promise((resolve, reject) => {
+      const req = http.get(
+        `http://127.0.0.1:${addr.port}/styles.css`,
+        { headers: { 'Accept-Encoding': 'gzip' } },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolve({ headers: res.headers, body: Buffer.concat(chunks) }));
+        }
+      );
+      req.on('error', reject);
+    });
+
+    assert.equal(headers['content-encoding'], 'gzip');
+    const rawSize = fs.statSync(path.join(process.cwd(), 'public', 'styles.css')).size;
+    assert.ok(body.length < rawSize * 0.4, `Expected strong gzip compression (${body.length} vs ${rawSize})`);
+    const inflated = zlib.gunzipSync(body).toString('utf8');
+    assert.match(inflated, /\.scallop-stage/);
+  } finally {
+    await srv.close();
+  }
+});
+
+await test('Server emits room:network-advisory to Host when listener reports slow-network high RTT', async () => {
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+  const baseWs = `ws://127.0.0.1:${addr.port}`;
+
+  try {
+    const openWs = () =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(baseWs);
+        const msgs = [];
+        ws.addEventListener('message', (ev) => {
+          if (typeof ev.data === 'string') msgs.push(JSON.parse(ev.data));
+        });
+        ws.addEventListener('open', () => resolve({ ws, msgs }));
+        ws.addEventListener('error', reject);
+      });
+
+    const waitMsg = (c, pred) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const poll = () => {
+          const idx = c.msgs.findIndex(pred);
+          if (idx >= 0) return resolve(c.msgs.splice(idx, 1)[0]);
+          if (Date.now() - start > 2500) return reject(new Error('Timeout waiting for msg'));
+          setTimeout(poll, 15);
+        };
+        poll();
+      });
+
+    const host = await openWs();
+    const phone = await openWs();
+    await waitMsg(host, (m) => m.type === 'hello');
+    await waitMsg(phone, (m) => m.type === 'hello');
+
+    host.ws.send(JSON.stringify({ type: 'room:create', roomCode: 'SLOW01', codec: 'auto', targetLatencyMs: 600 }));
+    await waitMsg(host, (m) => m.type === 'room:joined');
+
+    phone.ws.send(JSON.stringify({ type: 'room:join', roomCode: 'SLOW01', name: '2G Phone' }));
+    await waitMsg(phone, (m) => m.type === 'room:joined');
+
+    // Simulate slow mobile connection RTT report
+    phone.ws.send(JSON.stringify({ type: 'client:stats', rttMs: 420, syncErrorMs: 8, bufferMs: 400, status: 'synced' }));
+    await waitMsg(host, (m) => m.type === 'room:state');
+
+    const pkt = encodeAudioPacket({
+      codec: CODEC_ADPCM,
+      channels: 1,
+      generation: 1,
+      seq: 0,
+      sampleRate: 16000,
+      captureServerTimeMs: 1000,
+      left: new Float32Array(640).fill(0.1),
+      right: new Float32Array(640).fill(0.1),
+    });
+    host.ws.send(pkt);
+
+    const advisory = await waitMsg(host, (m) => m.type === 'room:network-advisory');
+    assert.equal(advisory.quality, 'poor');
+    assert.equal(advisory.suggestedCodec, 'adpcm-ultra');
+    assert.ok(advisory.maxRttMs >= 420);
+
+    host.ws.close();
+    phone.ws.close();
+    await new Promise((r) => setTimeout(r, 50));
+  } finally {
+    await srv.close();
+  }
+});
+
+console.log(`\nSummary: ${passed} tests passed.\n`);

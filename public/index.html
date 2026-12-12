@@ -1,0 +1,753 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>waveJam — Capture Device Audio &amp; Sync Every Speaker</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+  <link rel="stylesheet" href="/styles.css?v=6" />
+</head>
+<body class="theme-host">
+  <!-- Subtle Scalloped Editorial Line Art Backdrop (Receiver Theme) -->
+  <div class="ambient-bg" aria-hidden="true">
+    <svg class="bg-scallop bg-scallop-1" viewBox="0 0 200 200" fill="none">
+      <path d="M100 10 C118 10 124 26 140 31 C156 36 172 28 181 42 C190 56 178 71 182 88 C186 105 198 117 191 133 C184 149 166 148 154 161 C142 174 144 190 127 194 C110 198 99 184 82 184 C65 184 54 198 37 194 C20 190 22 174 10 161 C-2 148 -20 149 -27 133 C-34 117 -22 105 -18 88 C-14 71 -26 56 -17 42 C-8 28 8 36 24 31 C40 26 46 10 64 10 C82 10 82 10 100 10 Z" stroke="currentColor" stroke-width="0.9"/>
+    </svg>
+    <svg class="bg-scallop bg-scallop-2" viewBox="0 0 200 200" fill="none">
+      <circle cx="100" cy="100" r="88" stroke="currentColor" stroke-width="0.8"/>
+      <circle cx="100" cy="100" r="62" stroke="currentColor" stroke-width="0.7" stroke-dasharray="4 6"/>
+    </svg>
+  </div>
+
+  <div class="app-shell">
+    <!-- Top Navigation Bar (Arvo Style on Host / Editorial on Receiver) -->
+    <header class="topbar">
+      <div class="brand">
+        <!-- Geometric Arvo-style Prism Emblem (Host Theme) -->
+        <div class="brand-prism arvo-only" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2L21 19H15.5L12 12L8.5 19H3L12 2Z"/>
+            <circle cx="12" cy="18.5" r="2"/>
+          </svg>
+        </div>
+        <span class="brand-wordmark"><span class="fw-light">wave</span><strong>Jam</strong></span>
+      </div>
+
+      <!-- Arvo Center Pill Navigation (Lobby Pages) -->
+      <nav id="lobbyTopNav" class="arvo-nav arvo-only" aria-label="Primary Navigation">
+        <button id="navHomeBtn" class="arvo-nav-btn active" type="button">Home</button>
+        <button id="navBroadcastBtn" class="arvo-nav-btn" type="button">Broadcast</button>
+        <button id="navJoinBtn" class="arvo-nav-btn" type="button">Join Room</button>
+      </nav>
+
+      <div class="topbar-status">
+        <span id="connPill" class="pill pill-muted">
+          <span class="dot"></span>
+          <span id="connText">Connecting…</span>
+        </span>
+        <span id="clockPill" class="pill pill-mono hidden">0ms</span>
+        <button id="topQrShortcut" class="arvo-circle-btn arvo-only hidden" type="button" title="QR Invite" aria-label="QR Invite">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM19 19h2v2h-2zM14 20h2v1h-2zM19 14h2v3h-2z"/></svg>
+        </button>
+        <div class="avatar-badge arvo-only" id="hostAvatarBadge">DJ</div>
+      </div>
+    </header>
+
+    <!-- Global Toast / Alert Banner -->
+    <div id="alertBanner" class="alert-banner hidden" role="alert">
+      <span id="alertText"></span>
+      <button id="alertClose" class="icon-btn" type="button" aria-label="Dismiss">✕</button>
+    </div>
+
+    <!-- LANDING / LOBBY VIEW -->
+    <main id="lobbyView" class="lobby-view">
+      <!-- Receiver Mobile Editorial Hero (luxTune Screen 1 Style - shown on phone / ?room=) -->
+      <section class="hero receiver-only">
+        <div class="hero-medallions" aria-hidden="true">
+          <div class="medallion medallion-sm"><span>♪</span></div>
+          <div class="medallion medallion-lg">
+            <svg viewBox="0 0 120 120" class="medallion-svg">
+              <defs>
+                <clipPath id="scallopClipMini">
+                  <path d="M60,6 C69,6 75,14 84,16 C93,18 103,14 108,22 C113,30 107,39 109,48 C111,57 118,64 114,73 C110,82 100,82 94,89 C88,96 89,106 80,109 C71,112 65,104 56,104 C47,104 41,112 32,109 C23,106 24,96 18,89 C12,82 2,82 -2,73 C-6,64 1,57 3,48 C5,39 -1,30 4,22 C9,14 19,18 28,16 C37,14 43,6 52,6 Z" transform="translate(2, 2) scale(0.96)"/>
+                </clipPath>
+              </defs>
+              <g clip-path="url(#scallopClipMini)">
+                <rect width="120" height="120" fill="#171717"/>
+                <circle cx="60" cy="60" r="42" stroke="rgba(255,255,255,0.22)" stroke-width="1" fill="none"/>
+                <circle cx="60" cy="60" r="24" stroke="rgba(255,255,255,0.35)" stroke-width="1" fill="none"/>
+                <circle cx="60" cy="60" r="7" fill="#ecece8"/>
+              </g>
+            </svg>
+          </div>
+          <div class="medallion medallion-sm"><span>♫</span></div>
+        </div>
+
+        <h1><strong>Elevate</strong> Every<br />Moment With <strong>Music</strong></h1>
+        <p class="hero-sub">
+          Immerse every speaker in one shared beat — capture Spotify, YouTube Music, or any sound on your device and sync seamlessly across phones.
+        </p>
+      </section>
+
+      <div class="mobile-lobby-bar">
+        <div class="lobby-switcher">
+          <button id="showHomeCardBtn" class="switch-pill" type="button">Home</button>
+          <button id="showJoinCardBtn" class="switch-pill active" type="button">Join Room</button>
+          <button id="showHostCardBtn" class="switch-pill" type="button">Broadcast</button>
+        </div>
+      </div>
+
+      <!-- TAB 1: HOME LANDING PAGE (Project Details & Quick Showcase) -->
+      <section id="lobbyHomePanel" class="lobby-home-panel">
+        <div class="landing-hero-card card">
+          <div class="landing-hero-copy">
+            <span class="badge badge-dark">Real-Time Multi-Device Audio Sync</span>
+            <h2>Capture whole-device sound.<br /><span class="muted">Play together in tight millisecond sync.</span></h2>
+            <p class="muted">
+              WaveJam turns any Windows PC or laptop into a wireless synced audio hub. Capture Spotify, YouTube Music, YouTube, VLC, browser tabs, or local song files and stream them simultaneously to phones, tablets, and Bluetooth speakers over Wi-Fi.
+            </p>
+            <div class="landing-cta-row">
+              <button id="homeGoBroadcastBtn" class="btn btn-primary btn-pill btn-lg" type="button">Start Broadcasting →</button>
+              <button id="homeGoJoinBtn" class="btn btn-secondary btn-pill btn-lg" type="button">Join a Room</button>
+            </div>
+          </div>
+          <div class="landing-stats-grid">
+            <div class="landing-stat">
+              <strong>48 kHz</strong>
+              <span>Stereo PCM &amp; 398 kbps ADPCM</span>
+            </div>
+            <div class="landing-stat">
+              <strong>±2 ms</strong>
+              <span>NTP Clock + PLL Drift Lock</span>
+            </div>
+            <div class="landing-stat">
+              <strong>0 Apps</strong>
+              <span>Works right in mobile browsers</span>
+            </div>
+            <div class="landing-stat">
+              <strong>Master Key</strong>
+              <span>Host controls volume for all devices</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="features-grid">
+          <article class="card feature-card">
+            <span class="feature-step">01 • CAPTURE</span>
+            <h3>Whole-Device System Audio</h3>
+            <p class="muted">Captures raw speaker loopback from Spotify Desktop, YouTube Music, YouTube, or any media player with voice echo/noise filters disabled for songs.</p>
+          </article>
+          <article class="card feature-card">
+            <span class="feature-step">02 • SYNC ENGINE</span>
+            <h3>Shared Millisecond Clock</h3>
+            <p class="muted">Every connected phone continuously aligns to the server clock and applies subtle speed tracking plus Bluetooth latency trim so speakers hit the beat together.</p>
+          </article>
+          <article class="card feature-card">
+            <span class="feature-step">03 • CONTROL</span>
+            <h3>Host Master Volume &amp; EQ</h3>
+            <p class="muted">Scale or mute volume across every connected device at once from the Host Studio, while each receiver can tailor 3-band EQ and local boost safely.</p>
+          </article>
+          <article class="card feature-card">
+            <span class="feature-step">04 • CONNECT</span>
+            <h3>Instant QR Code &amp; Auto-Rejoin</h3>
+            <p class="muted">Scan the room's Wi-Fi QR code from iOS or Android with zero app installs. Devices automatically reconnect if screens lock or Wi-Fi briefly dips.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 2: BROADCAST (Host Options & Room Creation) -->
+      <section id="lobbyBroadcastPanel" class="lobby-panel hidden">
+        <div class="arvo-filter-row arvo-only">
+          <div class="arvo-filter-head">
+            <h3>Stream presets</h3>
+            <button id="arvoQuickLaunchBtn" class="arvo-see-all" type="button">Quick Launch →</button>
+          </div>
+          <div class="arvo-pills-wrap">
+            <button class="arvo-filter-pill active preset-codec-pill" data-codec="auto" type="button">Smart Auto (70k–398k)</button>
+            <button class="arvo-filter-pill preset-codec-pill" data-codec="adpcm-ultra" type="button">Ultra-Slow 70k Mono</button>
+            <button class="arvo-filter-pill preset-codec-pill" data-codec="adpcm" type="button">ADPCM 398k</button>
+            <button class="arvo-filter-pill preset-codec-pill" data-codec="pcm16" type="button">Hi-Fi PCM 1.5M</button>
+            <button class="arvo-filter-pill active preset-lat-pill" data-latency="120" type="button">120ms Tight Sync</button>
+            <button class="arvo-filter-pill preset-lat-pill" data-latency="260" type="button">260ms Mobile / Wi-Fi</button>
+            <button class="arvo-filter-pill preset-lat-pill" data-latency="700" type="button">700ms Slow Internet</button>
+          </div>
+        </div>
+
+        <div class="lobby-two-col">
+          <!-- Host Card -->
+          <div id="hostLobbyCard" class="card card-elevated lobby-card">
+            <div class="card-header">
+              <span class="badge badge-outline">Host / Broadcaster</span>
+              <h2><strong>Start</strong> a Jam Room</h2>
+              <p class="muted">Configure your room settings, then pick your audio source inside the Host Studio.</p>
+            </div>
+
+            <form id="createRoomForm" class="stack">
+              <label class="field">
+                <span>Jam Room Name</span>
+                <input id="hostRoomTitle" type="text" maxlength="40" placeholder="Friday Night Speakers" />
+              </label>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Your Name</span>
+                  <input id="hostName" type="text" maxlength="24" placeholder="DJ Host" />
+                </label>
+                <label class="field">
+                  <span>Custom Code (Optional)</span>
+                  <input id="hostCustomCode" type="text" maxlength="12" placeholder="Auto" />
+                </label>
+              </div>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Audio Quality</span>
+                  <select id="hostInitCodec">
+                    <option value="auto" selected>Smart Auto (Adapts 70k–398k)</option>
+                    <option value="adpcm-ultra">Ultra-Slow Saver (70 kbps • 16kHz Mono)</option>
+                    <option value="adpcm-low">Low Data Mode (102 kbps • 24kHz Mono)</option>
+                    <option value="adpcm-eco">Eco Stereo (199 kbps • 24kHz Stereo)</option>
+                    <option value="adpcm">Compact Jam ADPCM (398 kbps • Smooth Wi-Fi)</option>
+                    <option value="pcm16">Hi-Fi Stereo PCM (1.5 Mbps • Strong LAN)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Sync Buffer</span>
+                  <select id="hostInitLatency">
+                    <option value="80">80ms (Ultra-Low Latency)</option>
+                    <option value="120" selected>120ms (Tight Sync Default)</option>
+                    <option value="260">260ms (Stable Wi-Fi)</option>
+                    <option value="450">450ms (Mobile Data / Hotspot)</option>
+                    <option value="700">700ms (Very Slow Internet)</option>
+                  </select>
+                </label>
+              </div>
+
+              <button type="submit" class="btn btn-primary btn-pill btn-lg">
+                Launch Jam Room
+              </button>
+            </form>
+          </div>
+
+          <!-- Broadcast Guide Card -->
+          <aside class="card lobby-info-card">
+            <span class="badge badge-dark">Host Setup Tips</span>
+            <h3><strong>Before</strong> you broadcast</h3>
+            <ul class="info-list">
+              <li><strong>Whole Device Audio:</strong> Open on <code>localhost:3000</code> in Chrome or Edge, select <em>Entire Screen</em>, and enable <em>"Also share system audio"</em>.</li>
+              <li><strong>Echo-Free Same Room:</strong> If your laptop and phones are in the same room, use <em>Browser Tab (Echo-Free)</em> for YT Music / YouTube / Spotify Web, or plug in headphones.</li>
+              <li><strong>Master Volume Key:</strong> Once live, use the Host Studio or floating bottom dock slider to control volume across every connected device together.</li>
+            </ul>
+          </aside>
+        </div>
+      </section>
+
+      <!-- TAB 3: JOIN ROOM (Receiver Entry) -->
+      <section id="lobbyJoinPanel" class="lobby-panel hidden">
+        <div class="lobby-two-col">
+          <!-- Listener / Receiver Card -->
+          <div id="listenerLobbyCard" class="card card-elevated lobby-card">
+            <div class="card-header">
+              <span class="badge badge-dark">Receiver / Speaker</span>
+              <h2><strong>Join</strong> a Jam Session</h2>
+              <p class="muted">Enter the room code or scan the host's QR code to sync your speaker.</p>
+            </div>
+
+            <form id="joinRoomForm" class="stack">
+              <label class="field">
+                <span>Room Code</span>
+                <input id="joinCodeInput" class="input-code" type="text" maxlength="16" placeholder="ABC123" required />
+              </label>
+
+              <label class="field">
+                <span>Device Nickname</span>
+                <input id="listenerNameInput" type="text" maxlength="24" placeholder="Living Room Phone" />
+              </label>
+
+              <div class="hint-box">
+                <strong>Sync Tip:</strong> Connected to a Bluetooth speaker? Adjust the Sync Trim inside to match wireless audio delay to the millisecond.
+              </div>
+
+              <button type="submit" class="btn btn-primary btn-pill btn-lg">
+                Join &amp; Sync Audio
+              </button>
+            </form>
+          </div>
+
+          <aside class="card lobby-info-card arvo-only">
+            <span class="badge badge-outline">Receiver Info</span>
+            <h3><strong>Connect</strong> any device</h3>
+            <ul class="info-list">
+              <li><strong>Same Wi-Fi / Hotspot:</strong> Open the Host's LAN link or scan the QR code inside the Host's room bar.</li>
+              <li><strong>One-Tap Unlock:</strong> After joining, tap the center Play button once so your browser permits synced audio playback.</li>
+              <li><strong>Bluetooth Offset:</strong> Use the <em>-10ms / +10ms</em> trim buttons or the <em>Bluetooth (-140ms)</em> preset if connected to wireless speakers.</li>
+            </ul>
+          </aside>
+        </div>
+      </section>
+    </main>
+
+    <!-- ACTIVE ROOM VIEW -->
+    <main id="roomView" class="room-view hidden">
+      <!-- Room Header -->
+      <section class="room-bar">
+        <button id="leaveRoomBtn" class="circle-icon-btn" type="button" title="Leave Room" aria-label="Leave Room">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+
+        <div class="room-center-meta">
+          <div class="room-title-row">
+            <h2 id="roomTitleDisplay">Current Track</h2>
+            <span id="roleBadge" class="badge badge-dark">HOST</span>
+          </div>
+          <div class="room-code-row">
+            <span>Room</span>
+            <strong id="roomCodeDisplay" class="mono-code">------</strong>
+            <button id="copyLinkBtn" class="link-btn" type="button">Copy Link</button>
+          </div>
+        </div>
+
+        <button id="showQrBtn" class="circle-icon-btn" type="button" title="QR Invite" aria-label="QR Invite">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM19 19h2v2h-2zM14 20h2v1h-2zM19 14h2v3h-2z"/></svg>
+        </button>
+      </section>
+
+      <div class="room-layout">
+        <!-- Left / Main Stage Column -->
+        <div class="stage-col">
+          <!-- HOST CAPTURE DECK (Arvo Vibrant Gradient Card Shelf + Studio Controls) -->
+          <section id="hostDeck" class="card deck-card host-studio-card hidden">
+            <div class="section-head">
+              <div>
+                <h3><strong>Audio</strong> Capture Studio</h3>
+                <span class="muted tiny">Click any source card below to start streaming to connected devices</span>
+              </div>
+              <span id="hostSourcePill" class="pill pill-muted">Idle</span>
+            </div>
+
+            <div class="source-grid arvo-source-shelf">
+              <button id="captureSystemBtn" class="source-btn arvo-tile grad-peach" type="button">
+                <svg class="arvo-tile-art" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+                  <circle cx="84" cy="48" r="38" stroke="currentColor" stroke-width="2"/>
+                  <circle cx="84" cy="48" r="24" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4"/>
+                  <circle cx="84" cy="48" r="10" stroke="currentColor" stroke-width="1.5"/>
+                </svg>
+                <div class="arvo-tile-top">
+                  <span class="arvo-tile-badge">
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M9 10v0M12 8v4M15 9v2"/></svg>
+                  </span>
+                </div>
+                <div class="arvo-tile-pause" aria-hidden="true"><span>❚❚</span></div>
+                <div class="arvo-tile-copy">
+                  <span class="src-title">Whole Device Audio</span>
+                  <span class="src-desc">Spotify, YT Music, YouTube, VLC</span>
+                </div>
+              </button>
+
+              <button id="captureTabBtn" class="source-btn arvo-tile grad-pink" type="button">
+                <svg class="arvo-tile-art" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+                  <rect x="44" y="14" width="66" height="52" rx="10" stroke="currentColor" stroke-width="2"/>
+                  <line x1="44" y1="28" x2="110" y2="28" stroke="currentColor" stroke-width="1.6"/>
+                  <path d="M62 48c4-9 8 9 12 0s8 9 12 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                <div class="arvo-tile-top">
+                  <span class="arvo-tile-badge">
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/><path d="M9 14v2M12 12v5M15 13v3"/></svg>
+                  </span>
+                </div>
+                <div class="arvo-tile-pause" aria-hidden="true"><span>❚❚</span></div>
+                <div class="arvo-tile-copy">
+                  <span class="src-title">Browser Tab (Echo-Free)</span>
+                  <span class="src-desc">Mutes tab &amp; syncs PC + phones</span>
+                </div>
+              </button>
+
+              <label class="source-btn arvo-tile grad-cobalt file-btn">
+                <input id="localFileInput" type="file" accept="audio/*" multiple hidden />
+                <svg class="arvo-tile-art" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+                  <circle cx="82" cy="48" r="34" stroke="currentColor" stroke-width="2"/>
+                  <circle cx="82" cy="48" r="18" stroke="currentColor" stroke-width="1.5"/>
+                  <circle cx="82" cy="48" r="5" fill="currentColor"/>
+                </svg>
+                <div class="arvo-tile-top">
+                  <span class="arvo-tile-badge">
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                  </span>
+                </div>
+                <div class="arvo-tile-pause" aria-hidden="true"><span>❚❚</span></div>
+                <div class="arvo-tile-copy">
+                  <span class="src-title">Local Song / Playlist</span>
+                  <span class="src-desc">MP3, WAV, FLAC, M4A files</span>
+                </div>
+              </label>
+
+              <button id="captureSynthBtn" class="source-btn arvo-tile grad-sage" type="button">
+                <svg class="arvo-tile-art" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+                  <path d="M48 64V34M64 72V24M80 62V36M96 68V28" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+                  <circle cx="64" cy="44" r="6" fill="currentColor"/>
+                  <circle cx="96" cy="48" r="6" fill="currentColor"/>
+                </svg>
+                <div class="arvo-tile-top">
+                  <span class="arvo-tile-badge">
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                  </span>
+                </div>
+                <div class="arvo-tile-pause" aria-hidden="true"><span>❚❚</span></div>
+                <div class="arvo-tile-copy">
+                  <span class="src-title">Groove Test / Mic</span>
+                  <span class="src-desc">118 BPM beat or mic / line-in</span>
+                </div>
+              </button>
+            </div>
+
+            <!-- Capture Guide / Active Controls -->
+            <div id="captureGuideBox" class="guide-box">
+              <strong>How to capture Whole Device Audio (Windows Chrome / Edge):</strong>
+              <ol>
+                <li>Click <b>Whole Device Audio</b> above.</li>
+                <li>Choose <b>Entire Screen</b> in the browser popup.</li>
+                <li>Turn ON <b>"Also share system audio"</b> at the bottom, then click <b>Share</b>.</li>
+              </ol>
+              <p class="muted tiny">
+                Same-room speaker tip: Keep Windows volume high (70–100%) and use headphones or <b>Browser Tab (Echo-Free)</b> for YT Music / YouTube / Spotify Web so even the host laptop syncs cleanly.
+              </p>
+            </div>
+
+            <!-- Local File Controls (shown when playing files) -->
+            <div id="fileControlsBox" class="file-controls hidden">
+              <div class="file-transport">
+                <button id="filePrevBtn" class="btn btn-xs btn-ghost" type="button">⏮</button>
+                <button id="filePlayPauseBtn" class="btn btn-sm btn-primary btn-pill" type="button">Pause</button>
+                <button id="fileNextBtn" class="btn btn-xs btn-ghost" type="button">⏭</button>
+                <span id="fileTimeLabel" class="mono-sm">0:00 / 0:00</span>
+              </div>
+              <input id="fileSeekSlider" type="range" min="0" max="100" value="0" step="0.5" />
+              <div id="playlistQueue" class="playlist-chips"></div>
+            </div>
+
+            <!-- Mic / Synth secondary picker -->
+            <div id="extraSourceRow" class="extra-source-row hidden">
+              <button id="startSynthAction" class="btn btn-sm btn-primary btn-pill" type="button">Start 118 BPM Groove Test</button>
+              <button id="startMicAction" class="btn btn-sm btn-secondary btn-pill" type="button">Capture Mic / Line-In</button>
+            </div>
+
+            <!-- Host Master Volume (controls all connected devices) + Tuning Shortcut -->
+            <div class="host-master-bar">
+              <button id="hostMasterMuteBtn" class="btn btn-xs btn-secondary btn-pill" type="button" title="Mute or unmute all connected devices">Mute All</button>
+              <label class="host-master-slider">
+                <span>Master Volume (All Devices) <strong id="hostMasterVolVal">100%</strong></span>
+                <input id="hostMasterVolSlider" type="range" min="0" max="2.0" step="0.05" value="1.0" />
+              </label>
+              <button id="hostTuneToggleBtn" class="btn btn-xs btn-ghost btn-pill headphone-toggle-btn" type="button" title="Toggle Sound &amp; Sync Tuning">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
+                <span>Tuning</span>
+              </button>
+            </div>
+
+            <!-- Live Host Broadcast Controls -->
+            <div id="activeHostBar" class="active-host-bar hidden">
+              <div class="meter-group">
+                <div class="meter-row">
+                  <span>L</span>
+                  <div class="meter-track"><div id="vuLeft" class="meter-fill"></div></div>
+                </div>
+                <div class="meter-row">
+                  <span>R</span>
+                  <div class="meter-track"><div id="vuRight" class="meter-fill"></div></div>
+                </div>
+              </div>
+
+              <div class="host-control-grid">
+                <label class="toggle-chip">
+                  <input id="hostMonitorToggle" type="checkbox" />
+                  <span>Host Synced Monitor <small>(play locally via sync buffer)</small></span>
+                </label>
+
+                <label class="inline-select">
+                  <span>Codec</span>
+                  <select id="hostLiveCodec">
+                    <option value="auto" selected>Auto Adaptive (70k–398k)</option>
+                    <option value="adpcm-ultra">Ultra-Slow (70k Mono)</option>
+                    <option value="adpcm-low">Low Data (102k Mono)</option>
+                    <option value="adpcm-eco">Eco Stereo (199k)</option>
+                    <option value="adpcm">ADPCM (398k Stereo)</option>
+                    <option value="pcm16">Hi-Fi PCM (1.5M)</option>
+                  </select>
+                </label>
+
+                <label class="inline-range">
+                  <span>Input Boost: <strong id="inputGainVal">1.4x</strong></span>
+                  <input id="inputGainSlider" type="range" min="0.5" max="4.0" step="0.1" value="1.4" />
+                </label>
+
+                <label class="inline-range">
+                  <span>Room Buffer: <strong id="roomLatencyVal">120ms</strong></span>
+                  <input id="roomLatencySlider" type="range" min="60" max="1000" step="20" value="120" />
+                </label>
+              </div>
+
+              <button id="stopCaptureBtn" class="btn btn-danger btn-pill btn-sm" type="button">Stop Audio Capture</button>
+            </div>
+          </section>
+
+          <!-- Visualizer Stage (luxTune Scalloped Centerpiece on Receiver; Wide Spectrum Card on Host) -->
+          <section class="card stage-card">
+            <div class="stage-readout">
+              <span id="stageTimingReadout" class="mono-sm">WAITING | 120ms</span>
+              <div class="viz-toggle">
+                <button id="vizBarsBtn" class="chip-btn active" type="button">Bars</button>
+                <button id="vizWaveBtn" class="chip-btn" type="button">Wave</button>
+              </div>
+            </div>
+
+            <!-- Scalloped Wavy Artwork Vinyl + Orbit Ring -->
+            <div class="scallop-stage">
+              <svg class="orbit-ring-svg" viewBox="0 0 280 280" aria-hidden="true">
+                <circle cx="140" cy="140" r="130" fill="none" stroke="currentColor" stroke-opacity="0.14" stroke-width="1.2"/>
+                <circle id="syncArcRing" cx="140" cy="140" r="130" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="220 820" stroke-linecap="round" transform="rotate(-90 140 140)"/>
+                <circle id="orbitDot" cx="140" cy="10" r="5" fill="currentColor"/>
+              </svg>
+
+              <div id="livePulse" class="scallop-disc">
+                <svg class="scallop-mask-svg" viewBox="0 0 200 200" aria-hidden="true">
+                  <defs>
+                    <clipPath id="heroScallopClip" clipPathUnits="objectBoundingBox">
+                      <path d="M0.5,0.02 C0.57,0.02 0.62,0.09 0.69,0.11 C0.76,0.13 0.84,0.09 0.89,0.15 C0.94,0.21 0.89,0.29 0.91,0.36 C0.93,0.43 0.98,0.48 0.98,0.55 C0.98,0.62 0.91,0.66 0.89,0.73 C0.87,0.8 0.9,0.88 0.83,0.92 C0.76,0.96 0.69,0.9 0.62,0.92 C0.55,0.94 0.51,0.99 0.44,0.97 C0.37,0.95 0.34,0.88 0.27,0.86 C0.2,0.84 0.12,0.87 0.08,0.8 C0.04,0.73 0.1,0.66 0.08,0.59 C0.06,0.52 0.01,0.47 0.02,0.4 C0.03,0.33 0.1,0.3 0.12,0.23 C0.14,0.16 0.11,0.08 0.18,0.05 C0.25,0.02 0.31,0.08 0.38,0.06 C0.45,0.04 0.43,0.02 0.5,0.02 Z"/>
+                    </clipPath>
+                  </defs>
+                </svg>
+                <div class="scallop-artwork">
+                  <div class="vinyl-rings"></div>
+                </div>
+              </div>
+
+              <div class="viz-wrap">
+                <canvas id="visualizerCanvas"></canvas>
+              </div>
+
+              <div id="reactionOverlay" class="reaction-overlay" aria-hidden="true"></div>
+            </div>
+
+            <div class="track-identity">
+              <h3 id="nowPlayingTitle">NO AUDIO CAPTURING YET</h3>
+              <span id="streamStatusLabel" class="track-subtitle">Waiting for host stream</span>
+            </div>
+
+            <!-- Screen 3 Transport Bar for Receiver -->
+            <div id="receiverTransportRow" class="transport-bar hidden">
+              <button class="transport-icon trim-nudge" data-delta="-10" type="button" title="Trim -10ms">
+                <span class="mono-xs">-10ms</span>
+              </button>
+              <button id="heroMuteShortcut" class="transport-icon" type="button" title="Mute / Unmute">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M11 5L6 9H2v6h4l5 4V5zm6.5 7c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>
+              </button>
+              <button id="heroPlayBtn" class="play-circle-btn" type="button" aria-label="Play or Pause Synced Audio">
+                <span id="heroPlayGlyph">▶</span>
+              </button>
+              <button id="heroVibeHeart" class="transport-icon react-btn" data-emoji="🔥" type="button" title="Send Fire Vibe">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+              </button>
+              <button class="transport-icon trim-nudge" data-delta="10" type="button" title="Trim +10ms">
+                <span class="mono-xs">+10ms</span>
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <!-- Right / Sound Tuning, Squad & Vibes Column -->
+        <aside class="side-col">
+          <!-- SYNCED PLAYOUT TUNING DECK -->
+          <section id="playerDeck" class="card deck-card">
+            <div class="section-head">
+              <h3><strong>Sound</strong> &amp; Sync Tuning</h3>
+              <span id="syncStatusPill" class="pill pill-muted">Waiting</span>
+            </div>
+
+            <!-- Mobile / Browser Audio Unlock Gate -->
+            <div id="unlockGate" class="unlock-gate">
+              <p>Tap once to unlock synced speaker audio on this device.</p>
+              <button id="enableAudioBtn" class="btn btn-primary btn-pill btn-lg" type="button">
+                Tap to Start Synced Audio
+              </button>
+            </div>
+
+            <div id="playerControls" class="player-controls hidden">
+              <div class="vol-row">
+                <button id="muteBtn" class="btn btn-sm btn-secondary btn-pill" type="button">Mute</button>
+                <label class="slider-wrap">
+                  <span class="vol-label-row">
+                    <span>Volume &amp; Boost <strong id="volVal">140%</strong></span>
+                    <span id="masterVolNotice" class="master-vol-tag hidden">Host Master 100%</span>
+                  </span>
+                  <input id="volSlider" type="range" min="0" max="2.5" step="0.05" value="1.4" />
+                </label>
+              </div>
+
+              <div class="trim-box">
+                <div class="trim-head">
+                  <span>Bluetooth / Speaker Sync Trim</span>
+                  <strong id="trimVal" class="mono-sm">0ms</strong>
+                </div>
+                <input id="trimSlider" type="range" min="-300" max="300" step="5" value="0" />
+                <div class="trim-presets">
+                  <button class="btn btn-xs btn-ghost trim-nudge" data-delta="-10" type="button">-10ms</button>
+                  <button class="btn btn-xs btn-ghost trim-set" data-val="-140" type="button">Bluetooth (-140ms)</button>
+                  <button class="btn btn-xs btn-ghost trim-set" data-val="0" type="button">Reset 0ms</button>
+                  <button class="btn btn-xs btn-ghost trim-nudge" data-delta="10" type="button">+10ms</button>
+                </div>
+              </div>
+
+              <div class="eq-box">
+                <div class="eq-head">
+                  <span>Song EQ</span>
+                  <div class="eq-presets">
+                    <button class="btn btn-xs btn-secondary eq-preset active" data-preset="flat" type="button">Flat</button>
+                    <button class="btn btn-xs btn-ghost eq-preset" data-preset="bass" type="button">Bass</button>
+                    <button class="btn btn-xs btn-ghost eq-preset" data-preset="club" type="button">Club</button>
+                    <button class="btn btn-xs btn-ghost eq-preset" data-preset="vocal" type="button">Vocal</button>
+                  </div>
+                </div>
+                <div class="eq-sliders">
+                  <label><span>Bass</span><input id="eqBass" type="range" min="-8" max="10" step="0.5" value="0" /></label>
+                  <label><span>Mid</span><input id="eqMid" type="range" min="-8" max="10" step="0.5" value="0" /></label>
+                  <label><span>Treble</span><input id="eqTreble" type="range" min="-8" max="10" step="0.5" value="0" /></label>
+                </div>
+              </div>
+
+              <div class="telemetry-strip">
+                <div><span>Sync Offset</span><strong id="telSyncErr" class="mono-sm">±0.0ms</strong></div>
+                <div><span>Buffer</span><strong id="telBuffer" class="mono-sm">0ms</strong></div>
+                <div><span>Ping</span><strong id="telRtt" class="mono-sm">--</strong></div>
+                <div><span>Engine</span><strong id="telEngine" class="mono-sm">--</strong></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="section-head">
+              <h3><strong>Jam</strong> Squad</h3>
+              <span id="memberCountPill" class="pill pill-muted">1 online</span>
+            </div>
+            <ul id="rosterList" class="roster-grid"></ul>
+          </section>
+
+          <section class="card lyrics-card">
+            <div class="section-head">
+              <h3><strong>Vibes</strong> &amp; Notes</h3>
+            </div>
+            <div class="reactions-bar">
+              <button class="react-btn" data-emoji="🔥" type="button">🔥</button>
+              <button class="react-btn" data-emoji="🎵" type="button">🎵</button>
+              <button class="react-btn" data-emoji="💃" type="button">💃</button>
+              <button class="react-btn" data-emoji="🔊" type="button">🔊</button>
+              <button class="react-btn" data-emoji="⚡" type="button">⚡</button>
+            </div>
+            <div id="chatLog" class="chat-log"></div>
+            <form id="chatForm" class="chat-form">
+              <input id="chatInput" type="text" maxlength="160" placeholder="Add a room note…" />
+              <button class="btn btn-sm btn-primary btn-pill" type="submit">Send</button>
+            </form>
+          </section>
+        </aside>
+      </div>
+
+      <!-- Arvo Floating Frosted-Glass Bottom Player Dock (Host Desktop Mode) -->
+      <div id="hostBottomDock" class="arvo-dock arvo-only hidden">
+        <div class="arvo-dock-left">
+          <div class="arvo-dock-thumb" id="dockThumbIcon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          </div>
+          <div class="arvo-dock-info">
+            <strong id="dockTitle">Ready to capture</strong>
+            <span id="dockSub">Pick a source card above</span>
+          </div>
+        </div>
+
+        <div class="arvo-dock-center">
+          <button id="dockMonitorBtn" class="arvo-dock-icon headphone-btn" type="button" title="Open Sound &amp; Sync Tuning" aria-label="Toggle Sound and Sync Tuning">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
+          </button>
+          <button id="dockActionBtn" class="arvo-dock-play" type="button" title="Start / Mute Broadcast Audio">▶</button>
+          <button id="dockQrBtn" class="arvo-dock-icon" type="button" title="Invite via QR">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM19 19h2v2h-2zM14 20h2v1h-2zM19 14h2v3h-2z"/></svg>
+          </button>
+          <div class="arvo-dock-track">
+            <div class="arvo-dock-bar"><div id="dockMeterBar" class="arvo-dock-fill"></div></div>
+          </div>
+          <span id="dockTiming" class="mono-xs">120ms</span>
+        </div>
+
+        <div class="arvo-dock-right">
+          <div class="dock-master-vol" title="Master Volume (All Devices)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5zm6.5 7c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>
+            <input id="dockMasterVolSlider" type="range" min="0" max="2.0" step="0.05" value="1.0" aria-label="Master Volume All Devices" />
+            <span id="dockMasterVolVal" class="mono-xs">100%</span>
+          </div>
+          <span id="dockCodecTag" class="mono-xs">ADPCM 398k</span>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- QR INVITE MODAL -->
+  <div id="qrModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle">
+    <div class="modal-backdrop" id="qrBackdrop"></div>
+    <div class="modal-card card">
+      <div class="section-head">
+        <h3 id="qrModalTitle"><strong>Scan</strong> to Join &amp; Sync</h3>
+        <button id="qrCloseBtn" class="circle-icon-btn sm" type="button" aria-label="Close">✕</button>
+      </div>
+      <p class="muted tiny">Point any phone camera on the same Wi-Fi network at this code:</p>
+      <div id="qrContainer" class="qr-box"></div>
+      <label class="field">
+        <span>Network Interface / Address</span>
+        <select id="lanSelect"></select>
+      </label>
+      <div class="copy-row">
+        <input id="shareUrlInput" type="text" readonly />
+        <button id="modalCopyBtn" class="btn btn-sm btn-primary btn-pill" type="button">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- HOST CLOSE ROOM CONFIRMATION MODAL -->
+  <div id="closeRoomModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="closeRoomModalTitle">
+    <div class="modal-backdrop" id="closeRoomBackdrop"></div>
+    <div class="modal-card card">
+      <div class="section-head">
+        <h3 id="closeRoomModalTitle"><strong>Close</strong> Jam Room?</h3>
+        <button id="closeRoomCloseBtn" class="circle-icon-btn sm" type="button" aria-label="Cancel">✕</button>
+      </div>
+      <p id="closeRoomSummary" class="muted">
+        Do you want to close and disband this room? Connected listeners will be redirected away from the room.
+      </p>
+      <div class="modal-actions">
+        <button id="closeRoomCancelBtn" class="btn btn-sm btn-secondary btn-pill" type="button">Stay in Room</button>
+        <button id="closeRoomConfirmBtn" class="btn btn-sm btn-danger btn-pill" type="button">Close Room</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RECEIVER ROOM DISBANDED MODAL -->
+  <div id="disbandedModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="disbandedModalTitle">
+    <div class="modal-backdrop" id="disbandedBackdrop"></div>
+    <div class="modal-card card">
+      <div class="section-head">
+        <h3 id="disbandedModalTitle"><strong>Room</strong> Disbanded</h3>
+        <button id="disbandedCloseBtn" class="circle-icon-btn sm" type="button" aria-label="Close">✕</button>
+      </div>
+      <p id="disbandedMessage" class="muted">
+        This room has been disbanded by the host. Return to the main home page or join another room.
+      </p>
+      <div class="modal-actions">
+        <button id="disbandedHomeBtn" class="btn btn-sm btn-secondary btn-pill" type="button">Main Home Page</button>
+        <button id="disbandedJoinBtn" class="btn btn-sm btn-primary btn-pill" type="button">Join Another Room</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/app.js?v=6"></script>
+</body>
+</html>
