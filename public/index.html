@@ -32,7 +32,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=15" />
+  <link rel="stylesheet" href="/styles.css?v=16" />
 </head>
 <body class="theme-host">
   <script>
@@ -370,12 +370,10 @@
         <div class="room-center-meta">
           <div class="room-title-row">
             <h2 id="roomTitleDisplay">Current Track</h2>
-            <span id="roleBadge" class="badge badge-dark">HOST</span>
           </div>
           <div class="room-code-row">
             <span>Room</span>
             <strong id="roomCodeDisplay" class="mono-code">------</strong>
-            <button id="copyLinkBtn" class="link-btn" type="button">Copy Link</button>
           </div>
         </div>
 
@@ -565,7 +563,10 @@
           <!-- Visualizer Stage (luxTune Scalloped Centerpiece on Receiver; Right-Side Spectrum Card on Host) -->
           <section id="stageCard" class="card stage-card">
             <div class="stage-readout">
-              <span id="stageTimingReadout" class="mono-sm">WAITING | 120ms</span>
+              <div class="stage-readout-meta">
+                <span id="roleBadge" class="badge stage-role-badge badge-dark">HOST</span>
+                <span id="stageTimingReadout" class="mono-sm">WAITING | 120ms</span>
+              </div>
               <div class="viz-toggle">
                 <button id="vizBarsBtn" class="chip-btn active" type="button">Bars</button>
                 <button id="vizWaveBtn" class="chip-btn" type="button">Wave</button>
@@ -868,6 +869,6 @@
   </div>
 
   <div id="globalReactionOverlay" class="global-reaction-overlay" aria-hidden="true"></div>
-  <script type="module" src="/js/app.js?v=15"></script>
+  <script type="module" src="/js/app.js?v=16"></script>
 </body>
 </html>

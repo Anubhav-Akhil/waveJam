@@ -786,11 +786,13 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'app.js'), 'utf8');
     const stylesCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles.css'), 'utf8');
-    assert.match(html, /\/styles\.css\?v=15/);
-    assert.match(html, /\/js\/app\.js\?v=15/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=15/);
-    assert.match(appJs, /\.\/qr-scanner\.js\?v=15/);
+    assert.match(html, /\/styles\.css\?v=16/);
+    assert.match(html, /\/js\/app\.js\?v=16/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=16/);
+    assert.match(appJs, /\.\/qr-scanner\.js\?v=16/);
     assert.equal(html.includes('topQrShortcut'), false);
+    assert.equal(html.includes('copyLinkBtn'), false);
+    assert.match(html, /stage-readout-meta/);
     assert.match(html, /__WAVEJAM_THEME__/);
     assert.match(html, /__WAVEJAM_RESTORE_SESSION__/);
     assert.match(html, /session-restoring/);

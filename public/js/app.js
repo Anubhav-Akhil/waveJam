@@ -1,10 +1,10 @@
-import { ClockSync } from './clock-sync.js?v=15';
-import { AudioCaptureEngine } from './capture-engine.js?v=15';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=15';
-import { SyncPlayerEngine } from './player-engine.js?v=15';
-import { renderQrSvg } from './qrcode.js?v=15';
-import { QrCameraScanner } from './qr-scanner.js?v=15';
-import { AudioVisualizer } from './visualizer.js?v=15';
+import { ClockSync } from './clock-sync.js?v=16';
+import { AudioCaptureEngine } from './capture-engine.js?v=16';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=16';
+import { SyncPlayerEngine } from './player-engine.js?v=16';
+import { renderQrSvg } from './qrcode.js?v=16';
+import { QrCameraScanner } from './qr-scanner.js?v=16';
+import { AudioVisualizer } from './visualizer.js?v=16';
 
 const $ = (id) => document.getElementById(id);
 
@@ -416,7 +416,7 @@ function primeRestoredRoomUI(session) {
   $('roomTitleDisplay').textContent = session.roomTitle || 'Jam Room';
   $('roomCodeDisplay').textContent = session.roomCode || '------';
   $('roleBadge').textContent = isRestoredHost ? 'HOST' : 'RECEIVER';
-  $('roleBadge').className = `badge ${isRestoredHost ? 'badge-dark' : 'badge-outline'}`;
+  $('roleBadge').className = `badge stage-role-badge ${isRestoredHost ? 'badge-dark' : 'badge-outline'}`;
 
   syncRoomCardPlacement(isRestoredHost);
   $('hostDeck').classList.toggle('hidden', !isRestoredHost);
@@ -601,7 +601,7 @@ function updateRoomStateUI() {
   applyTheme(isMobile ? 'receiver' : 'host');
   syncRoomCardPlacement(isHost);
   $('roleBadge').textContent = isHost ? 'HOST' : 'RECEIVER';
-  $('roleBadge').className = `badge ${isHost ? 'badge-dark' : 'badge-outline'}`;
+  $('roleBadge').className = `badge stage-role-badge ${isHost ? 'badge-dark' : 'badge-outline'}`;
   $('hostDeck').classList.toggle('hidden', !isHost);
   $('playerDeck').classList.toggle('hidden', isHost && !state.hostMonitorEnabled);
   $('receiverTransportRow').classList.toggle('hidden', isHost);
@@ -2012,7 +2012,6 @@ async function copyShareLink(btn) {
   }
 }
 
-$('copyLinkBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget));
 $('modalCopyBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget));
 
 // Startup initialization
