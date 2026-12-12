@@ -18,7 +18,9 @@ import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import java.util.concurrent.atomic.AtomicBoolean
@@ -168,7 +170,7 @@ class WaveJamCaptureService : Service() {
         stopCaptureInternal(notifyEngine = true)
         stopSelf()
       }
-    }, null)
+    }, Handler(Looper.getMainLooper()))
 
     val config = AudioPlaybackCaptureConfiguration.Builder(projection)
       .addMatchingUsage(AudioAttributes.USAGE_MEDIA)

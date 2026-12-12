@@ -340,7 +340,7 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
       REQ_AUDIO_PERMISSIONS,
       PermissionListener { requestCode, _, grantResults ->
         if (requestCode == REQ_AUDIO_PERMISSIONS) {
-          val ok = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+          val ok = ContextCompat.checkSelfPermission(reactCtx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
           onDone(ok)
           true
         } else {
@@ -372,6 +372,6 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
       }
     }
     reactCtx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-      .emit(eventName, map)
+      ?.emit(eventName, map)
   }
 }
