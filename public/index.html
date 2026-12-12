@@ -32,7 +32,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=13" />
+  <link rel="stylesheet" href="/styles.css?v=14" />
 </head>
 <body class="theme-host">
   <script>
@@ -360,7 +360,7 @@
 
       <div class="room-layout">
         <!-- Left / Main Stage Column -->
-        <div class="stage-col">
+        <div id="stageCol" class="stage-col">
           <!-- HOST CAPTURE DECK (Arvo Vibrant Gradient Card Shelf + Studio Controls) -->
           <section id="hostDeck" class="card deck-card host-studio-card hidden">
             <div class="section-head">
@@ -536,8 +536,8 @@
             </div>
           </section>
 
-          <!-- Visualizer Stage (luxTune Scalloped Centerpiece on Receiver; Wide Spectrum Card on Host) -->
-          <section class="card stage-card">
+          <!-- Visualizer Stage (luxTune Scalloped Centerpiece on Receiver; Right-Side Spectrum Card on Host) -->
+          <section id="stageCard" class="card stage-card">
             <div class="stage-readout">
               <span id="stageTimingReadout" class="mono-sm">WAITING | 120ms</span>
               <div class="viz-toggle">
@@ -601,7 +601,7 @@
         </div>
 
         <!-- Right / Sound Tuning, Squad & Vibes Column -->
-        <aside class="side-col">
+        <aside id="sideCol" class="side-col">
           <!-- SYNCED PLAYOUT TUNING DECK -->
           <section id="playerDeck" class="card deck-card">
             <div class="section-head">
@@ -669,7 +669,7 @@
             </div>
           </section>
 
-          <section class="card">
+          <section id="squadCard" class="card">
             <div class="section-head">
               <h3><strong>Jam</strong> Squad</h3>
               <span id="memberCountPill" class="pill pill-muted">1 online</span>
@@ -677,7 +677,7 @@
             <ul id="rosterList" class="roster-grid"></ul>
           </section>
 
-          <section class="card lyrics-card">
+          <section id="vibesCard" class="card lyrics-card">
             <div class="section-head">
               <h3><strong>Vibes</strong> &amp; Notes</h3>
             </div>
@@ -826,6 +826,6 @@
     </div>
   </div>
 
-  <script type="module" src="/js/app.js?v=13"></script>
+  <script type="module" src="/js/app.js?v=14"></script>
 </body>
 </html>

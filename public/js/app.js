@@ -1,9 +1,9 @@
-import { ClockSync } from './clock-sync.js?v=13';
-import { AudioCaptureEngine } from './capture-engine.js?v=13';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=13';
-import { SyncPlayerEngine } from './player-engine.js?v=13';
-import { renderQrSvg } from './qrcode.js?v=13';
-import { AudioVisualizer } from './visualizer.js?v=13';
+import { ClockSync } from './clock-sync.js?v=14';
+import { AudioCaptureEngine } from './capture-engine.js?v=14';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=14';
+import { SyncPlayerEngine } from './player-engine.js?v=14';
+import { renderQrSvg } from './qrcode.js?v=14';
+import { AudioVisualizer } from './visualizer.js?v=14';
 
 const $ = (id) => document.getElementById(id);
 
@@ -376,6 +376,34 @@ function clearRestoringBootClasses() {
   document.documentElement.classList.remove('session-restoring', 'restoring-host', 'restoring-receiver');
 }
 
+function syncRoomCardPlacement(isHost) {
+  const stageCol = $('stageCol');
+  const sideCol = $('sideCol');
+  const stageCard = $('stageCard');
+  const vibesCard = $('vibesCard');
+  const hostDeck = $('hostDeck');
+  const squadCard = $('squadCard');
+  if (!stageCol || !sideCol || !stageCard || !vibesCard) return;
+
+  if (isHost) {
+    // Host: put Visualizer Stage on right column top and Vibes & Notes (chat) on left below Host Deck
+    if (vibesCard.parentElement !== stageCol) {
+      hostDeck ? hostDeck.after(vibesCard) : stageCol.appendChild(vibesCard);
+    }
+    if (stageCard.parentElement !== sideCol || sideCol.firstElementChild !== stageCard) {
+      sideCol.prepend(stageCard);
+    }
+  } else {
+    // Receiver: keep Visualizer Stage first on left/top and Vibes & Notes (chat) at bottom of right column
+    if (stageCard.parentElement !== stageCol) {
+      hostDeck ? hostDeck.after(stageCard) : stageCol.appendChild(stageCard);
+    }
+    if (vibesCard.parentElement !== sideCol || (squadCard && squadCard.nextElementSibling !== vibesCard)) {
+      sideCol.appendChild(vibesCard);
+    }
+  }
+}
+
 function primeRestoredRoomUI(session) {
   if (!session) return;
   const isRestoredHost = session.role === 'host';
@@ -389,6 +417,7 @@ function primeRestoredRoomUI(session) {
   $('roleBadge').textContent = isRestoredHost ? 'HOST' : 'RECEIVER';
   $('roleBadge').className = `badge ${isRestoredHost ? 'badge-dark' : 'badge-outline'}`;
 
+  syncRoomCardPlacement(isRestoredHost);
   $('hostDeck').classList.toggle('hidden', !isRestoredHost);
   $('playerDeck').classList.toggle('hidden', isRestoredHost);
   $('receiverTransportRow').classList.toggle('hidden', isRestoredHost);
@@ -433,6 +462,7 @@ function enterRoomUI() {
   }
 
   applyTheme(isMobile ? 'receiver' : 'host');
+  syncRoomCardPlacement(state.role === 'host');
 
   if (state.role === 'host') {
     $('hostDeck').classList.remove('hidden');
@@ -542,6 +572,7 @@ function leaveRoomCleanup({ targetTab = null } = {}) {
     setConnectionPill('disconnected', 'Reconnecting…');
   }
   applyTheme(isMobile ? 'receiver' : 'host');
+  syncRoomCardPlacement(false);
   setLobbyTab(targetTab || (isMobile ? 'join' : 'home'));
   syncPlayButtonUI();
   $('chatLog').innerHTML = '<div class="chat-empty">Say hello to everyone in the jam!</div>';
@@ -559,6 +590,7 @@ function updateRoomStateUI() {
   const isHost = state.room.hostId === state.clientId;
   state.role = isHost ? 'host' : 'listener';
   applyTheme(isMobile ? 'receiver' : 'host');
+  syncRoomCardPlacement(isHost);
   $('roleBadge').textContent = isHost ? 'HOST' : 'RECEIVER';
   $('roleBadge').className = `badge ${isHost ? 'badge-dark' : 'badge-outline'}`;
   $('hostDeck').classList.toggle('hidden', !isHost);
