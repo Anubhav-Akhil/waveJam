@@ -1,0 +1,23 @@
+{
+  "name": "wavejam",
+  "version": "1.0.0",
+  "description": "Capture whole-device system audio and play it tightly synchronized across all connected devices.",
+  "main": "server/index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node tests/run-tests.js"
+  },
+  "keywords": [
+    "audio-sync",
+    "system-audio",
+    "jam",
+    "webrtc",
+    "webaudio",
+    "websocket"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
