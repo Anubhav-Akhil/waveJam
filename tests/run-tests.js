@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -21,6 +23,138 @@ import { AudioVisualizer } from '../public/js/visualizer.js';
 import { createWaveJamServer } from '../server/index.js';
 import { getLanAddresses } from '../server/network.js';
 import { extractTunnelUrl, sanitizePublicUrl, TunnelManager } from '../server/tunnel.js';
+
+/**
+ * Pure-Node RFC 6455 WebSocket test client so the test suite works across
+ * Node 20+ (where global `WebSocket` is disabled without experimental flags).
+ */
+function createTestWebSocket(wsUrl) {
+  const ee = new EventEmitter();
+  const parsed = new URL(wsUrl);
+  const key = crypto.randomBytes(16).toString('base64');
+  let socket = null;
+  let rxBuf = Buffer.alloc(0);
+  let closed = false;
+
+  const encodeMaskedFrame = (opcode, payloadBuf) => {
+    const payload = Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(payloadBuf);
+    const len = payload.length;
+    const headerLen = len < 126 ? 2 : len < 65536 ? 4 : 10;
+    const frame = Buffer.allocUnsafe(headerLen + 4 + len);
+    frame[0] = 0x80 | opcode;
+    if (len < 126) {
+      frame[1] = 0x80 | len;
+    } else if (len < 65536) {
+      frame[1] = 0x80 | 126;
+      frame.writeUInt16BE(len, 2);
+    } else {
+      frame[1] = 0x80 | 127;
+      frame.writeBigUInt64BE(BigInt(len), 2);
+    }
+    const maskKey = crypto.randomBytes(4);
+    maskKey.copy(frame, headerLen);
+    for (let i = 0; i < len; i++) {
+      frame[headerLen + 4 + i] = payload[i] ^ maskKey[i & 3];
+    }
+    return frame;
+  };
+
+  const pumpFrames = () => {
+    while (rxBuf.length >= 2) {
+      const opcode = rxBuf[0] & 0x0f;
+      const masked = (rxBuf[1] & 0x80) !== 0;
+      let len = rxBuf[1] & 0x7f;
+      let offset = 2;
+      if (len === 126) {
+        if (rxBuf.length < 4) return;
+        len = rxBuf.readUInt16BE(2);
+        offset = 4;
+      } else if (len === 127) {
+        if (rxBuf.length < 10) return;
+        len = Number(rxBuf.readBigUInt64BE(2));
+        offset = 10;
+      }
+      const maskBytes = masked ? 4 : 0;
+      if (rxBuf.length < offset + maskBytes + len) return;
+      const payload = rxBuf.subarray(offset + maskBytes, offset + maskBytes + len);
+      rxBuf = rxBuf.subarray(offset + maskBytes + len);
+
+      if (opcode === 0x1) {
+        ee.emit('message', { data: payload.toString('utf8') });
+      } else if (opcode === 0x2) {
+        const ab = payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength);
+        ee.emit('message', { data: ab });
+      } else if (opcode === 0x8) {
+        client.close();
+      } else if (opcode === 0x9 && socket && !socket.destroyed) {
+        socket.write(encodeMaskedFrame(0xA, payload));
+      }
+    }
+  };
+
+  const client = {
+    binaryType: 'arraybuffer',
+    addEventListener(type, fn) {
+      ee.on(type, fn);
+    },
+    send(data) {
+      if (!socket || socket.destroyed || closed) return;
+      if (typeof data === 'string') {
+        socket.write(encodeMaskedFrame(0x1, Buffer.from(data, 'utf8')));
+      } else if (data instanceof ArrayBuffer) {
+        socket.write(encodeMaskedFrame(0x2, Buffer.from(data)));
+      } else if (ArrayBuffer.isView(data)) {
+        socket.write(encodeMaskedFrame(0x2, Buffer.from(data.buffer, data.byteOffset, data.byteLength)));
+      } else {
+        socket.write(encodeMaskedFrame(0x2, Buffer.from(data)));
+      }
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      if (socket && !socket.destroyed) {
+        try {
+          socket.write(encodeMaskedFrame(0x8, Buffer.alloc(0)));
+          socket.end();
+        } catch {
+          // ignore
+        }
+      }
+      ee.emit('close');
+    },
+  };
+
+  const req = http.request({
+    hostname: parsed.hostname,
+    port: Number(parsed.port),
+    path: parsed.pathname || '/',
+    headers: {
+      Connection: 'Upgrade',
+      Upgrade: 'websocket',
+      'Sec-WebSocket-Key': key,
+      'Sec-WebSocket-Version': '13',
+    },
+  });
+
+  req.on('upgrade', (_res, sock, head) => {
+    socket = sock;
+    socket.on('data', (chunk) => {
+      rxBuf = rxBuf.length === 0 ? chunk : Buffer.concat([rxBuf, chunk]);
+      pumpFrames();
+    });
+    socket.on('error', (err) => ee.emit('error', err));
+    socket.on('close', () => client.close());
+    ee.emit('open');
+    if (head && head.length > 0) {
+      rxBuf = Buffer.concat([rxBuf, head]);
+      pumpFrames();
+    }
+  });
+  req.on('error', (err) => ee.emit('error', err));
+  req.end();
+
+  return client;
+}
 
 let passed = 0;
 
@@ -266,7 +400,7 @@ await test('Live HTTP + WebSocket multi-room audio broadcast & clock sync integr
 
     const connectClient = () =>
       new Promise((resolve, reject) => {
-        const ws = new WebSocket(baseWs);
+        const ws = createTestWebSocket(baseWs);
         ws.binaryType = 'arraybuffer';
         const messages = [];
         const binaries = [];
@@ -456,7 +590,7 @@ await test('Host abrupt disconnect preserves room and allows seamless room:recla
   try {
     const openWs = () =>
       new Promise((resolve, reject) => {
-        const ws = new WebSocket(baseWs);
+        const ws = createTestWebSocket(baseWs);
         const msgs = [];
         ws.addEventListener('message', (ev) => {
           if (typeof ev.data === 'string') msgs.push(JSON.parse(ev.data));
@@ -656,7 +790,7 @@ await test('Host room:close disbands room, notifies receivers, and blocks rejoin
   try {
     const openWs = () =>
       new Promise((resolve, reject) => {
-        const ws = new WebSocket(baseWs);
+        const ws = createTestWebSocket(baseWs);
         const msgs = [];
         ws.addEventListener('message', (ev) => {
           if (typeof ev.data === 'string') msgs.push(JSON.parse(ev.data));
@@ -794,7 +928,7 @@ await test('Server emits room:network-advisory to Host when listener reports slo
   try {
     const openWs = () =>
       new Promise((resolve, reject) => {
-        const ws = new WebSocket(baseWs);
+        const ws = createTestWebSocket(baseWs);
         const msgs = [];
         ws.addEventListener('message', (ev) => {
           if (typeof ev.data === 'string') msgs.push(JSON.parse(ev.data));
