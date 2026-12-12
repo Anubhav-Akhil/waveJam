@@ -40,6 +40,8 @@ export class AudioCaptureEngine {
 
     this.captureOriginServerMs = null;
     this.captureSampleCount = 0;
+    this._captureWarmupChunks = 0;
+    this._inputLatencyMs = 0;
     this.adpcmState = new Int32Array(2);
     this._coalesceLeft = [];
     this._coalesceRight = [];
@@ -364,6 +366,13 @@ export class AudioCaptureEngine {
     this.seq = 0;
     this.captureOriginServerMs = null;
     this.captureSampleCount = 0;
+    this._captureWarmupChunks = 0;
+    const trackLatSec = stream?.getAudioTracks?.()[0]?.getSettings?.().latency;
+    const baseLatSec = ctx.baseLatency || 0;
+    const rawInMs = Number.isFinite(trackLatSec) && trackLatSec > 0
+      ? trackLatSec * 1000
+      : (sourceType === 'system' || sourceType === 'mic' ? baseLatSec * 1000 : 0);
+    this._inputLatencyMs = Math.min(25, Math.max(0, rawInMs));
     this.adpcmState.fill(0);
     this._coalesceLeft = [];
     this._coalesceRight = [];
@@ -419,7 +428,7 @@ export class AudioCaptureEngine {
         });
         worklet.port.onmessage = (e) => {
           if (e.data?.type === 'chunk') {
-            this._handleCapturedChunk(e.data.left, e.data.right, e.data.frameCount);
+            this._handleCapturedChunk(e.data.left, e.data.right, e.data.frameCount, e.data.audioTimeSec);
           }
         };
         limiterNode.connect(worklet);
@@ -449,27 +458,45 @@ export class AudioCaptureEngine {
     }
   }
 
-  _handleCapturedChunk(left, right, frameCount) {
+  _handleCapturedChunk(left, right, frameCount, audioTimeSec = null) {
     if (!this.isCapturing) return;
 
     const chunkDurMs = (frameCount / this.sampleRate) * 1000;
-    const measuredStartMs = this.clockSync.nowServerMs() - chunkDurMs;
+    let nowPerf = performance.now();
+    if (Number.isFinite(audioTimeSec) && this.audioCtx?.getOutputTimestamp) {
+      try {
+        const ts = this.audioCtx.getOutputTimestamp();
+        if (ts && ts.contextTime > 0 && ts.performanceTime > 0) {
+          const audioPerf = ts.performanceTime + (audioTimeSec - ts.contextTime) * 1000;
+          if (Math.abs(audioPerf - nowPerf) < 250) {
+            nowPerf = audioPerf;
+          }
+        }
+      } catch {
+        // Fallback to performance.now()
+      }
+    }
+    const measuredStartMs = nowPerf + this.clockSync.offsetMs - chunkDurMs - this._inputLatencyMs;
 
     if (this.captureOriginServerMs === null) {
       this.captureOriginServerMs = measuredStartMs;
       this.captureSampleCount = 0;
     }
 
+    this._captureWarmupChunks++;
     const expectedStartMs =
       this.captureOriginServerMs + (this.captureSampleCount / this.sampleRate) * 1000;
     const driftMs = measuredStartMs - expectedStartMs;
 
-    if (Math.abs(driftMs) > 120) {
+    if (Math.abs(driftMs) > 55) {
       this.captureOriginServerMs =
         measuredStartMs - (this.captureSampleCount / this.sampleRate) * 1000;
+    } else if (this._captureWarmupChunks <= 30) {
+      // Converge rapidly during initial ClockSync burst without waiting 10+ seconds
+      this.captureOriginServerMs += driftMs * 0.14;
     } else {
       // Smoothly lock sample timeline to monotonic server time without deadband drift
-      this.captureOriginServerMs += driftMs * 0.008;
+      this.captureOriginServerMs += driftMs * 0.015;
     }
 
     const captureServerTimeMs =

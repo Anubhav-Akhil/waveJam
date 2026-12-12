@@ -61,6 +61,26 @@ export function getStreamProfile(id) {
 }
 
 /**
+ * Computes optimal synchronized Room Buffer (ms) from measured Host + Receiver RTTs & jitter.
+ * Keeps Wi-Fi ultra-tight (~80ms) and Online/Singapore lowest possible without dropouts.
+ */
+export function computeAutoTargetLatencyMs({ hostRttMs = 0, listenerRtts = [], jitterMs = 0, isOnline = false } = {}) {
+  const hRtt = Number.isFinite(Number(hostRttMs)) ? Math.max(0, Number(hostRttMs)) : 0;
+  const validListeners = (listenerRtts || []).map(Number).filter((v) => Number.isFinite(v) && v >= 0);
+  const maxListenerRtt = validListeners.length > 0 ? Math.max(...validListeners) : hRtt;
+  const oneWayMs = hRtt * 0.5 + maxListenerRtt * 0.5;
+  const jitterSafety = Math.max(25, Math.min(140, (Number(jitterMs) || 10) * 2.2));
+
+  if (!isOnline && oneWayMs < 18 && maxListenerRtt < 30) {
+    const rawLan = Math.max(80, Math.min(140, oneWayMs + jitterSafety + 45));
+    return Math.round(rawLan / 20) * 20;
+  }
+
+  const raw = Math.max(100, Math.min(820, oneWayMs + jitterSafety + 45));
+  return Math.round(raw / 20) * 20;
+}
+
+/**
  * Anti-aliased integer downsampler and optional stereo-to-mono mixer for
  * squeezing audio cleanly over congested/slow connections.
  */
@@ -450,7 +470,7 @@ export class SyncAudioEngine {
       this.deviceTrimMs = Math.min(500, Math.max(-500, deviceTrimMs));
     }
     if (Number.isFinite(hardwareLatencyMs)) {
-      this.hardwareLatencyMs = Math.min(200, Math.max(0, hardwareLatencyMs));
+      this.hardwareLatencyMs = Math.min(300, Math.max(0, hardwareLatencyMs));
     }
   }
 
@@ -643,8 +663,8 @@ export class SyncAudioEngine {
     const rawErrorMs = nowServerMs - scheduledReadServerMs;
     this.syncErrorMs = rawErrorMs;
 
-    // Hard snap-sync only if error exceeds adaptive jitter margin so slow internet won't constantly reset
-    const snapThresholdMs = Math.max(160, Math.min(500, this.targetLatencyMs * 0.6));
+    // Hard snap-sync on large steps so both Wi-Fi and Online streams align quickly
+    const snapThresholdMs = Math.max(55, Math.min(180, this.targetLatencyMs * 0.35));
     if (rawErrorMs > snapThresholdMs) {
       const idealQueuedFrames = ((this.writePosServerMs - nowServerMs) / 1000) * this.sourceSampleRate;
       if (idealQueuedFrames >= 2 && idealQueuedFrames < queuedFrames) {
@@ -674,16 +694,16 @@ export class SyncAudioEngine {
     }
 
     // Smooth error with low-pass EMA + tight hysteresis deadband so every speaker
-    // converges within ±2ms while remaining pitch-locked at exact 1.0x once synced.
+    // converges rapidly while remaining pitch-locked at exact 1.0x under LAN jitter.
     this.filteredErrorMs = this.filteredErrorMs * 0.90 + rawErrorMs * 0.10;
     const errMag = Math.abs(this.filteredErrorMs);
     let targetRatio = 1.0;
 
     if (this.pitchLocked) {
-      if (errMag > 4.0) {
+      if (errMag > 4.2) {
         this.pitchLocked = false;
       }
-    } else if (errMag <= 1.8) {
+    } else if (errMag <= 1.6) {
       this.pitchLocked = true;
     }
 
@@ -691,14 +711,14 @@ export class SyncAudioEngine {
       targetRatio = 1.0;
       this.status = 'synced';
     } else {
-      const adj = Math.max(-0.012, Math.min(0.012, this.filteredErrorMs * 0.00095));
+      const adj = Math.max(-0.015, Math.min(0.015, this.filteredErrorMs * 0.0014));
       targetRatio = 1.0 + adj;
-      this.status = Math.abs(rawErrorMs) <= 12 ? 'synced' : 'syncing';
+      this.status = Math.abs(rawErrorMs) <= 10 ? 'synced' : 'syncing';
     }
 
     // Slew speedRatio smoothly to prevent audible pitch jumps
-    this.speedRatio += (targetRatio - this.speedRatio) * 0.08;
-    if (this.pitchLocked && Math.abs(this.speedRatio - 1.0) < 0.0002) {
+    this.speedRatio += (targetRatio - this.speedRatio) * 0.14;
+    if (this.pitchLocked && Math.abs(this.speedRatio - 1.0) < 0.00025) {
       this.speedRatio = 1.0;
     }
 

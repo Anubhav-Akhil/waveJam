@@ -12,6 +12,7 @@ import {
   CODEC_PCM16,
   HEADER_BYTES,
   SyncAudioEngine,
+  computeAutoTargetLatencyMs,
   decodeAudioPacket,
   downsampleAudioFrames,
   encodeAudioPacket,
@@ -786,14 +787,16 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'app.js'), 'utf8');
     const stylesCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles.css'), 'utf8');
-    assert.match(html, /\/favicon\.svg\?v=22/);
-    assert.match(html, /\/favicon-32\.png\?v=22/);
-    assert.match(html, /\/apple-touch-icon\.png\?v=22/);
-    assert.match(html, /\/manifest\.webmanifest\?v=22/);
-    assert.match(html, /\/styles\.css\?v=22/);
-    assert.match(html, /\/js\/app\.js\?v=22/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=22/);
-    assert.match(appJs, /\.\/qr-scanner\.js\?v=22/);
+    assert.match(html, /\/favicon\.svg\?v=23/);
+    assert.match(html, /\/favicon-32\.png\?v=23/);
+    assert.match(html, /\/apple-touch-icon\.png\?v=23/);
+    assert.match(html, /\/manifest\.webmanifest\?v=23/);
+    assert.match(html, /\/styles\.css\?v=23/);
+    assert.match(html, /\/js\/app\.js\?v=23/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=23/);
+    assert.match(appJs, /\.\/qr-scanner\.js\?v=23/);
+    assert.match(html, /id="autoLatencyBtn"/);
+    assert.match(appJs, /computeAutoTargetLatencyMs/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
     assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
@@ -1111,6 +1114,26 @@ await test('ClockSync rttMs reflects latest realtime ping latency rather than st
   cs.handlePong({ clientSendMs: performance.now() - 95, serverRecvMs: 1000, serverSendMs: 1000 });
   assert.ok(cs.rttMs >= 90, `Expected realtime rttMs >= 90ms, got ${cs.rttMs}`);
   assert.ok(cs.bestRttMs <= 10);
+
+  // Warmup fast-lock rejects noisy asymmetric initial ping once cleaner low-RTT pongs arrive
+  const csWarm = new ClockSync(() => {});
+  const t0 = performance.now();
+  // First ping suffers +120ms upload queuing asymmetry (true offset = 500, apparent = 620)
+  csWarm.handlePong({ clientSendMs: t0 - 140, serverRecvMs: t0 + 500, serverSendMs: t0 + 500 });
+  // Next 3 clean pings have 4ms RTT -> snaps offset tightly to true ~500ms immediately
+  for (let i = 0; i < 3; i++) {
+    const now = performance.now();
+    csWarm.handlePong({ clientSendMs: now - 4, serverRecvMs: now + 498, serverSendMs: now + 498 });
+  }
+  assert.ok(Math.abs(csWarm.offsetMs - 500) <= 4, `Expected fast warmup lock near 500ms, got ${csWarm.offsetMs}`);
+
+  // Auto Sync target latency calculation scales tightly per network path
+  const lanMs = computeAutoTargetLatencyMs({ hostRttMs: 2, listenerRtts: [4], jitterMs: 3, isOnline: false });
+  assert.ok(lanMs >= 80 && lanMs <= 100, `Expected ultra-tight Wi-Fi auto buffer, got ${lanMs}`);
+  const sgMs = computeAutoTargetLatencyMs({ hostRttMs: 65, listenerRtts: [75], jitterMs: 12, isOnline: true });
+  assert.ok(sgMs >= 120 && sgMs <= 180, `Expected low Singapore auto buffer, got ${sgMs}`);
+  const remoteMs = computeAutoTargetLatencyMs({ hostRttMs: 270, listenerRtts: [330], jitterMs: 35, isOnline: true });
+  assert.ok(remoteMs >= 380 && remoteMs <= 460, `Expected stable high-RTT auto buffer, got ${remoteMs}`);
 });
 
 await test('TunnelManager URL parsing & Online APIs expose public share origin securely', async () => {

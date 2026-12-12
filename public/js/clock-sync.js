@@ -6,7 +6,7 @@ export class ClockSync {
   constructor(sendFn) {
     this.sendFn = sendFn;
     this.samples = [];
-    this.maxSamples = 24;
+    this.maxSamples = 16;
     this.offsetMs = 0;
     this.rttMs = null;
     this.bestRttMs = null;
@@ -19,9 +19,9 @@ export class ClockSync {
 
   start() {
     this.stop();
-    // Initial burst for quick lock within ~500ms
+    // Initial burst for quick lock within ~450ms
     for (let i = 0; i < 6; i++) {
-      const id = setTimeout(() => this.ping(), i * 85);
+      const id = setTimeout(() => this.ping(), i * 75);
       this._burstTimers.push(id);
     }
     this._pingIntervalMs = 800;
@@ -74,11 +74,14 @@ export class ClockSync {
     const offset = ((serverRecvMs - clientSendMs) + (serverSendMs - clientRecvMs)) / 2;
 
     this.samples.push({ rtt, offset, ts: clientRecvMs });
-    if (this.samples.length > this.maxSamples) {
+    while (
+      this.samples.length > this.maxSamples ||
+      (this.samples.length > 4 && clientRecvMs - this.samples[0].ts > 15000)
+    ) {
       this.samples.shift();
     }
 
-    // Keep the lowest-RTT 25% samples to reject asymmetric Wi-Fi queuing delays
+    // Keep the lowest-RTT 25% samples to reject asymmetric Wi-Fi/4G queuing delays
     const sorted = [...this.samples].sort((a, b) => a.rtt - b.rtt);
     const keepCount = Math.max(1, Math.ceil(sorted.length * 0.25));
     const best = sorted.slice(0, keepCount);
@@ -92,13 +95,19 @@ export class ClockSync {
 
     const targetOffset = sumOffset / best.length;
     const bestRtt = sumRtt / best.length;
+    const prevBestRtt = this.bestRttMs ?? Infinity;
+    const diffMs = Math.abs(targetOffset - this.offsetMs);
 
-    if (!this.initialized || Math.abs(targetOffset - this.offsetMs) > 200) {
+    if (!this.initialized || this.samples.length <= 8 || diffMs > 65) {
+      // Snap quickly during warmup burst or large route shifts
       this.offsetMs = targetOffset;
       this.initialized = true;
+    } else if (bestRtt < prevBestRtt * 0.90) {
+      // Found a cleaner low-queue network baseline -> converge rapidly
+      this.offsetMs = this.offsetMs * 0.45 + targetOffset * 0.55;
     } else {
-      // Gentle smoothing keeps clock aligned without abrupt steps
-      this.offsetMs = this.offsetMs * 0.90 + targetOffset * 0.10;
+      // Smooth steady-state tracking rejects transient upload asymmetry
+      this.offsetMs = this.offsetMs * 0.80 + targetOffset * 0.20;
     }
 
     // Real-time live RTT for UI ping readout & fast network adaptation,
