@@ -117,7 +117,7 @@ body.theme-host .ambient-bg { display: none; }
 }
 
 body.theme-receiver .app-shell {
-  max-width: 760px;
+  max-width: 880px;
   padding:
     max(12px, env(safe-area-inset-top))
     max(16px, env(safe-area-inset-right))
@@ -2022,9 +2022,9 @@ body.theme-receiver .receiver-mini-dock {
 
 @media (max-width: 960px) {
   .lobby-grid,
-  .lobby-two-col,
   .landing-hero-card,
   .room-layout { grid-template-columns: 1fr; }
+  .lobby-two-col { grid-template-columns: minmax(0, 1.18fr) minmax(220px, 0.88fr); }
   .roster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .arvo-dock-right, .arvo-dock-track { display: none; }
 }
@@ -2033,6 +2033,7 @@ body.theme-receiver .receiver-mini-dock {
   .arvo-nav,
   #hostAvatarBadge { display: none !important; }
   .topbar { padding: 4px 0 14px; }
+  .lobby-two-col { grid-template-columns: 1fr; }
   .host-control-grid {
     display: grid;
     grid-template-columns: 1fr;
