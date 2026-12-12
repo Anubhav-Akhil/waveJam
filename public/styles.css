@@ -797,15 +797,22 @@ select:focus {
 
 /* Active Room Header */
 .room-bar {
-  display: flex;
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 40px;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   margin-bottom: 18px;
   padding: 4px 2px;
 }
 
-.room-center-meta { flex: 1; text-align: center; min-width: 0; }
+.room-center-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-width: 0;
+}
 .room-title-row { display: inline-flex; align-items: center; justify-content: center; gap: 8px; max-width: 100%; }
 .room-title-row h2 { margin: 0; font-size: 1.08rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .room-code-row { display: flex; align-items: center; justify-content: center; gap: 7px; margin-top: 3px; font-size: 0.78rem; color: var(--muted); }

@@ -1,10 +1,10 @@
-import { ClockSync } from './clock-sync.js?v=17';
-import { AudioCaptureEngine } from './capture-engine.js?v=17';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=17';
-import { SyncPlayerEngine } from './player-engine.js?v=17';
-import { renderQrSvg } from './qrcode.js?v=17';
-import { QrCameraScanner } from './qr-scanner.js?v=17';
-import { AudioVisualizer } from './visualizer.js?v=17';
+import { ClockSync } from './clock-sync.js?v=18';
+import { AudioCaptureEngine } from './capture-engine.js?v=18';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=18';
+import { SyncPlayerEngine } from './player-engine.js?v=18';
+import { renderQrSvg } from './qrcode.js?v=18';
+import { QrCameraScanner } from './qr-scanner.js?v=18';
+import { AudioVisualizer } from './visualizer.js?v=18';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1442,14 +1442,22 @@ $('createRoomForm').addEventListener('submit', (e) => {
     showBanner('Connecting to WaveJam server… please try again in a second.', 'info');
     return;
   }
-  const name = $('hostName').value.trim() || 'DJ Host';
+  const name = $('hostName').value.trim();
+  if (!name) {
+    showBanner('Please enter your name before launching a jam room.');
+    setLobbyTab('broadcast');
+    $('hostName').focus();
+    return;
+  }
   localStorage.setItem('wavejam_host_name', name);
+  const customTitle = $('hostRoomTitle').value.trim();
+  const roomTitle = customTitle || `${name}'s Jam`;
   const codec = $('hostInitCodec').value;
   $('hostLiveCodec').value = codec;
 
   sendJson({
     type: 'room:create',
-    roomTitle: $('hostRoomTitle').value.trim() || undefined,
+    roomTitle,
     roomCode: $('hostCustomCode').value.trim() || undefined,
     name,
     deviceType: isMobile ? 'mobile' : 'desktop',
@@ -1466,7 +1474,17 @@ $('joinRoomForm').addEventListener('submit', (e) => {
     return;
   }
   const roomCode = $('joinCodeInput').value.trim().toUpperCase();
-  const name = $('listenerNameInput').value.trim() || (isMobile ? 'Phone Speaker' : 'Laptop Speaker');
+  const name = $('listenerNameInput').value.trim();
+  if (!roomCode) {
+    showBanner('Please enter or scan a room code.');
+    $('joinCodeInput').focus();
+    return;
+  }
+  if (!name) {
+    showBanner('Please enter your name before joining the room.');
+    $('listenerNameInput').focus();
+    return;
+  }
   localStorage.setItem('wavejam_listener_name', name);
 
   sendJson({
@@ -1820,9 +1838,14 @@ function handleScannedQr(parsed) {
     location.href = parsed.url;
     return;
   }
+  const name = $('listenerNameInput').value.trim();
+  if (!name) {
+    showBanner(`Scanned room ${parsed.roomCode}! Enter your name below and tap Join & Sync Audio.`, 'info');
+    $('listenerNameInput').focus();
+    return;
+  }
   showBanner(`QR scanned! Joining room ${parsed.roomCode}…`, 'info');
   if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-    const name = $('listenerNameInput').value.trim() || (isMobile ? 'Phone Speaker' : 'Laptop Speaker');
     localStorage.setItem('wavejam_listener_name', name);
     sendJson({
       type: 'room:join',
@@ -1956,20 +1979,20 @@ $('navHomeBtn').addEventListener('click', () => {
 });
 $('navBroadcastBtn').addEventListener('click', () => {
   setLobbyTab('broadcast');
-  $('hostRoomTitle').focus();
+  ($('hostName').value.trim() ? $('hostRoomTitle') : $('hostName')).focus();
 });
 $('navJoinBtn').addEventListener('click', () => {
   setLobbyTab('join');
-  $('joinCodeInput').focus();
+  ($('joinCodeInput').value.trim() ? $('listenerNameInput') : $('joinCodeInput')).focus();
 });
 
 $('homeGoBroadcastBtn').addEventListener('click', () => {
   setLobbyTab('broadcast');
-  $('hostRoomTitle').focus();
+  ($('hostName').value.trim() ? $('hostRoomTitle') : $('hostName')).focus();
 });
 $('homeGoJoinBtn').addEventListener('click', () => {
   setLobbyTab('join');
-  $('joinCodeInput').focus();
+  ($('joinCodeInput').value.trim() ? $('listenerNameInput') : $('joinCodeInput')).focus();
 });
 
 $('showHomeCardBtn').addEventListener('click', () => setLobbyTab('home'));

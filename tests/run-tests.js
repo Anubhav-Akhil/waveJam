@@ -786,14 +786,17 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'app.js'), 'utf8');
     const stylesCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles.css'), 'utf8');
-    assert.match(html, /\/styles\.css\?v=17/);
-    assert.match(html, /\/js\/app\.js\?v=17/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=17/);
-    assert.match(appJs, /\.\/qr-scanner\.js\?v=17/);
+    assert.match(html, /\/styles\.css\?v=18/);
+    assert.match(html, /\/js\/app\.js\?v=18/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=18/);
+    assert.match(appJs, /\.\/qr-scanner\.js\?v=18/);
     assert.equal(html.includes('topQrShortcut'), false);
     assert.equal(html.includes('copyLinkBtn'), false);
     assert.match(html, /stage-readout-meta/);
     assert.match(html, /<aside id="joinGuideCard" class="card lobby-info-card">/);
+    assert.match(html, /id="hostName"[^>]*required/);
+    assert.match(html, /id="listenerNameInput"[^>]*required/);
+    assert.match(stylesCss, /\.room-bar\s*\{[^}]*grid-template-columns:\s*40px minmax\(0,\s*1fr\) 40px/);
     assert.match(html, /__WAVEJAM_THEME__/);
     assert.match(html, /__WAVEJAM_RESTORE_SESSION__/);
     assert.match(html, /session-restoring/);
@@ -1198,11 +1201,14 @@ await test('QR Scanner decodes Host invite QR ImageData offline & Vibes broadcas
     await waitMsg(host, (m) => m.type === 'hello');
     await waitMsg(guest, (m) => m.type === 'hello');
 
-    host.ws.send(JSON.stringify({ type: 'room:create', name: 'DJ Pulse', deviceType: 'desktop' }));
+    host.ws.send(JSON.stringify({ type: 'room:create', name: 'Anubhav', deviceType: 'desktop' }));
     const joined = await waitMsg(host, (m) => m.type === 'room:joined');
+    assert.equal(joined.room.title, "Anubhav's Jam");
+    assert.equal(joined.room.hostName, 'Anubhav');
 
     guest.ws.send(JSON.stringify({ type: 'room:join', roomCode: joined.room.code, name: 'Phone 1', deviceType: 'mobile' }));
-    await waitMsg(guest, (m) => m.type === 'room:joined');
+    const guestJoined = await waitMsg(guest, (m) => m.type === 'room:joined');
+    assert.equal(guestJoined.room.title, "Anubhav's Jam");
 
     guest.ws.send(JSON.stringify({ type: 'jam:reaction', emoji: '❤️‍🔥' }));
     const reactionEvt = await waitMsg(host, (m) => m.type === 'jam:reaction');
