@@ -405,24 +405,13 @@ function syncRoomCardPlacement(isHost) {
   }
 }
 
-function updateHostAvatarBadge(name = '') {
-  const clean = String(name || '').trim();
-  const initials = clean
-    ? clean.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('')
-    : 'H';
-  $('hostAvatarBadge').textContent = initials || 'H';
-}
-
-function syncRoleIdentityUI(isHost, hostName = '') {
+function syncRoleIdentityUI(isHost) {
   const badge = $('roleBadge');
   const hostPill = $('hostIdentityBadge');
   if (isHost) {
     badge.classList.add('hidden');
-    const cleanHost = (hostName || $('hostName').value.trim() || 'Host').trim();
-    const displayHost = cleanHost.toLowerCase() === 'host' ? 'Host' : `Host ${cleanHost}`;
-    hostPill.textContent = displayHost;
+    hostPill.textContent = 'HOST';
     hostPill.classList.remove('hidden');
-    updateHostAvatarBadge(cleanHost);
   } else {
     hostPill.classList.add('hidden');
     badge.textContent = 'RECEIVER';
@@ -440,7 +429,7 @@ function primeRestoredRoomUI(session) {
 
   $('roomTitleDisplay').textContent = session.roomTitle || 'Jam Room';
   $('roomCodeDisplay').textContent = session.roomCode || '------';
-  syncRoleIdentityUI(isRestoredHost, session.name);
+  syncRoleIdentityUI(isRestoredHost);
 
   syncRoomCardPlacement(isRestoredHost);
   $('hostDeck').classList.toggle('hidden', !isRestoredHost);
@@ -626,8 +615,7 @@ function updateRoomStateUI() {
   applyTheme(isMobile ? 'receiver' : 'host');
   syncRoomCardPlacement(isHost);
   const members = state.room.members || [];
-  const hostMember = members.find((m) => m.role === 'host');
-  syncRoleIdentityUI(isHost, state.room.hostName || hostMember?.name || '');
+  syncRoleIdentityUI(isHost);
   $('hostDeck').classList.toggle('hidden', !isHost);
   $('playerDeck').classList.toggle('hidden', isHost && !state.hostMonitorEnabled);
   $('receiverTransportRow').classList.toggle('hidden', isHost);
@@ -2066,12 +2054,10 @@ $('modalCopyBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget
 (() => {
   const savedHost = localStorage.getItem('wavejam_host_name');
   const savedListener = localStorage.getItem('wavejam_listener_name');
-  const isLegacyDefaultHost = savedHost && savedHost.trim().toLowerCase() === 'dj host';
-  if (savedHost && !isLegacyDefaultHost) {
-    $('hostName').value = savedHost;
-    updateHostAvatarBadge(savedHost);
-  } else if (isLegacyDefaultHost) {
+  if (savedHost && savedHost.trim().toLowerCase() === 'dj' + ' host') {
     localStorage.removeItem('wavejam_host_name');
+  } else if (savedHost) {
+    $('hostName').value = savedHost;
   }
   if (savedListener) $('listenerNameInput').value = savedListener;
 
