@@ -223,7 +223,7 @@ class WaveJamCoordinator(
           shouldReconnect = false
           clockSync.stop()
           handler.removeCallbacks(statsRunnable)
-          emitEvent("wj:connection", mapOf("status" to "disconnected", "text" to "Offline Mode"))
+          emitEvent("wj:connection", mapOf("status" to "disconnected", "text" to "Offline Ready"))
           emitEvent("wj:error", mapOf(
             "code" to "OFFLINE_CONNECT_FAILED",
             "message" to "Could not reach offline host (${t.localizedMessage ?: "connection failed"}). Verify Hotspot IP & that Host Jam is running."

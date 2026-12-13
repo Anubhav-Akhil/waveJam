@@ -50,7 +50,7 @@ class WaveJamLocalServer(
   companion object {
     const val SERVICE_TYPE = "_wavejam._tcp."
     const val DISCOVERY_UDP_PORT = 45889
-    private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB025B1115"
+    private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     private const val MAX_BACKPRESSURE_BYTES = 64 * 1024
     private val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
   }
@@ -589,6 +589,19 @@ class WaveJamLocalServer(
     )
 
     startNsdAdvertise(code, title, port)
+    Thread({
+      var sock: DatagramSocket? = null
+      try {
+        sock = DatagramSocket().apply { broadcast = true }
+        sendUdpBeaconBurst(sock)
+      } catch (_: Exception) {
+      } finally {
+        try { sock?.close() } catch (_: Exception) {}
+      }
+    }, "WaveJamImmediateBeacon").apply {
+      isDaemon = true
+      start()
+    }
   }
 
   private fun joinRoom(conn: ClientConn, msg: JSONObject) {
@@ -932,65 +945,69 @@ class WaveJamLocalServer(
     return arr
   }
 
+  private fun sendUdpBeaconBurst(ds: DatagramSocket) {
+    val room = rooms.values.firstOrNull() ?: return
+    val p = port
+    if (p <= 0) return
+
+    val payload = JSONObject()
+      .put("app", "wavejam-offline")
+      .put("roomCode", room.code)
+      .put("title", room.title)
+      .put("hostName", room.hostName)
+      .put("port", p)
+      .put("memberCount", room.members.size)
+      .put("active", room.streamConfig.active)
+      .put("nowPlaying", room.streamConfig.nowPlaying)
+      .toString()
+      .toByteArray(Charsets.UTF_8)
+
+    val targets = LinkedHashSet<InetAddress>()
+    try {
+      targets.add(InetAddress.getByName("255.255.255.255"))
+    } catch (_: Exception) {
+    }
+    try {
+      val ifaces = NetworkInterface.getNetworkInterfaces()
+      while (ifaces != null && ifaces.hasMoreElements()) {
+        val iface = ifaces.nextElement()
+        if (!iface.isUp || iface.isLoopback) continue
+        val ifName = (iface.name ?: "").lowercase()
+        if (ifName.startsWith("rmnet") || ifName.startsWith("ccmni") || ifName.startsWith("pdp") || ifName.startsWith("tun")) {
+          continue
+        }
+        for (ia in iface.interfaceAddresses) {
+          val addr = ia.address
+          if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+            ia.broadcast?.let { targets.add(it) }
+            val bytes = addr.address
+            if (bytes.size == 4) {
+              val bcast = byteArrayOf(bytes[0], bytes[1], bytes[2], (-1).toByte())
+              try {
+                targets.add(InetAddress.getByAddress(bcast))
+              } catch (_: Exception) {
+              }
+            }
+          }
+        }
+      }
+    } catch (_: Exception) {
+    }
+
+    for (dest in targets) {
+      try {
+        ds.send(DatagramPacket(payload, payload.size, dest, DISCOVERY_UDP_PORT))
+      } catch (_: Exception) {
+      }
+    }
+  }
+
   private fun runUdpBeaconLoop() {
     var ds: DatagramSocket? = null
     try {
       ds = DatagramSocket().apply { broadcast = true }
       while (running.get()) {
-        val room = rooms.values.firstOrNull()
-        val p = port
-        if (room != null && p > 0) {
-          val payload = JSONObject()
-            .put("app", "wavejam-offline")
-            .put("roomCode", room.code)
-            .put("title", room.title)
-            .put("hostName", room.hostName)
-            .put("port", p)
-            .put("memberCount", room.members.size)
-            .put("active", room.streamConfig.active)
-            .put("nowPlaying", room.streamConfig.nowPlaying)
-            .toString()
-            .toByteArray(Charsets.UTF_8)
-
-          val targets = LinkedHashSet<InetAddress>()
-          try {
-            targets.add(InetAddress.getByName("255.255.255.255"))
-          } catch (_: Exception) {
-          }
-          try {
-            val ifaces = NetworkInterface.getNetworkInterfaces()
-            while (ifaces != null && ifaces.hasMoreElements()) {
-              val iface = ifaces.nextElement()
-              if (!iface.isUp || iface.isLoopback) continue
-              val ifName = (iface.name ?: "").lowercase()
-              if (ifName.startsWith("rmnet") || ifName.startsWith("ccmni") || ifName.startsWith("pdp") || ifName.startsWith("tun")) {
-                continue
-              }
-              for (ia in iface.interfaceAddresses) {
-                val addr = ia.address
-                if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
-                  ia.broadcast?.let { targets.add(it) }
-                  val bytes = addr.address
-                  if (bytes.size == 4) {
-                    val bcast = byteArrayOf(bytes[0], bytes[1], bytes[2], (-1).toByte())
-                    try {
-                      targets.add(InetAddress.getByAddress(bcast))
-                    } catch (_: Exception) {
-                    }
-                  }
-                }
-              }
-            }
-          } catch (_: Exception) {
-          }
-
-          for (dest in targets) {
-            try {
-              ds.send(DatagramPacket(payload, payload.size, dest, DISCOVERY_UDP_PORT))
-            } catch (_: Exception) {
-            }
-          }
-        }
+        sendUdpBeaconBurst(ds)
         try {
           Thread.sleep(1100L)
         } catch (_: InterruptedException) {

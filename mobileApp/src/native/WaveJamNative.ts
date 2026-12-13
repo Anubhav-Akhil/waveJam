@@ -42,7 +42,10 @@ export function normalizeServerUrl(raw: string): string {
   const clean = raw.trim().replace(/\/+$/, '');
   if (!clean) return 'https://wavejam.onrender.com';
   if (/^https?:\/\//i.test(clean) || /^wss?:\/\//i.test(clean)) return clean;
-  if (/^(localhost|127\.|10\.|172\.|192\.168\.)/i.test(clean)) {
+  if (
+    /^(localhost|127\.|10\.|172\.|192\.168\.)/i.test(clean) ||
+    /^(\d{1,3}\.){3}\d{1,3}(:\d+)?$/.test(clean)
+  ) {
     return clean.includes(':') ? `http://${clean}` : `http://${clean}:3000`;
   }
   return `https://${clean}`;

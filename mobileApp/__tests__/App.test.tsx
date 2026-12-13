@@ -57,6 +57,7 @@ test('parseScannedQrPayload and normalizeServerUrl handle invite links and LAN I
   expect(parseScannedQrPayload('javascript:alert(1)')).toBeNull();
 
   expect(normalizeServerUrl('192.168.1.5')).toBe('http://192.168.1.5:3000');
+  expect(normalizeServerUrl('10.112.124.151')).toBe('http://10.112.124.151:3000');
   expect(normalizeServerUrl('https://wavejam.onrender.com/')).toBe('https://wavejam.onrender.com');
 });
 
