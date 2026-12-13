@@ -78,6 +78,11 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "com.wavejammobile"
+    externalNativeBuild {
+        cmake {
+            path "src/main/jni/CMakeLists.txt"
+        }
+    }
     defaultConfig {
         applicationId "com.wavejammobile"
         minSdkVersion rootProject.ext.minSdkVersion

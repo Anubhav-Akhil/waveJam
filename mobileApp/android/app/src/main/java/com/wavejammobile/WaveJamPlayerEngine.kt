@@ -308,11 +308,13 @@ class WaveJamPlayerEngine(
 
   private fun stopAudioThread() {
     runningFlag.set(false)
+    WaveJamAAudioBridge.nativeSignalStop()
     try {
       audioThread?.join(600)
     } catch (_: InterruptedException) {
     }
     audioThread = null
+    WaveJamAAudioBridge.nativeClose()
     releaseTrack()
   }
 
@@ -326,10 +328,15 @@ class WaveJamPlayerEngine(
     }
   }
 
-  private fun createTrack(rate: Int, lowLatency: Boolean, useNativeMinSize: Boolean): AudioTrack? {
+  private fun createTrack(
+    rate: Int,
+    lowLatency: Boolean,
+    useNativeMinSize: Boolean,
+    useGameUsage: Boolean,
+  ): AudioTrack? {
     val attrs = AudioAttributes.Builder()
-      .setUsage(AudioAttributes.USAGE_MEDIA)
-      .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+      .setUsage(if (useGameUsage) AudioAttributes.USAGE_GAME else AudioAttributes.USAGE_MEDIA)
+      .setContentType(if (useGameUsage) AudioAttributes.CONTENT_TYPE_SONIFICATION else AudioAttributes.CONTENT_TYPE_MUSIC)
       .build()
 
     val fmt = AudioFormat.Builder()
@@ -380,6 +387,7 @@ class WaveJamPlayerEngine(
 
   private fun createInitializedTrack(): AudioTrack {
     val nativeRate = resolveNativeOutputSampleRate()
+    // Escape OEM deep_buffer (120-320ms on USAGE_MEDIA+MUSIC) cleanly via USAGE_GAME if low-latency isn't granted
     val candidates = listOf(
       Triple(nativeRate, true, false),
       Triple(nativeRate, true, true),
@@ -387,20 +395,39 @@ class WaveJamPlayerEngine(
       Triple(48000, false, true),
       Triple(44100, false, true),
     )
+    var bestFallback: AudioTrack? = null
+    var bestFallbackRate = 48000
     for ((rate, lowLat, useMin) in candidates) {
-      val t = try {
-        createTrack(rate, lowLat, useMin)
-      } catch (_: Exception) {
-        null
+      for (useGame in listOf(false, true)) {
+        val t = try {
+          createTrack(rate, lowLat, useMin, useGame)
+        } catch (_: Exception) {
+          null
+        }
+        if (t != null && t.state == AudioTrack.STATE_INITIALIZED) {
+          val lowLatGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            t.performanceMode == AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
+          val smallRing = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            t.bufferSizeInFrames <= rate / 20 // <= 50ms
+          if ((lowLat && lowLatGranted) || smallRing) {
+            bestFallback?.release()
+            trackSampleRate = rate
+            return t
+          }
+          if (bestFallback == null) {
+            bestFallback = t
+            bestFallbackRate = rate
+          } else {
+            try { t.release() } catch (_: Exception) {}
+          }
+        } else {
+          try { t?.release() } catch (_: Exception) {}
+        }
       }
-      if (t != null && t.state == AudioTrack.STATE_INITIALIZED) {
-        trackSampleRate = rate
-        return t
-      }
-      try {
-        t?.release()
-      } catch (_: Exception) {
-      }
+    }
+    if (bestFallback != null) {
+      trackSampleRate = bestFallbackRate
+      return bestFallback
     }
     throw IllegalStateException("Unable to initialize AudioTrack on device")
   }
@@ -416,6 +443,56 @@ class WaveJamPlayerEngine(
     totalFramesWritten = 0L
   }
 
+  private fun processDspToPcm(floatL: FloatArray, floatR: FloatArray, outPcm: ShortArray): Float {
+    if (eqDirty) {
+      val fs = trackSampleRate.toDouble()
+      lowShelf.configureLowShelf(fs, 110.0, eqBassDb.toDouble())
+      midPeak.configurePeak(fs, 1000.0, 1.0, eqMidDb.toDouble())
+      highShelf.configureHighShelf(fs, 5500.0, eqTrebleDb.toDouble())
+      eqDirty = false
+    }
+    val effGain = if (muted) 0f else volume * masterVolume
+    var blockPeak = 0f
+    for (i in 0 until BLOCK_FRAMES) {
+      var l = floatL[i] * effGain
+      var r = floatR[i] * effGain
+      if (eqBassDb != 0f) {
+        l = lowShelf.processL(l)
+        r = lowShelf.processR(r)
+      }
+      if (eqMidDb != 0f) {
+        l = midPeak.processL(l)
+        r = midPeak.processR(r)
+      }
+      if (eqTrebleDb != 0f) {
+        l = highShelf.processL(l)
+        r = highShelf.processR(r)
+      }
+      l = max(-1f, min(1f, l))
+      r = max(-1f, min(1f, r))
+      val al = abs(l)
+      val ar = abs(r)
+      if (al > blockPeak) blockPeak = al
+      if (ar > blockPeak) blockPeak = ar
+
+      outPcm[i * 2] = (if (l < 0f) l * 32768f else l * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+      outPcm[i * 2 + 1] = (if (r < 0f) r * 32768f else r * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+    }
+    return blockPeak
+  }
+
+  private fun emitTelemetryTick(floatL: FloatArray, blockPeak: Float) {
+    val nowWall = System.currentTimeMillis()
+    if (nowWall - lastLevelsReportMs >= 42L) {
+      lastLevelsReportMs = nowWall
+      computeSpectrumAndEmit(floatL, blockPeak)
+    }
+    if (nowWall - lastStatsReportMs >= 200L) {
+      lastStatsReportMs = nowWall
+      onStats(latestStatus, latestSyncErrorMs, latestBufferedMs)
+    }
+  }
+
   private fun runAudioLoop() {
     val outPcm = ShortArray(BLOCK_FRAMES * 2)
     val floatL = FloatArray(BLOCK_FRAMES)
@@ -423,7 +500,7 @@ class WaveJamPlayerEngine(
     val ts = AudioTimestamp()
 
     while (runningFlag.get() && enabledFlag.get()) {
-      // Reset consumer-owned playout state cleanly inside audio thread on each track init
+      // Reset consumer-owned playout state cleanly inside audio thread on each stream init
       currPacket = null
       currPos = 0.0
       currGen = -1
@@ -436,6 +513,36 @@ class WaveJamPlayerEngine(
       holdFramesRemaining = 0
       eqDirty = true
 
+      // Primary path: native C++ AAudio low-latency callback engine (API 27+), matching Chrome WebAudio
+      val nativeRate = resolveNativeOutputSampleRate()
+      val aaudioRate = if (WaveJamAAudioBridge.isSupported()) {
+        try {
+          WaveJamAAudioBridge.nativeOpen(nativeRate)
+        } catch (_: Exception) {
+          -1
+        }
+      } else -1
+
+      if (aaudioRate > 0) {
+        trackSampleRate = aaudioRate
+        while (runningFlag.get() && enabledFlag.get()) {
+          val nowMonoMs = clockSync.monoMs()
+          val nowServerMs = nowMonoMs + clockSync.offsetMs
+          val hwDelayMs = WaveJamAAudioBridge.nativeGetDelayMs()
+          val speakerOutServerMs = nowServerMs + hwDelayMs
+
+          renderBlock(floatL, floatR, speakerOutServerMs, nowServerMs, hwDelayMs)
+          val blockPeak = processDspToPcm(floatL, floatR, outPcm)
+          if (!WaveJamAAudioBridge.nativeWrite(outPcm, BLOCK_FRAMES)) {
+            break
+          }
+          emitTelemetryTick(floatL, blockPeak)
+        }
+        WaveJamAAudioBridge.nativeClose()
+        continue
+      }
+
+      // Fallback path: Java AudioTrack (API 24-26 or rare ROMs without AAudio)
       val track = try {
         createInitializedTrack()
       } catch (_: Exception) {
@@ -461,14 +568,6 @@ class WaveJamPlayerEngine(
       var zeroWriteCount = 0
 
       while (runningFlag.get() && enabledFlag.get()) {
-        if (eqDirty) {
-          val fs = trackSampleRate.toDouble()
-          lowShelf.configureLowShelf(fs, 110.0, eqBassDb.toDouble())
-          midPeak.configurePeak(fs, 1000.0, 1.0, eqMidDb.toDouble())
-          highShelf.configureHighShelf(fs, 5500.0, eqTrebleDb.toDouble())
-          eqDirty = false
-        }
-
         // Compute exact server time when the *next* sample written to AudioTrack reaches speakers
         val nowMonoMs = clockSync.monoMs()
         val nowServerMs = nowMonoMs + clockSync.offsetMs
@@ -507,34 +606,7 @@ class WaveJamPlayerEngine(
 
         val speakerOutServerMs = nowServerMs + lastHwDelayMs
         renderBlock(floatL, floatR, speakerOutServerMs, nowServerMs, lastHwDelayMs)
-
-        val effGain = if (muted) 0f else volume * masterVolume
-        var blockPeak = 0f
-        for (i in 0 until BLOCK_FRAMES) {
-          var l = floatL[i] * effGain
-          var r = floatR[i] * effGain
-          if (eqBassDb != 0f) {
-            l = lowShelf.processL(l)
-            r = lowShelf.processR(r)
-          }
-          if (eqMidDb != 0f) {
-            l = midPeak.processL(l)
-            r = midPeak.processR(r)
-          }
-          if (eqTrebleDb != 0f) {
-            l = highShelf.processL(l)
-            r = highShelf.processR(r)
-          }
-          l = max(-1f, min(1f, l))
-          r = max(-1f, min(1f, r))
-          val al = abs(l)
-          val ar = abs(r)
-          if (al > blockPeak) blockPeak = al
-          if (ar > blockPeak) blockPeak = ar
-
-          outPcm[i * 2] = (if (l < 0f) l * 32768f else l * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
-          outPcm[i * 2 + 1] = (if (r < 0f) r * 32768f else r * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
-        }
+        val blockPeak = processDspToPcm(floatL, floatR, outPcm)
 
         val written = try {
           track.write(outPcm, 0, outPcm.size, AudioTrack.WRITE_BLOCKING)
@@ -562,15 +634,7 @@ class WaveJamPlayerEngine(
           totalFramesWritten += (written / 2)
         }
 
-        val nowWall = System.currentTimeMillis()
-        if (nowWall - lastLevelsReportMs >= 42L) {
-          lastLevelsReportMs = nowWall
-          computeSpectrumAndEmit(floatL, blockPeak)
-        }
-        if (nowWall - lastStatsReportMs >= 200L) {
-          lastStatsReportMs = nowWall
-          onStats(latestStatus, latestSyncErrorMs, latestBufferedMs)
-        }
+        emitTelemetryTick(floatL, blockPeak)
       }
 
       releaseTrack()
