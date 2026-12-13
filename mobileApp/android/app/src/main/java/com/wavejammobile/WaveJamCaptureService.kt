@@ -38,6 +38,8 @@ class WaveJamCaptureService : Service() {
     const val NOTIF_ID = 4091
     const val ACTION_START_SYSTEM = "com.wavejammobile.ACTION_START_SYSTEM"
     const val ACTION_START_MIC = "com.wavejammobile.ACTION_START_MIC"
+    const val ACTION_START_LISTENER = "com.wavejammobile.ACTION_START_LISTENER"
+    const val ACTION_STOP_LISTENER = "com.wavejammobile.ACTION_STOP_LISTENER"
     const val ACTION_STOP = "com.wavejammobile.ACTION_STOP"
     const val EXTRA_RESULT_CODE = "resultCode"
     const val EXTRA_RESULT_DATA = "resultData"
@@ -47,6 +49,7 @@ class WaveJamCaptureService : Service() {
   }
 
   private val capturing = AtomicBoolean(false)
+  @Volatile private var listeningForeground = false
   private var captureThread: Thread? = null
   private var mediaProjection: MediaProjection? = null
   private var audioRecord: AudioRecord? = null
@@ -63,11 +66,21 @@ class WaveJamCaptureService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     when (intent?.action) {
       ACTION_STOP -> {
+        listeningForeground = false
         stopCaptureInternal(notifyEngine = true)
+        stopForegroundCompat()
         stopSelf()
         return START_NOT_STICKY
       }
+      ACTION_START_LISTENER -> {
+        startListenerForeground()
+      }
+      ACTION_STOP_LISTENER -> {
+        stopListenerForeground()
+        return START_NOT_STICKY
+      }
       ACTION_START_SYSTEM -> {
+        listeningForeground = false
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
         val resultData = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
           intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
@@ -78,6 +91,7 @@ class WaveJamCaptureService : Service() {
         startSystemForegroundAndCapture(resultCode, resultData)
       }
       ACTION_START_MIC -> {
+        listeningForeground = false
         startMicForegroundAndCapture()
       }
     }
@@ -85,6 +99,7 @@ class WaveJamCaptureService : Service() {
   }
 
   override fun onDestroy() {
+    listeningForeground = false
     stopCaptureInternal(notifyEngine = false)
     if (activeInstance === this) activeInstance = null
     super.onDestroy()
@@ -130,12 +145,61 @@ class WaveJamCaptureService : Service() {
       .build()
   }
 
+  private fun buildListenerNotification(subtitle: String): Notification {
+    val openIntent = Intent(this, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val openPending = PendingIntent.getActivity(
+      this, 12, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    return NotificationCompat.Builder(this, CHANNEL_ID)
+      .setContentTitle("waveJam Active")
+      .setContentText(subtitle)
+      .setSmallIcon(android.R.drawable.ic_media_play)
+      .setOngoing(true)
+      .setContentIntent(openPending)
+      .build()
+  }
+
+  private fun stopForegroundCompat() {
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+      } else {
+        @Suppress("DEPRECATION")
+        stopForeground(true)
+      }
+    } catch (_: Exception) {
+    }
+  }
+
   private fun startForegroundCompat(notification: Notification, typeFlags: Int) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       startForeground(NOTIF_ID, notification, typeFlags)
     } else {
       startForeground(NOTIF_ID, notification)
     }
+  }
+
+  private fun startListenerForeground() {
+    if (capturing.get()) return
+    listeningForeground = true
+    val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+    } else 0
+    try {
+      startForegroundCompat(buildListenerNotification("Receiving synchronized room audio"), fgType)
+    } catch (_: Exception) {
+    }
+    acquireWakeLock()
+  }
+
+  private fun stopListenerForeground() {
+    listeningForeground = false
+    if (capturing.get()) return
+    releaseWakeLock()
+    stopForegroundCompat()
+    stopSelf()
   }
 
   @SuppressLint("MissingPermission")
@@ -257,7 +321,7 @@ class WaveJamCaptureService : Service() {
 
     WaveJamCoordinator.shared?.onCaptureStarted(sourceType, title, sampleRate)
 
-    val chunkFrames = 960 // 20ms @ 48kHz (50 pkt/s avoids cellular/Wi-Fi interrupt coalescing, divides by 1, 2, 3)
+    val chunkFrames = 480 // 10ms @ 48kHz (divides cleanly by 1, 2, and 3 for ADPCM profiles)
     val readBuf = ShortArray(chunkFrames * channels)
     val stereoInterleaved = ShortArray(chunkFrames * 2)
 

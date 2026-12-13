@@ -457,7 +457,7 @@ export class SyncAudioEngine {
   pushPacket(packet, nowServerMs) {
     if (!packet || !Number.isFinite(nowServerMs)) return;
 
-    if (packet.generation !== this.generation || packet.sampleRate !== this.sourceSampleRate || (packet.seq <= 5 && this.lastSeq > 20)) {
+    if (packet.generation !== this.generation || packet.sampleRate !== this.sourceSampleRate) {
       this.reset(packet.generation, packet.sampleRate);
     }
 

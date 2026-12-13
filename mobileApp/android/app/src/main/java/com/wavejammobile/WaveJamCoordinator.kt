@@ -258,6 +258,9 @@ class WaveJamCoordinator(
           player.masterVolume = room.optDouble("masterVolume", 1.0).toFloat()
         }
         emitEvent("wj:room", mapOf("json" to rawText))
+        if (role != "host" && player.isEnabled()) {
+          player.resetBuffer()
+        }
         if (role == "host" && isCapturing) {
           broadcastStreamConfig()
         }
@@ -492,9 +495,13 @@ class WaveJamCoordinator(
   }
 
   fun stopCaptureService() {
-    val i = Intent(appContext, WaveJamCaptureService::class.java).apply {
-      action = WaveJamCaptureService.ACTION_STOP
+    if (WaveJamCaptureService.activeInstance == null) return
+    try {
+      val i = Intent(appContext, WaveJamCaptureService::class.java).apply {
+        action = WaveJamCaptureService.ACTION_STOP
+      }
+      appContext.startService(i)
+    } catch (_: Exception) {
     }
-    appContext.startService(i)
   }
 }

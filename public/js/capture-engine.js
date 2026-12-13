@@ -33,7 +33,7 @@ export class AudioCaptureEngine {
     this.sourceType = 'none';
     this.nowPlaying = '';
     this.codec = 'adpcm';
-    this.generation = 1 + ((Date.now() + Math.floor(Math.random() * 1024)) & 0x3fff);
+    this.generation = 0;
     this.seq = 0;
     this.sampleRate = 48000;
     this.channels = 2;

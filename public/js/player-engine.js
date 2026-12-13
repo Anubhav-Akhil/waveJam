@@ -66,7 +66,7 @@ class ScheduledAudioEngine {
   pushPacket(packet, audioEpochServerMs) {
     if (!packet || !Number.isFinite(audioEpochServerMs)) return;
 
-    if (packet.generation !== this.generation || (packet.seq <= 5 && this.lastSeq > 20)) {
+    if (packet.generation !== this.generation) {
       this.reset(packet.generation);
     }
     if (packet.seq <= this.lastSeq) return;

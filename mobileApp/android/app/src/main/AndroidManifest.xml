@@ -26,7 +26,7 @@
         android:name=".WaveJamCaptureService"
         android:enabled="true"
         android:exported="false"
-        android:foregroundServiceType="mediaProjection|microphone" />
+        android:foregroundServiceType="mediaProjection|microphone|mediaPlayback" />
 
       <activity
         android:name=".MainActivity"
