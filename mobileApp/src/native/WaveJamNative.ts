@@ -194,6 +194,11 @@ export const WaveJamNative = {
     return NativeBridge.getOfflineIps();
   },
 
+  async getSuggestedOfflineIps(): Promise<OfflineIpInfo[]> {
+    if (!NativeBridge?.getSuggestedOfflineIps) return [];
+    return NativeBridge.getSuggestedOfflineIps();
+  },
+
   startOfflineDiscovery() {
     NativeBridge?.startOfflineDiscovery();
   },

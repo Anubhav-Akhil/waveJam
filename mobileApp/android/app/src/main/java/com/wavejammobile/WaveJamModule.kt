@@ -397,6 +397,12 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   }
 
   @ReactMethod
+  fun getSuggestedOfflineIps(promise: Promise) {
+    val ips = coordinator.nsdBrowser.getSuggestedHostIps()
+    promise.resolve(toWritableArray(ips))
+  }
+
+  @ReactMethod
   fun startOfflineDiscovery() {
     coordinator.nsdBrowser.startDiscovery()
   }

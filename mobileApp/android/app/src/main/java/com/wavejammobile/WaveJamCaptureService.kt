@@ -545,7 +545,13 @@ class WaveJamCaptureService : Service() {
     val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
     } else 0
-    startForegroundCompat(buildNotification("Playing $title (Offline Jam)"), fgType)
+    try {
+      startForegroundCompat(buildNotification("Playing $title (Offline Jam)"), fgType)
+    } catch (err: Exception) {
+      WaveJamCoordinator.shared?.onCaptureError(err.localizedMessage ?: "Offline playback foreground service was blocked.")
+      stopSelf()
+      return
+    }
 
     stopCaptureInternal(notifyEngine = false)
     acquireWakeLock()
@@ -616,7 +622,12 @@ class WaveJamCaptureService : Service() {
       },
       onError = { errMsg ->
         capturing.set(false)
+        activeFilePlayer = null
+        releaseWakeLock()
+        coord.onCaptureStopped(errMsg)
         coord.onCaptureError(errMsg)
+        stopForegroundCompat()
+        stopSelf()
       }
     )
     activeFilePlayer = player

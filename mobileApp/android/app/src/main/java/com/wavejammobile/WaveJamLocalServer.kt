@@ -1,6 +1,9 @@
 package com.wavejammobile
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -14,20 +17,23 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -43,6 +49,7 @@ class WaveJamLocalServer(
 ) {
   companion object {
     const val SERVICE_TYPE = "_wavejam._tcp."
+    const val DISCOVERY_UDP_PORT = 45889
     private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB025B1115"
     private const val MAX_BACKPRESSURE_BYTES = 64 * 1024
     private val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -51,6 +58,7 @@ class WaveJamLocalServer(
   private val running = AtomicBoolean(false)
   private var serverSocket: ServerSocket? = null
   private var acceptThread: Thread? = null
+  private var beaconThread: Thread? = null
   @Volatile var port: Int = 0
     private set
 
@@ -232,6 +240,11 @@ class WaveJamLocalServer(
       start()
     }
 
+    beaconThread = Thread({ runUdpBeaconLoop() }, "WaveJamOfflineBeacon").apply {
+      isDaemon = true
+      start()
+    }
+
     onServerState(true, port, getLocalIpAddresses(), null)
     return port
   }
@@ -246,6 +259,8 @@ class WaveJamLocalServer(
     }
     serverSocket = null
     acceptThread = null
+    beaconThread?.interrupt()
+    beaconThread = null
     port = 0
 
     for (room in rooms.values) {
@@ -319,6 +334,7 @@ class WaveJamLocalServer(
           .put("mode", "offline-hotspot")
           .put("port", port)
           .put("ips", ipsJson)
+          .put("rooms", serializeActiveRooms())
           .toString()
         val resp = (
           "HTTP/1.1 200 OK\r\n" +
@@ -577,13 +593,17 @@ class WaveJamLocalServer(
 
   private fun joinRoom(conn: ClientConn, msg: JSONObject) {
     val reqCode = sanitizeRoomCode(msg.optString("roomCode"))
-    val room = rooms[reqCode] ?: if (rooms.size == 1 && reqCode.isEmpty()) rooms.values.firstOrNull() else null
+    val room = if (reqCode.isNotEmpty()) {
+      rooms[reqCode] ?: rooms.values.firstOrNull()
+    } else {
+      rooms.values.firstOrNull()
+    }
     if (room == null) {
       conn.enqueueText(
         JSONObject()
           .put("type", "room:error")
           .put("code", "ROOM_NOT_FOUND")
-          .put("message", "No offline room \"$reqCode\" found on this hotspot.")
+          .put("message", "No live offline jam found on this hotspot host.")
           .toString()
       )
       return
@@ -894,6 +914,95 @@ class WaveJamLocalServer(
     return s.ifEmpty { fallback }
   }
 
+  private fun serializeActiveRooms(): JSONArray {
+    val arr = JSONArray()
+    for (r in rooms.values) {
+      arr.put(
+        JSONObject()
+          .put("roomCode", r.code)
+          .put("title", r.title)
+          .put("hostName", r.hostName)
+          .put("port", port)
+          .put("memberCount", r.members.size)
+          .put("active", r.streamConfig.active)
+          .put("sourceType", r.streamConfig.sourceType)
+          .put("nowPlaying", r.streamConfig.nowPlaying)
+      )
+    }
+    return arr
+  }
+
+  private fun runUdpBeaconLoop() {
+    var ds: DatagramSocket? = null
+    try {
+      ds = DatagramSocket().apply { broadcast = true }
+      while (running.get()) {
+        val room = rooms.values.firstOrNull()
+        val p = port
+        if (room != null && p > 0) {
+          val payload = JSONObject()
+            .put("app", "wavejam-offline")
+            .put("roomCode", room.code)
+            .put("title", room.title)
+            .put("hostName", room.hostName)
+            .put("port", p)
+            .put("memberCount", room.members.size)
+            .put("active", room.streamConfig.active)
+            .put("nowPlaying", room.streamConfig.nowPlaying)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+
+          val targets = LinkedHashSet<InetAddress>()
+          try {
+            targets.add(InetAddress.getByName("255.255.255.255"))
+          } catch (_: Exception) {
+          }
+          try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+              val iface = ifaces.nextElement()
+              if (!iface.isUp || iface.isLoopback) continue
+              val ifName = (iface.name ?: "").lowercase()
+              if (ifName.startsWith("rmnet") || ifName.startsWith("ccmni") || ifName.startsWith("pdp") || ifName.startsWith("tun")) {
+                continue
+              }
+              for (ia in iface.interfaceAddresses) {
+                val addr = ia.address
+                if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                  ia.broadcast?.let { targets.add(it) }
+                  val bytes = addr.address
+                  if (bytes.size == 4) {
+                    val bcast = byteArrayOf(bytes[0], bytes[1], bytes[2], (-1).toByte())
+                    try {
+                      targets.add(InetAddress.getByAddress(bcast))
+                    } catch (_: Exception) {
+                    }
+                  }
+                }
+              }
+            }
+          } catch (_: Exception) {
+          }
+
+          for (dest in targets) {
+            try {
+              ds.send(DatagramPacket(payload, payload.size, dest, DISCOVERY_UDP_PORT))
+            } catch (_: Exception) {
+            }
+          }
+        }
+        try {
+          Thread.sleep(1100L)
+        } catch (_: InterruptedException) {
+          break
+        }
+      }
+    } catch (_: Exception) {
+    } finally {
+      try { ds?.close() } catch (_: Exception) {}
+    }
+  }
+
   fun getLocalIpAddresses(): List<Map<String, String>> {
     val list = ArrayList<Pair<Int, Map<String, String>>>()
     try {
@@ -912,8 +1021,8 @@ class WaveJamLocalServer(
           if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
             val ip = addr.hostAddress ?: continue
             val priority = when {
-              ifName.contains("ap") || ifName.contains("swlan") || ip.endsWith(".43.1") || ip.endsWith(".1") -> 0
-              ifName.contains("wlan") -> 1
+              ifName.contains("ap") || ifName.contains("swlan") || ifName.contains("softap") || ip.endsWith(".43.1") || ip.endsWith(".1") -> 0
+              ifName.contains("wlan") || ifName.contains("wifi") -> 1
               else -> 2
             }
             val label = when (priority) {
@@ -984,26 +1093,114 @@ class WaveJamLocalServer(
 }
 
 /**
- * Discovers offline WaveJam rooms advertised over Wi-Fi / Hotspot via Android NsdManager.
+ * Discovers offline WaveJam rooms advertised over Wi-Fi / Hotspot using three parallel channels:
+ * 1) UDP LAN/Hotspot broadcast beacons, 2) Active Wi-Fi/Hotspot Gateway HTTP probes, and 3) NsdManager mDNS.
  */
 class WaveJamNsdBrowser(
   private val appContext: Context,
   private val onRoomsChanged: (List<Map<String, Any>>) -> Unit,
 ) {
+  private data class DiscoveredEntry(val lastSeenMs: Long, val payload: Map<String, Any>)
+
   private val nsdManager by lazy {
     appContext.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
   }
   private val handler = Handler(Looper.getMainLooper())
-  private val discovered = ConcurrentHashMap<String, Map<String, Any>>()
+  private val discovered = ConcurrentHashMap<String, DiscoveredEntry>()
   private val resolveQueue = ConcurrentLinkedQueue<NsdServiceInfo>()
   private val resolving = AtomicBoolean(false)
+  private val browsing = AtomicBoolean(false)
   private var discoveryListener: NsdManager.DiscoveryListener? = null
   private var multicastLock: WifiManager.MulticastLock? = null
+  private var udpThread: Thread? = null
+  private var probeThread: Thread? = null
+  private var udpSocket: DatagramSocket? = null
+
+  fun getWifiNetwork(): Network? {
+    try {
+      val cm = appContext.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+      @Suppress("DEPRECATION")
+      for (net in cm.allNetworks) {
+        val caps = cm.getNetworkCapabilities(net)
+        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+          return net
+        }
+      }
+    } catch (_: Exception) {
+    }
+    return null
+  }
+
+  fun getSuggestedHostIps(): List<Map<String, String>> {
+    val list = ArrayList<Map<String, String>>()
+    val seen = HashSet<String>()
+    fun addIp(name: String, addr: String?) {
+      if (addr.isNullOrEmpty() || addr == "0.0.0.0" || !seen.add(addr)) return
+      list.add(mapOf("name" to name, "address" to addr))
+    }
+
+    try {
+      val cm = appContext.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+      if (cm != null) {
+        @Suppress("DEPRECATION")
+        for (net in cm.allNetworks) {
+          val caps = cm.getNetworkCapabilities(net) ?: continue
+          if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+          val lp = cm.getLinkProperties(net) ?: continue
+          for (route in lp.routes) {
+            val gw = route.gateway
+            if (gw is Inet4Address && !gw.isLoopbackAddress && !gw.isAnyLocalAddress && gw.isSiteLocalAddress) {
+              addIp("Hotspot / Router", gw.hostAddress)
+            }
+          }
+        }
+      }
+    } catch (_: Exception) {
+    }
+
+    try {
+      val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+      @Suppress("DEPRECATION")
+      val gwInt = wm?.dhcpInfo?.gateway ?: 0
+      if (gwInt != 0) {
+        val gwIp = "${gwInt and 0xff}.${(gwInt ushr 8) and 0xff}.${(gwInt ushr 16) and 0xff}.${(gwInt ushr 24) and 0xff}"
+        addIp("Wi-Fi Gateway", gwIp)
+      }
+    } catch (_: Exception) {
+    }
+
+    try {
+      val ifaces = NetworkInterface.getNetworkInterfaces()
+      while (ifaces != null && ifaces.hasMoreElements()) {
+        val iface = ifaces.nextElement()
+        if (!iface.isUp || iface.isLoopback) continue
+        val ifName = (iface.name ?: "").lowercase()
+        if (!ifName.contains("wlan") && !ifName.contains("wifi") && !ifName.contains("ap") && !ifName.contains("swlan")) {
+          continue
+        }
+        val addrs = iface.inetAddresses
+        while (addrs.hasMoreElements()) {
+          val addr = addrs.nextElement()
+          if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+            val raw = addr.address
+            if (raw.size == 4 && (raw[3].toInt() and 0xff) != 1) {
+              val gwGuess = "${raw[0].toInt() and 0xff}.${raw[1].toInt() and 0xff}.${raw[2].toInt() and 0xff}.1"
+              addIp("Subnet Host", gwGuess)
+            }
+          }
+        }
+      }
+    } catch (_: Exception) {
+    }
+
+    return list
+  }
 
   fun startDiscovery() {
     stopDiscovery()
     discovered.clear()
     resolveQueue.clear()
+    browsing.set(true)
     emitList()
 
     try {
@@ -1013,6 +1210,15 @@ class WaveJamNsdBrowser(
         acquire()
       }
     } catch (_: Exception) {
+    }
+
+    udpThread = Thread({ runUdpListenerLoop() }, "WaveJamOfflineUdpScan").apply {
+      isDaemon = true
+      start()
+    }
+    probeThread = Thread({ runHttpProbeLoop() }, "WaveJamOfflineHttpProbe").apply {
+      isDaemon = true
+      start()
     }
 
     try {
@@ -1025,12 +1231,21 @@ class WaveJamNsdBrowser(
           }
         }
         override fun onServiceLost(service: NsdServiceInfo) {
-          discovered.remove(service.serviceName)
+          val targetName = service.serviceName
+          for ((k, entry) in discovered.entries) {
+            if (entry.payload["serviceName"] == targetName) {
+              discovered.remove(k)
+            }
+          }
           emitList()
         }
         override fun onDiscoveryStopped(serviceType: String) {}
         override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-          stopDiscovery()
+          val l = discoveryListener
+          discoveryListener = null
+          if (l != null) {
+            try { nsdManager?.stopServiceDiscovery(l) } catch (_: Exception) {}
+          }
         }
         override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
       }
@@ -1041,6 +1256,7 @@ class WaveJamNsdBrowser(
   }
 
   fun stopDiscovery() {
+    browsing.set(false)
     val l = discoveryListener
     discoveryListener = null
     if (l != null) {
@@ -1049,6 +1265,12 @@ class WaveJamNsdBrowser(
       } catch (_: Exception) {
       }
     }
+    try { udpSocket?.close() } catch (_: Exception) {}
+    udpSocket = null
+    udpThread?.interrupt()
+    udpThread = null
+    probeThread?.interrupt()
+    probeThread = null
     try {
       multicastLock?.let { if (it.isHeld) it.release() }
     } catch (_: Exception) {
@@ -1056,6 +1278,147 @@ class WaveJamNsdBrowser(
     multicastLock = null
     resolveQueue.clear()
     resolving.set(false)
+  }
+
+  private fun upsertRoom(
+    hostIp: String,
+    port: Int,
+    roomCode: String,
+    title: String,
+    hostName: String,
+    active: Boolean,
+    nowPlaying: String,
+    memberCount: Int,
+    serviceName: String = "WJ-$hostIp:$port",
+  ) {
+    val key = "$hostIp:$port"
+    discovered[key] = DiscoveredEntry(
+      lastSeenMs = System.currentTimeMillis(),
+      payload = mapOf(
+        "serviceName" to serviceName,
+        "roomCode" to roomCode,
+        "title" to title,
+        "hostName" to hostName,
+        "hostIp" to hostIp,
+        "port" to port,
+        "url" to "http://$hostIp:$port",
+        "active" to active,
+        "nowPlaying" to nowPlaying,
+        "memberCount" to memberCount,
+      ),
+    )
+    emitList()
+  }
+
+  private fun pruneExpired() {
+    val cutoff = System.currentTimeMillis() - 9500L
+    var removed = false
+    for ((k, entry) in discovered.entries) {
+      if (entry.lastSeenMs < cutoff) {
+        if (discovered.remove(k) != null) removed = true
+      }
+    }
+    if (removed) emitList()
+  }
+
+  private fun runUdpListenerLoop() {
+    var sock: DatagramSocket? = null
+    try {
+      sock = DatagramSocket(null).apply {
+        reuseAddress = true
+        broadcast = true
+        bind(InetSocketAddress(WaveJamLocalServer.DISCOVERY_UDP_PORT))
+        soTimeout = 1400
+      }
+      udpSocket = sock
+      try {
+        getWifiNetwork()?.bindSocket(sock)
+      } catch (_: Exception) {
+      }
+      val buf = ByteArray(2048)
+      while (browsing.get()) {
+        try {
+          val pkt = DatagramPacket(buf, buf.size)
+          sock.receive(pkt)
+          val senderIp = pkt.address?.hostAddress ?: continue
+          val raw = String(pkt.data, pkt.offset, pkt.length, Charsets.UTF_8)
+          val obj = JSONObject(raw)
+          if (obj.optString("app") != "wavejam-offline") continue
+          val p = obj.optInt("port", 3000)
+          if (p <= 0) continue
+          val code = obj.optString("roomCode", "JAM")
+          val title = obj.optString("title", "Offline Jam")
+          val hostName = obj.optString("hostName", "Host")
+          val active = obj.optBoolean("active", false)
+          val nowPlaying = obj.optString("nowPlaying", "")
+          val memberCount = obj.optInt("memberCount", 1)
+          upsertRoom(senderIp, p, code, title, hostName, active, nowPlaying, memberCount)
+        } catch (_: Exception) {
+        }
+      }
+    } catch (_: Exception) {
+    } finally {
+      try { sock?.close() } catch (_: Exception) {}
+      if (udpSocket === sock) udpSocket = null
+    }
+  }
+
+  private fun runHttpProbeLoop() {
+    while (browsing.get()) {
+      val candidates = LinkedHashSet<String>()
+      for (sug in getSuggestedHostIps()) {
+        sug["address"]?.let { candidates.add(it) }
+      }
+      candidates.add("192.168.43.1")
+      candidates.add("192.168.137.1")
+      val wifiNet = getWifiNetwork()
+
+      for (ip in candidates) {
+        if (!browsing.get()) break
+        for (p in intArrayOf(3000, 3001)) {
+          if (!browsing.get()) break
+          var conn: HttpURLConnection? = null
+          try {
+            val url = URL("http://$ip:$p/offline-rooms")
+            conn = (if (wifiNet != null) wifiNet.openConnection(url) else url.openConnection()) as HttpURLConnection
+            conn.connectTimeout = 350
+            conn.readTimeout = 400
+            conn.requestMethod = "GET"
+            if (conn.responseCode == 200) {
+              val text = conn.inputStream.bufferedReader().use { it.readText() }
+              val root = JSONObject(text)
+              val roomsArr = root.optJSONArray("rooms")
+              if (roomsArr != null && roomsArr.length() > 0) {
+                for (i in 0 until roomsArr.length()) {
+                  val r = roomsArr.optJSONObject(i) ?: continue
+                  upsertRoom(
+                    hostIp = ip,
+                    port = r.optInt("port", p),
+                    roomCode = r.optString("roomCode", "JAM"),
+                    title = r.optString("title", "Offline Jam"),
+                    hostName = r.optString("hostName", "Host"),
+                    active = r.optBoolean("active", false),
+                    nowPlaying = r.optString("nowPlaying", ""),
+                    memberCount = r.optInt("memberCount", 1),
+                  )
+                }
+              }
+              break
+            }
+          } catch (_: Exception) {
+          } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+          }
+        }
+      }
+
+      pruneExpired()
+      try {
+        Thread.sleep(1800L)
+      } catch (_: InterruptedException) {
+        break
+      }
+    }
   }
 
   private fun drainResolveQueue() {
@@ -1081,15 +1444,17 @@ class WaveJamNsdBrowser(
             val parts = serviceInfo.serviceName.split("-", limit = 3)
             val code = if (parts.size >= 2) parts[1] else "JAM"
             val title = if (parts.size >= 3) parts[2] else "Offline Jam"
-            discovered[serviceInfo.serviceName] = mapOf(
-              "serviceName" to serviceInfo.serviceName,
-              "roomCode" to code,
-              "title" to title,
-              "hostIp" to hostAddr,
-              "port" to resolvedPort,
-              "url" to "http://$hostAddr:$resolvedPort",
+            upsertRoom(
+              hostIp = hostAddr,
+              port = resolvedPort,
+              roomCode = code,
+              title = title,
+              hostName = title,
+              active = false,
+              nowPlaying = "",
+              memberCount = 1,
+              serviceName = serviceInfo.serviceName,
             )
-            emitList()
           }
           resolving.set(false)
           handler.post { drainResolveQueue() }
@@ -1102,7 +1467,7 @@ class WaveJamNsdBrowser(
 
   private fun emitList() {
     handler.post {
-      onRoomsChanged(discovered.values.toList())
+      onRoomsChanged(discovered.values.map { it.payload })
     }
   }
 }

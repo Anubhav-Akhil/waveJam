@@ -167,13 +167,30 @@ class WaveJamCoordinator(
     }
   }
 
+  private fun isRemoteOfflineLanUrl(wsUrl: String): Boolean {
+    if (!wsUrl.startsWith("ws://", ignoreCase = true)) return false
+    val hostPort = wsUrl.substring(5).substringBefore('/').lowercase()
+    return !hostPort.startsWith("127.0.0.1") && !hostPort.startsWith("localhost")
+  }
+
+  private fun selectSocketClient(wsUrl: String): OkHttpClient {
+    if (isRemoteOfflineLanUrl(wsUrl)) {
+      val wifiNet = nsdBrowser.getWifiNetwork()
+      if (wifiNet != null) {
+        return client.newBuilder().socketFactory(wifiNet.socketFactory).build()
+      }
+    }
+    return client
+  }
+
   private fun openSocket(wsUrl: String) {
     handler.removeCallbacks(reconnectRunnable)
     ws?.cancel()
     emitEvent("wj:connection", mapOf("status" to "connecting", "text" to "Connecting…"))
 
     val req = Request.Builder().url(wsUrl).build()
-    ws = client.newWebSocket(req, object : WebSocketListener() {
+    val activeClient = selectSocketClient(wsUrl)
+    ws = activeClient.newWebSocket(req, object : WebSocketListener() {
       override fun onOpen(webSocket: WebSocket, response: Response) {
         if (webSocket !== ws) return
         backoffMs = 1600L
@@ -202,6 +219,17 @@ class WaveJamCoordinator(
 
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
         if (webSocket !== ws) return
+        if (wsUrl.startsWith("ws://", ignoreCase = true) && roomCode == null) {
+          shouldReconnect = false
+          clockSync.stop()
+          handler.removeCallbacks(statsRunnable)
+          emitEvent("wj:connection", mapOf("status" to "disconnected", "text" to "Offline Mode"))
+          emitEvent("wj:error", mapOf(
+            "code" to "OFFLINE_CONNECT_FAILED",
+            "message" to "Could not reach offline host (${t.localizedMessage ?: "connection failed"}). Verify Hotspot IP & that Host Jam is running."
+          ))
+          return
+        }
         handleSocketDown()
       }
     })
@@ -423,13 +451,18 @@ class WaveJamCoordinator(
   fun consumeGenerationReset(): Boolean = generationDirty.getAndSet(false)
 
   fun onCaptureStarted(sourceType: String, title: String, srcSampleRate: Int) {
-    if (sourceType != "file" && role == "host" && player.isEnabled()) {
-      player.disable()
-    }
     isCapturing = true
     captureMuted = false
     captureSourceType = sourceType
     captureNowPlaying = title
+    if (sourceType == "file") {
+      if (hostFileMonitor && !player.isEnabled()) {
+        player.targetLatencyMs = targetLatencyMs.toDouble()
+        player.enable()
+      }
+    } else if (role == "host" && player.isEnabled()) {
+      player.disable()
+    }
     broadcastStreamConfig(srcSampleRate)
     emitEvent("wj:capture", mapOf(
       "active" to true,
@@ -503,10 +536,6 @@ class WaveJamCoordinator(
   }
 
   fun startFileCaptureService(uriStr: String, title: String) {
-    if (hostFileMonitor && !player.isEnabled()) {
-      player.targetLatencyMs = targetLatencyMs.toDouble()
-      player.enable()
-    }
     val i = Intent(appContext, WaveJamCaptureService::class.java).apply {
       action = WaveJamCaptureService.ACTION_START_FILE
       putExtra(WaveJamCaptureService.EXTRA_FILE_URI, uriStr)

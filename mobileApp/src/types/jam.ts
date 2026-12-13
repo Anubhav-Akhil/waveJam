@@ -17,9 +17,13 @@ export interface OfflineNearbyRoom {
   serviceName: string;
   roomCode: string;
   title: string;
+  hostName?: string;
   hostIp: string;
   port: number;
   url: string;
+  active?: boolean;
+  nowPlaying?: string;
+  memberCount?: number;
 }
 
 export interface MemberStats {

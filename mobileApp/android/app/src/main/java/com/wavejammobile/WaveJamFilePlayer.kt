@@ -205,7 +205,8 @@ class WaveJamFilePlayer(
           }
           continue
         } else if (outIdx >= 0) {
-          if (bufInfo.size > 0) {
+          val isConfig = (bufInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+          if (!isConfig && bufInfo.size > 0) {
             currentPosUs = bufInfo.presentationTimeUs.coerceAtLeast(currentPosUs)
             val outBuf = codec.getOutputBuffer(outIdx)
             if (outBuf != null) {
@@ -243,7 +244,7 @@ class WaveJamFilePlayer(
                 val step = srcRate.toDouble() / targetRate.toDouble()
                 var pos = resampleCarry
                 while (pos < srcFrames && runningFlag.get()) {
-                  if (paused.get() || pendingSeekUs.get() != null) break
+                  if (pendingSeekUs.get() != null) break
                   val i0 = floor(pos).toInt()
                   val frac = (pos - i0).toFloat()
                   val l0 = if (i0 < 0) prevL else srcL[min(i0, srcFrames - 1)]

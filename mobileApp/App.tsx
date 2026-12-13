@@ -154,9 +154,11 @@ function WaveJamApp() {
 
   // Offline Wi-Fi / Hotspot state
   const [offlineIps, setOfflineIps] = useState<OfflineIpInfo[]>([]);
+  const [offlineSuggestedIps, setOfflineSuggestedIps] = useState<OfflineIpInfo[]>([]);
   const [offlineServerPort, setOfflineServerPort] = useState(3000);
   const [offlineHostIp, setOfflineHostIp] = useState('192.168.43.1');
   const [offlineManualHost, setOfflineManualHost] = useState('192.168.43.1');
+  const offlineHostManualEditedRef = useRef(false);
   const [nearbyRooms, setNearbyRooms] = useState<OfflineNearbyRoom[]>([]);
   const [offlinePlaylist, setOfflinePlaylist] = useState<OfflineFileItem[]>([]);
   const [offlineTrackIdx, setOfflineTrackIdx] = useState(0);
@@ -573,15 +575,32 @@ function WaveJamApp() {
 
   const refreshOfflineIps = async () => {
     try {
-      const ips = await WaveJamNative.getOfflineIps();
+      const [ips, suggested] = await Promise.all([
+        WaveJamNative.getOfflineIps(),
+        WaveJamNative.getSuggestedOfflineIps(),
+      ]);
       setOfflineIps(ips);
       if (ips.length > 0 && !ips.some((i) => i.address === offlineHostIp)) {
         setOfflineHostIp(ips[0].address);
+      }
+      setOfflineSuggestedIps(suggested);
+      if (suggested.length > 0 && !offlineHostManualEditedRef.current) {
+        setOfflineManualHost(suggested[0].address);
       }
     } catch {
       // ignore
     }
   };
+
+  useEffect(() => {
+    if (netMode !== 'offline') return;
+    if (room && role !== 'host') return;
+    const timer = setInterval(() => {
+      refreshOfflineIps();
+    }, 2500);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [netMode, room, role, offlineHostIp]);
 
   const switchAppMode = async (mode: NetworkMode) => {
     if (mode === netMode) return;
@@ -593,7 +612,7 @@ function WaveJamApp() {
     if (mode === 'offline') {
       WaveJamNative.disconnect();
       setConnStatus('disconnected');
-      setConnText('Offline Mode');
+      setConnText('Offline Ready');
       setRttMs(null);
       setHostCodec('adpcm');
       setHostLatency(80);
@@ -644,7 +663,6 @@ function WaveJamApp() {
         pendingConnectActionRef.current = {
           kind: 'create',
           roomTitle: title,
-          roomCode: customCode,
           name: cleanName,
           codec: hostCodec,
           targetLatencyMs: hostLatency,
@@ -673,30 +691,40 @@ function WaveJamApp() {
 
   const handleJoinRoom = (overrideCode?: string, overrideHostUrl?: string) => {
     setBanner(null);
-    const code = (overrideCode ?? joinCode).trim().toUpperCase();
     const cleanName = listenerName.trim();
-    if (!code) {
-      showToast('Please enter or scan a valid Room Code.');
-      return;
-    }
     if (!cleanName) {
-      showToast('Please enter your name before joining the room.');
+      showToast('Please enter your name before joining.');
       return;
     }
-    WaveJamNative.setPref('wavejam_listener_name', cleanName);
 
     if (netMode === 'offline') {
-      const targetUrl = normalizeServerUrl(overrideHostUrl || offlineManualHost);
+      const hostRaw = (overrideHostUrl ?? offlineManualHost).trim();
+      if (!hostRaw) {
+        showToast('Please enter Host Hotspot / Wi-Fi IP or tap a broadcasted jam above.');
+        return;
+      }
+      WaveJamNative.setPref('wavejam_listener_name', cleanName);
+      const targetUrl = normalizeServerUrl(hostRaw);
+      const pickedIp = targetUrl.replace(/^https?:\/\//i, '').split(':')[0];
+      if (pickedIp) {
+        setOfflineHostIp(pickedIp);
+      }
       WaveJamNative.stopOfflineDiscovery();
       pendingConnectActionRef.current = {
         kind: 'join',
-        roomCode: code,
+        roomCode: (overrideCode ?? '').trim().toUpperCase(),
         name: cleanName,
       };
       WaveJamNative.connect(targetUrl);
       return;
     }
 
+    const code = (overrideCode ?? joinCode).trim().toUpperCase();
+    if (!code) {
+      showToast('Please enter or scan a valid Room Code.');
+      return;
+    }
+    WaveJamNative.setPref('wavejam_listener_name', cleanName);
     if (connStatus !== 'connected') {
       showToast('Waiting for WaveJam server connection…');
       return;
@@ -833,7 +861,7 @@ function WaveJamApp() {
         WaveJamNative.stopOfflineServer();
         WaveJamNative.disconnect();
         setConnStatus('disconnected');
-        setConnText('Offline Mode');
+        setConnText('Offline Ready');
       }
       cleanupRoomLocal();
       setLobbyTab('home');
@@ -843,7 +871,7 @@ function WaveJamApp() {
       if (netMode === 'offline') {
         WaveJamNative.disconnect();
         setConnStatus('disconnected');
-        setConnText('Offline Mode');
+        setConnText('Offline Ready');
         WaveJamNative.startOfflineDiscovery();
       }
     }
@@ -931,8 +959,10 @@ function WaveJamApp() {
           {netMode === 'offline' ? (
             <>
               <View style={styles.sectionHead}>
-                <Text style={styles.fieldLabel}>Offline Wi-Fi / Hotspot IPs (No Internet Needed)</Text>
-                <Pressable style={styles.chipBtn} onPress={refreshOfflineIps}>
+                <Text style={[styles.fieldLabel, { flex: 1, flexShrink: 1 }]}>
+                  Offline Wi-Fi / Hotspot IPs (No Internet Needed)
+                </Text>
+                <Pressable style={[styles.chipBtn, { flexShrink: 0, marginRight: 0 }]} onPress={refreshOfflineIps}>
                   <Text style={styles.chipText}>Refresh IPs</Text>
                 </Pressable>
               </View>
@@ -945,7 +975,7 @@ function WaveJamApp() {
                   Turn on Android Mobile Hotspot or connect devices to the same Wi-Fi network.
                 </Text>
               )}
-              <Pressable style={styles.chipBtn} onPress={() => switchAppMode('online')}>
+              <Pressable style={[styles.chipBtn, { alignSelf: 'flex-start' }]} onPress={() => switchAppMode('online')}>
                 <Text style={styles.chipText}>Switch to Online Anywhere</Text>
               </Pressable>
             </>
@@ -1001,24 +1031,6 @@ function WaveJamApp() {
           contentContainerStyle={[styles.scrollPad, { paddingBottom: insets.bottom + 28 }]}
           keyboardShouldPersistTaps="handled"
         >
-          {/* Top Online Anywhere vs Offline Hotspot/Wi-Fi Switch */}
-          <View style={styles.netModeRow}>
-            <Pressable
-              onPress={() => switchAppMode('online')}
-              style={[styles.netBtn, netMode === 'online' && styles.netBtnActive]}
-            >
-              <Text style={styles.netTitle}>Online Anywhere</Text>
-              <Text style={styles.netSub}>4G/5G &amp; Cloud Sync</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => switchAppMode('offline')}
-              style={[styles.netBtn, netMode === 'offline' && styles.netBtnActive]}
-            >
-              <Text style={styles.netTitle}>Offline Hotspot / Wi-Fi</Text>
-              <Text style={styles.netSub}>No Internet • Songs &amp; Mic</Text>
-            </Pressable>
-          </View>
-
           {/* Mobile Tab Switcher */}
           <View style={styles.switcher}>
             {(['home', 'join', 'broadcast'] as LobbyTab[]).map((tab) => (
@@ -1026,8 +1038,9 @@ function WaveJamApp() {
                 key={tab}
                 onPress={() => {
                   setLobbyTab(tab);
-                  if (netMode === 'offline' && tab === 'join') {
-                    WaveJamNative.startOfflineDiscovery();
+                  if (netMode === 'offline') {
+                    refreshOfflineIps();
+                    if (tab === 'join') WaveJamNative.startOfflineDiscovery();
                   }
                 }}
                 style={[styles.switchPill, lobbyTab === tab && styles.switchPillActive]}
@@ -1047,7 +1060,7 @@ function WaveJamApp() {
                   <Text style={styles.fwBold}>Music</Text>
                 </Text>
                 <Text style={styles.heroSub}>
-                  Capture Spotify, YouTube Music, or any sound straight from your Android phone and play tightly synced across every speaker.
+                  Capture Spotify, YouTube Music, offline songs, or mic on Android and play tightly synced Online Anywhere or Offline on Hotspot.
                 </Text>
               </View>
 
@@ -1055,15 +1068,30 @@ function WaveJamApp() {
                 <View style={styles.badgeOutline}>
                   <Text style={styles.badgeOutlineText}>MOBILE ANDROID STUDIO</Text>
                 </View>
-                <Text style={styles.cardTitle}>Stream from phone speakers or sync together</Text>
+                <Text style={styles.cardTitle}>Stream online anywhere or offline via Hotspot</Text>
                 <Text style={styles.mutedText}>
-                  Built with Android MediaProjection AudioPlaybackCapture for whole-device streaming and native AudioTrack sub-millisecond clock lock.
+                  Built with native AudioTrack sub-millisecond clock lock. Choose Online Anywhere or Offline Hotspot / Wi-Fi inside Broadcast and Join Room.
                 </Text>
                 <View style={styles.rowGap}>
-                  <Pressable style={[styles.btnPrimary, { flex: 1 }]} onPress={() => setLobbyTab('broadcast')}>
-                    <Text style={styles.btnPrimaryText}>Broadcast Phone</Text>
+                  <Pressable
+                    style={[styles.btnPrimary, { flex: 1 }]}
+                    onPress={() => {
+                      setLobbyTab('broadcast');
+                      if (netMode === 'offline') refreshOfflineIps();
+                    }}
+                  >
+                    <Text style={styles.btnPrimaryText}>Broadcast</Text>
                   </Pressable>
-                  <Pressable style={[styles.btnSecondary, { flex: 1 }]} onPress={() => setLobbyTab('join')}>
+                  <Pressable
+                    style={[styles.btnSecondary, { flex: 1 }]}
+                    onPress={() => {
+                      setLobbyTab('join');
+                      if (netMode === 'offline') {
+                        refreshOfflineIps();
+                        WaveJamNative.startOfflineDiscovery();
+                      }
+                    }}
+                  >
                     <Text style={styles.btnSecondaryText}>Join Room</Text>
                   </Pressable>
                 </View>
@@ -1073,52 +1101,6 @@ function WaveJamApp() {
 
           {lobbyTab === 'join' && (
             <View style={styles.stack}>
-              {netMode === 'offline' && (
-                <View style={styles.card}>
-                  <View style={styles.sectionHead}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.cardSubTitle}>Nearby Offline Jams</Text>
-                      <Text style={styles.mutedXs}>Connect to Host phone Wi-Fi or Hotspot — no internet needed</Text>
-                    </View>
-                    <Pressable style={styles.chipBtn} onPress={() => WaveJamNative.startOfflineDiscovery()}>
-                      <Text style={styles.chipText}>Scan Nearby</Text>
-                    </Pressable>
-                  </View>
-
-                  {nearbyRooms.length === 0 ? (
-                    <Text style={styles.mutedSm}>
-                      Searching Wi-Fi / Hotspot… Or scan the Host QR / enter Host IP below.
-                    </Text>
-                  ) : (
-                    <View style={styles.stackSm}>
-                      {nearbyRooms.map((nr) => (
-                        <Pressable
-                          key={nr.serviceName}
-                          style={styles.nearbyRow}
-                          onPress={() => {
-                            setJoinCode(nr.roomCode);
-                            setOfflineManualHost(nr.url);
-                            if (listenerName.trim()) {
-                              handleJoinRoom(nr.roomCode, nr.url);
-                            } else {
-                              showToast(`Selected "${nr.title}" (${nr.roomCode}). Enter your name & tap Join!`, 'info');
-                            }
-                          }}
-                        >
-                          <View style={{ flex: 1 }}>
-                            <Text style={styles.sliderLabel}>{nr.title}</Text>
-                            <Text style={styles.monoXs}>Room {nr.roomCode} • {nr.hostIp}:{nr.port}</Text>
-                          </View>
-                          <View style={styles.btnDarkSm}>
-                            <Text style={styles.btnDarkText}>Join</Text>
-                          </View>
-                        </Pressable>
-                      ))}
-                    </View>
-                  )}
-                </View>
-              )}
-
               <View style={styles.card}>
                 <View style={styles.badgeDark}>
                   <Text style={styles.badgeDarkText}>
@@ -1126,72 +1108,183 @@ function WaveJamApp() {
                   </Text>
                 </View>
                 <Text style={styles.cardTitle}>
-                  {netMode === 'offline' ? 'Join Offline Wi-Fi Jam' : 'Join a Jam Session'}
-                </Text>
-                <Text style={styles.mutedText}>
-                  {netMode === 'offline'
-                    ? 'Scan the Host phone QR code or enter Host IP & Room Code on the same Hotspot/Wi-Fi.'
-                    : 'Enter the room code or scan the host QR code directly.'}
+                  {netMode === 'offline' ? 'Join Offline Wi-Fi / Hotspot Jam' : 'Join a Jam Session'}
                 </Text>
 
-                {netMode === 'offline' && (
+                {/* Online Anywhere vs Offline Hotspot Switch inside Join section */}
+                <View style={styles.netModeRow}>
+                  <Pressable
+                    onPress={() => switchAppMode('online')}
+                    style={[styles.netBtn, netMode === 'online' && styles.netBtnActive]}
+                  >
+                    <Text style={styles.netTitle}>Online Anywhere</Text>
+                    <Text style={styles.netSub}>Room Code &amp; QR • Cloud</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => switchAppMode('offline')}
+                    style={[styles.netBtn, netMode === 'offline' && styles.netBtnActive]}
+                  >
+                    <Text style={styles.netTitle}>Offline Hotspot / Wi-Fi</Text>
+                    <Text style={styles.netSub}>No Internet • Auto &amp; IP Join</Text>
+                  </Pressable>
+                </View>
+
+                {netMode === 'offline' ? (
                   <>
+                    {/* Broadcasted Offline Jams Discovery List */}
+                    <View style={styles.subBox}>
+                      <View style={styles.sectionHead}>
+                        <View style={{ flex: 1, flexShrink: 1 }}>
+                          <Text style={styles.sliderLabel}>Broadcasted Offline Jams</Text>
+                          <Text style={styles.mutedXs}>Live jams on your Hotspot / Wi-Fi appear here — tap Join directly</Text>
+                        </View>
+                        <Pressable
+                          style={[styles.chipBtn, { flexShrink: 0, marginRight: 0 }]}
+                          onPress={() => {
+                            WaveJamNative.startOfflineDiscovery();
+                            refreshOfflineIps();
+                          }}
+                        >
+                          <Text style={styles.chipText}>Scan</Text>
+                        </Pressable>
+                      </View>
+
+                      {nearbyRooms.length === 0 ? (
+                        <Text style={styles.mutedSm}>
+                          Scanning Hotspot / Wi-Fi… Ask the Host to start an Offline Broadcast, or enter their Hotspot IP below.
+                        </Text>
+                      ) : (
+                        <View style={styles.stackSm}>
+                          {nearbyRooms.map((nr) => (
+                            <Pressable
+                              key={nr.serviceName || `${nr.hostIp}:${nr.port}`}
+                              style={styles.nearbyRow}
+                              onPress={() => {
+                                offlineHostManualEditedRef.current = true;
+                                setOfflineManualHost(nr.hostIp);
+                                if (listenerName.trim()) {
+                                  handleJoinRoom(nr.roomCode, nr.url);
+                                } else {
+                                  showToast(`Selected "${nr.title}" (${nr.hostIp}). Enter your name below and tap Join!`, 'info');
+                                }
+                              }}
+                            >
+                              <View style={{ flex: 1, flexShrink: 1 }}>
+                                <Text style={styles.sliderLabel}>{nr.title}</Text>
+                                <Text style={styles.monoXs}>
+                                  {nr.hostIp}:{nr.port} • {nr.active ? `LIVE${nr.nowPlaying ? ` (${nr.nowPlaying})` : ''}` : 'Ready'}
+                                </Text>
+                              </View>
+                              <View style={[styles.btnDarkSm, { flexShrink: 0 }]}>
+                                <Text style={styles.btnDarkText}>Join</Text>
+                              </View>
+                            </Pressable>
+                          ))}
+                        </View>
+                      )}
+                    </View>
+
+                    <Text style={styles.fieldLabel}>Your Name *</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={listenerName}
+                      onChangeText={(v) => {
+                        setListenerName(v);
+                        listenerNameRef.current = v;
+                      }}
+                      maxLength={24}
+                      placeholder="Enter your name (e.g. Anubhav)"
+                      placeholderTextColor={COLORS.muted}
+                    />
+
                     <Text style={styles.fieldLabel}>Host Hotspot / Wi-Fi IP</Text>
                     <TextInput
                       style={styles.input}
                       value={offlineManualHost}
-                      onChangeText={setOfflineManualHost}
+                      onChangeText={(t) => {
+                        offlineHostManualEditedRef.current = true;
+                        setOfflineManualHost(t);
+                      }}
                       autoCapitalize="none"
                       autoCorrect={false}
-                      placeholder="192.168.43.1"
+                      placeholder="e.g. 192.168.43.1"
                       placeholderTextColor={COLORS.muted}
                     />
                     <View style={styles.quickUrlRow}>
-                      <Pressable style={styles.chipBtn} onPress={() => setOfflineManualHost('192.168.43.1')}>
-                        <Text style={styles.chipText}>192.168.43.1 (Hotspot)</Text>
-                      </Pressable>
-                      <Pressable style={styles.chipBtn} onPress={() => setOfflineManualHost('192.168.137.1')}>
-                        <Text style={styles.chipText}>192.168.137.1</Text>
+                      {offlineSuggestedIps.map((sug) => (
+                        <Pressable
+                          key={sug.address}
+                          style={[styles.chipBtn, offlineManualHost === sug.address && styles.chipBtnActive]}
+                          onPress={() => {
+                            offlineHostManualEditedRef.current = true;
+                            setOfflineManualHost(sug.address);
+                          }}
+                        >
+                          <Text style={[styles.chipText, offlineManualHost === sug.address && styles.chipTextActive]}>
+                            {sug.address} ({sug.name})
+                          </Text>
+                        </Pressable>
+                      ))}
+                      {!offlineSuggestedIps.some((s) => s.address === '192.168.43.1') && (
+                        <Pressable
+                          style={[styles.chipBtn, offlineManualHost === '192.168.43.1' && styles.chipBtnActive]}
+                          onPress={() => {
+                            offlineHostManualEditedRef.current = true;
+                            setOfflineManualHost('192.168.43.1');
+                          }}
+                        >
+                          <Text style={[styles.chipText, offlineManualHost === '192.168.43.1' && styles.chipTextActive]}>
+                            192.168.43.1 (Hotspot)
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+
+                    <Pressable style={styles.btnPrimary} onPress={() => handleJoinRoom('')}>
+                      <Text style={styles.btnPrimaryText}>Join Offline Jam on IP</Text>
+                    </Pressable>
+                  </>
+                ) : (
+                  <>
+                    <Text style={styles.mutedText}>
+                      Enter the room code or scan the host QR code directly.
+                    </Text>
+
+                    <Text style={styles.fieldLabel}>Room Code</Text>
+                    <View style={styles.codeScanRow}>
+                      <TextInput
+                        style={[styles.input, styles.codeInput, { flex: 1 }]}
+                        value={joinCode}
+                        onChangeText={(t) => setJoinCode(t.toUpperCase())}
+                        autoCapitalize="characters"
+                        maxLength={16}
+                        placeholder="ABC123"
+                        placeholderTextColor={COLORS.muted}
+                      />
+                      <Pressable style={styles.scanQrBtn} onPress={handleScanQr}>
+                        <QrIcon size={17} color={COLORS.ink} />
+                        <Text style={styles.scanQrText}>Scan QR</Text>
                       </Pressable>
                     </View>
+
+                    <Text style={styles.fieldLabel}>Your Name *</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={listenerName}
+                      onChangeText={(v) => {
+                        setListenerName(v);
+                        listenerNameRef.current = v;
+                      }}
+                      maxLength={24}
+                      placeholder="Enter your name (e.g. Anubhav)"
+                      placeholderTextColor={COLORS.muted}
+                    />
+
+                    <Pressable style={styles.btnPrimary} onPress={() => handleJoinRoom()}>
+                      <Text style={styles.btnPrimaryText}>Join &amp; Sync Audio</Text>
+                    </Pressable>
                   </>
                 )}
-
-                <Text style={styles.fieldLabel}>Room Code</Text>
-                <View style={styles.codeScanRow}>
-                  <TextInput
-                    style={[styles.input, styles.codeInput, { flex: 1 }]}
-                    value={joinCode}
-                    onChangeText={(t) => setJoinCode(t.toUpperCase())}
-                    autoCapitalize="characters"
-                    maxLength={16}
-                    placeholder="ABC123"
-                    placeholderTextColor={COLORS.muted}
-                  />
-                  <Pressable style={styles.scanQrBtn} onPress={handleScanQr}>
-                    <QrIcon size={17} color={COLORS.ink} />
-                    <Text style={styles.scanQrText}>Scan QR</Text>
-                  </Pressable>
-                </View>
-
-                <Text style={styles.fieldLabel}>Your Name *</Text>
-                <TextInput
-                  style={styles.input}
-                  value={listenerName}
-                  onChangeText={(v) => {
-                    setListenerName(v);
-                    listenerNameRef.current = v;
-                  }}
-                  maxLength={24}
-                  placeholder="Enter your name (e.g. Anubhav)"
-                  placeholderTextColor={COLORS.muted}
-                />
-
-                <Pressable style={styles.btnPrimary} onPress={() => handleJoinRoom()}>
-                  <Text style={styles.btnPrimaryText}>
-                    {netMode === 'offline' ? 'Connect & Join Offline Jam' : 'Join & Sync Audio'}
-                  </Text>
-                </Pressable>
               </View>
 
               <View style={styles.card}>
@@ -1201,8 +1294,8 @@ function WaveJamApp() {
                 <Text style={styles.cardSubTitle}>Connect in seconds</Text>
                 {netMode === 'offline' ? (
                   <>
-                    <Text style={styles.tipItem}>• <Text style={styles.fwBold}>Zero Internet Needed:</Text> Join the Host phone&apos;s Mobile Hotspot or a shared Wi-Fi router.</Text>
-                    <Text style={styles.tipItem}>• <Text style={styles.fwBold}>1-Tap Auto Discovery:</Text> Nearby rooms appear above, or tap Scan QR for instant join.</Text>
+                    <Text style={styles.tipItem}>• <Text style={styles.fwBold}>Zero Internet Needed:</Text> Join the Host phone&apos;s Mobile Hotspot or same Wi-Fi router.</Text>
+                    <Text style={styles.tipItem}>• <Text style={styles.fwBold}>Direct Broadcast List &amp; IP:</Text> Live broadcasts appear automatically above — or enter the Host IP shown on the Host phone.</Text>
                     <Text style={styles.tipItem}>• <Text style={styles.fwBold}>Tight 80ms Sync:</Text> Plays offline downloaded songs and open mic in lockstep across all devices.</Text>
                   </>
                 ) : (
@@ -1225,21 +1318,62 @@ function WaveJamApp() {
                   </Text>
                 </View>
                 <Text style={styles.cardTitle}>
-                  {netMode === 'offline' ? 'Start Offline Wi-Fi Jam' : 'Start Online Jam Room'}
+                  {netMode === 'offline' ? 'Start Offline Wi-Fi / Hotspot Jam' : 'Start Online Jam Room'}
                 </Text>
+
+                {/* Online Anywhere vs Offline Hotspot Switch inside Broadcast section */}
+                <View style={styles.netModeRow}>
+                  <Pressable
+                    onPress={() => switchAppMode('online')}
+                    style={[styles.netBtn, netMode === 'online' && styles.netBtnActive]}
+                  >
+                    <Text style={styles.netTitle}>Online Anywhere</Text>
+                    <Text style={styles.netSub}>Spotify, YT Music • 4G/5G</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => switchAppMode('offline')}
+                    style={[styles.netBtn, netMode === 'offline' && styles.netBtnActive]}
+                  >
+                    <Text style={styles.netTitle}>Offline Hotspot / Wi-Fi</Text>
+                    <Text style={styles.netSub}>No Internet • Songs &amp; Mic</Text>
+                  </Pressable>
+                </View>
 
                 {netMode === 'offline' ? (
                   <View style={styles.subBox}>
                     <View style={styles.sectionHead}>
-                      <Text style={styles.sliderLabel}>No Internet Mode • Local Hotspot Server</Text>
-                      <Pressable style={styles.chipBtn} onPress={refreshOfflineIps}>
+                      <Text style={[styles.sliderLabel, { flex: 1, flexShrink: 1 }]}>
+                        Host Hotspot / Wi-Fi IP (No Internet)
+                      </Text>
+                      <Pressable
+                        style={[styles.chipBtn, { flexShrink: 0, marginRight: 0 }]}
+                        onPress={refreshOfflineIps}
+                      >
                         <Text style={styles.chipText}>Refresh IP</Text>
                       </Pressable>
                     </View>
+                    {offlineIps.length > 0 ? (
+                      <View style={styles.quickUrlRow}>
+                        {offlineIps.map((i) => (
+                          <Pressable
+                            key={i.address}
+                            style={styles.chipBtn}
+                            onPress={() => {
+                              WaveJamNative.copyText(i.address);
+                              showToast(`Copied Host IP ${i.address}`, 'info');
+                            }}
+                          >
+                            <Text style={styles.chipText}>{i.address} ({i.name})</Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    ) : (
+                      <Text style={styles.mutedXs}>
+                        Turn on Mobile Hotspot (or connect to the same Wi-Fi), then tap Refresh IP so friends see your IP.
+                      </Text>
+                    )}
                     <Text style={styles.mutedXs}>
-                      {offlineIps.length > 0
-                        ? `Local IP ready: ${offlineIps.map((i) => `${i.name} ${i.address}`).join(' • ')}`
-                        : 'Turn on Android Mobile Hotspot or join the shared Wi-Fi network so friends can connect.'}
+                      Friends connected to your Hotspot/Wi-Fi will see this broadcast automatically or join directly using the IP above.
                     </Text>
                   </View>
                 ) : (
@@ -1271,15 +1405,19 @@ function WaveJamApp() {
                   placeholderTextColor={COLORS.muted}
                 />
 
-                <Text style={styles.fieldLabel}>Custom Code (Optional)</Text>
-                <TextInput
-                  style={styles.input}
-                  value={hostCustomCode}
-                  onChangeText={(t) => setHostCustomCode(t.toUpperCase())}
-                  maxLength={12}
-                  placeholder="Auto"
-                  placeholderTextColor={COLORS.muted}
-                />
+                {netMode === 'online' && (
+                  <>
+                    <Text style={styles.fieldLabel}>Custom Code (Optional)</Text>
+                    <TextInput
+                      style={styles.input}
+                      value={hostCustomCode}
+                      onChangeText={(t) => setHostCustomCode(t.toUpperCase())}
+                      maxLength={12}
+                      placeholder="Auto"
+                      placeholderTextColor={COLORS.muted}
+                    />
+                  </>
+                )}
 
                 <Text style={styles.fieldLabel}>Audio Quality</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
@@ -1313,7 +1451,7 @@ function WaveJamApp() {
 
                 <Pressable style={styles.btnPrimary} onPress={handleLaunchRoom}>
                   <Text style={styles.btnPrimaryText}>
-                    {netMode === 'offline' ? 'Launch Offline Jam Server' : 'Launch Jam Room'}
+                    {netMode === 'offline' ? 'Start Offline Broadcast' : 'Launch Jam Room'}
                   </Text>
                 </Pressable>
               </View>
@@ -1353,32 +1491,55 @@ function WaveJamApp() {
                     </View>
                   )}
                 </View>
-                <View style={styles.roomCodeRow}>
-                  <Text style={styles.mutedSm}>Room</Text>
-                  <Text style={styles.monoCode}>{room.code}</Text>
-                </View>
+                {netMode === 'offline' ? (
+                  <Pressable
+                    style={styles.roomCodeRow}
+                    onPress={() => {
+                      WaveJamNative.copyText(offlineHostIp);
+                      showToast(`Copied Host IP ${offlineHostIp}`, 'info');
+                    }}
+                  >
+                    <Text style={styles.mutedSm}>Hotspot IP</Text>
+                    <Text style={styles.monoSm}>{offlineHostIp}</Text>
+                  </Pressable>
+                ) : (
+                  <View style={styles.roomCodeRow}>
+                    <Text style={styles.mutedSm}>Room</Text>
+                    <Text style={styles.monoCode}>{room.code}</Text>
+                  </View>
+                )}
               </View>
 
-              <Pressable style={styles.circleIconBtn} onPress={() => setQrModalOpen(true)}>
-                <QrIcon size={17} color={COLORS.ink} />
-              </Pressable>
+              {netMode === 'online' ? (
+                <Pressable style={styles.circleIconBtn} onPress={() => setQrModalOpen(true)}>
+                  <QrIcon size={17} color={COLORS.ink} />
+                </Pressable>
+              ) : (
+                <View style={{ width: 40 }} />
+              )}
             </View>
 
             {/* Host Capture Studio */}
             {role === 'host' && (
               <View style={styles.card}>
                 <View style={styles.sectionHead}>
-                  <View style={{ flex: 1 }}>
+                  <View style={{ flex: 1, flexShrink: 1 }}>
                     <Text style={styles.cardSubTitle}>
                       {netMode === 'offline' ? 'Offline Hotspot Studio' : 'Audio Capture Studio'}
                     </Text>
                     <Text style={styles.mutedSm}>
                       {netMode === 'offline'
-                        ? `Offline Server ${offlineHostIp}:${offlineServerPort} • Share downloaded songs or open mic`
+                        ? 'Share offline downloaded songs, open mic, or device audio without internet'
                         : 'Stream Spotify, YT Music, or live mic from your phone'}
                     </Text>
                   </View>
-                  <View style={[styles.pill, capturing ? (captureMuted ? styles.pillAmber : styles.pillGreen) : styles.pillMuted]}>
+                  <View
+                    style={[
+                      styles.pill,
+                      { flexShrink: 0 },
+                      capturing ? (captureMuted ? styles.pillAmber : styles.pillGreen) : styles.pillMuted,
+                    ]}
+                  >
                     <Text style={styles.pillText}>
                       {!capturing ? 'Idle' : captureMuted ? 'Muted' : `Live (${captureSource})`}
                     </Text>
@@ -1386,10 +1547,35 @@ function WaveJamApp() {
                 </View>
 
                 {netMode === 'offline' && (
-                  <View style={styles.offlineBannerRow}>
-                    <Pressable style={[styles.chipBtn, { marginRight: 0 }]} onPress={() => setQrModalOpen(true)}>
-                      <Text style={styles.chipText}>Invite IP: {offlineHostIp}:{offlineServerPort}</Text>
-                    </Pressable>
+                  <View style={styles.subBox}>
+                    <View style={styles.sectionHead}>
+                      <Text style={[styles.sliderLabel, { flex: 1, flexShrink: 1 }]}>
+                        Host IP (Tap to Copy)
+                      </Text>
+                      <Pressable
+                        style={[styles.chipBtn, { flexShrink: 0, marginRight: 0 }]}
+                        onPress={refreshOfflineIps}
+                      >
+                        <Text style={styles.chipText}>Refresh IP</Text>
+                      </Pressable>
+                    </View>
+                    <View style={styles.offlineBannerRow}>
+                      {(offlineIps.length > 0 ? offlineIps : [{ name: 'Hotspot', address: offlineHostIp }]).map((i) => (
+                        <Pressable
+                          key={i.address}
+                          style={[styles.chipBtn, offlineHostIp === i.address && styles.chipBtnActive, { marginRight: 0 }]}
+                          onPress={() => {
+                            setOfflineHostIp(i.address);
+                            WaveJamNative.copyText(i.address);
+                            showToast(`Copied Host IP ${i.address}`, 'info');
+                          }}
+                        >
+                          <Text style={[styles.chipText, offlineHostIp === i.address && styles.chipTextActive]}>
+                            {i.address} ({i.name})
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
                   </View>
                 )}
 
@@ -2152,40 +2338,26 @@ function WaveJamApp() {
         </View>
       )}
 
-      {/* QR Invite Modal */}
-      <Modal visible={qrModalOpen} transparent animationType="fade" onRequestClose={() => setQrModalOpen(false)}>
+      {/* QR Invite Modal (Online Anywhere only) */}
+      <Modal
+        visible={qrModalOpen && netMode === 'online'}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setQrModalOpen(false)}
+      >
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <View style={styles.sectionHead}>
-              <Text style={styles.cardSubTitle}>
-                {netMode === 'offline' ? 'Scan to Join Offline Hotspot Jam' : 'Scan to Join & Sync'}
-              </Text>
+              <Text style={styles.cardSubTitle}>Scan to Join &amp; Sync</Text>
               <Pressable style={styles.circleIconBtnSm} onPress={() => setQrModalOpen(false)}>
                 <Text style={{ color: COLORS.ink, fontWeight: '700' }}>✕</Text>
               </Pressable>
             </View>
-            {netMode === 'offline' && offlineIps.length > 0 && (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
-                {offlineIps.map((item) => (
-                  <Pressable
-                    key={item.address}
-                    style={[styles.chipBtn, offlineHostIp === item.address && styles.chipBtnActive]}
-                    onPress={() => setOfflineHostIp(item.address)}
-                  >
-                    <Text style={[styles.chipText, offlineHostIp === item.address && styles.chipTextActive]}>
-                      {item.name}: {item.address}
-                    </Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
-            )}
             <View style={styles.qrBox}>
               <QrCodeSvg value={inviteUrl} size={196} />
             </View>
             <Text style={styles.monoXs} numberOfLines={2}>
-              {netMode === 'offline' && room
-                ? `Hotspot IP: ${offlineHostIp}:${offlineServerPort}  •  Room: ${room.code}`
-                : inviteUrl}
+              {inviteUrl}
             </Text>
             <Pressable
               style={styles.btnPrimary}
@@ -2210,8 +2382,8 @@ function WaveJamApp() {
             </Text>
             <Text style={styles.mutedText}>
               {role === 'host'
-                ? `Do you want to close "${room?.title}" (${room?.code}) and disconnect listeners?`
-                : `Do you want to exit "${room?.title}" (${room?.code}) and stop synced audio on this phone?`}
+                ? `Do you want to close "${room?.title}"${netMode === 'online' ? ` (${room?.code})` : ''} and disconnect listeners?`
+                : `Do you want to exit "${room?.title}"${netMode === 'online' ? ` (${room?.code})` : ''} and stop synced audio on this phone?`}
             </Text>
             <View style={[styles.rowGap, { marginTop: 10 }]}>
               <Pressable style={[styles.btnSecondary, { flex: 1 }]} onPress={() => setExitModalOpen(false)}>
@@ -2252,6 +2424,9 @@ function WaveJamApp() {
                   setDisbandedMsg(null);
                   setJoinCode('');
                   setLobbyTab('join');
+                  if (netMode === 'offline') {
+                    WaveJamNative.startOfflineDiscovery();
+                  }
                 }}
               >
                 <Text style={styles.btnPrimaryText}>Join Another</Text>
