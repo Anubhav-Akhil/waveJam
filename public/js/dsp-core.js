@@ -449,7 +449,7 @@ export class SyncAudioEngine {
   _bumpCushion(deltaMs) {
     if (!(deltaMs > 0)) return 0;
     const prev = this.autoCushionMs;
-    const next = Math.min(200, prev + deltaMs);
+    const next = Math.min(120, prev + deltaMs);
     const applied = next - prev;
     if (applied > 0) {
       this.autoCushionMs = next;
@@ -471,7 +471,13 @@ export class SyncAudioEngine {
 
   setParams({ targetLatencyMs, deviceTrimMs, hardwareLatencyMs }) {
     if (Number.isFinite(targetLatencyMs)) {
-      this.targetLatencyMs = Math.min(2500, Math.max(60, targetLatencyMs));
+      const nextTarget = Math.min(2500, Math.max(60, targetLatencyMs));
+      const delta = nextTarget - this.targetLatencyMs;
+      // When shared room target rises to match a listener's cushion, absorb it instead of double-delaying
+      if (delta > 0 && this.autoCushionMs > 0) {
+        this.autoCushionMs = Math.max(0, this.autoCushionMs - delta);
+      }
+      this.targetLatencyMs = nextTarget;
     }
     if (Number.isFinite(deviceTrimMs)) {
       this.deviceTrimMs = Math.min(500, Math.max(-500, deviceTrimMs));
@@ -513,9 +519,8 @@ export class SyncAudioEngine {
       }
 
       if (leadMs < 0) {
-        // Packet already arrived behind nominal room target (e.g., Chrome outputLatency + Wi-Fi/Render transit):
-        // absorb minimum deficit into local autoCushionMs so playback starts cleanly instead of chopping.
-        const wantedCushion = Math.min(200, Math.max(this.autoCushionMs, -leadMs + 24));
+        // Packet arrived slightly behind nominal room target: borrow only the minimum extra headroom (+14ms)
+        const wantedCushion = Math.min(120, Math.max(this.autoCushionMs, -leadMs + 14));
         if (wantedCushion > this.autoCushionMs) {
           this.autoCushionMs = wantedCushion;
           playServerMs =
@@ -697,19 +702,15 @@ export class SyncAudioEngine {
     let queuedFrames = this.writePos - this.readPos;
     this.bufferedMs = Math.max(0, (queuedFrames / this.sourceSampleRate) * 1000);
 
-    // Prevent rapid chatter after an underrun by waiting for ~24..48ms of audio before resuming
-    const resumeMs = Math.min(0.048, 0.024 + (this.autoCushionMs * 0.00012));
+    // Prevent rapid chatter after an underrun by waiting for ~22..34ms of audio before resuming
+    const resumeMs = Math.min(0.034, 0.022 + (this.autoCushionMs * 0.0001));
     const resumeFrames = Math.max(4, Math.round(resumeMs * this.sourceSampleRate));
     if (queuedFrames <= 2 || (this.underrunHysteresis && queuedFrames < resumeFrames)) {
       this._fillDecayingSilence(outL, outR, 0);
       if (!this.underrunHysteresis) {
-        // Count genuine mid-stream underrun streaks (like Android autoCushionMs) to self-heal jittery links
+        // Keep underrun cushion bumps minimal and bounded so browsers stay close to room target
         const sinceLastMs = this.engineSampleMs - this.lastUnderrunAtSampleMs;
-        if (sinceLastMs <= 4500) {
-          this._bumpCushion(24);
-        } else {
-          this._bumpCushion(10);
-        }
+        this._bumpCushion(sinceLastMs <= 3000 ? 14 : 10);
         this.lastUnderrunAtSampleMs = this.engineSampleMs;
       }
       this.status = 'buffering';
@@ -719,11 +720,10 @@ export class SyncAudioEngine {
     }
 
     if (this.underrunHysteresis) {
-      // Right before unmuting from recovery, make sure writePosServerMs leads nowServerMs safely
-      // so render() does not snap-wipe the newly buffered headroom into an immediate re-underrun.
+      // Ensure writePosServerMs leads nowServerMs slightly before unmuting so snap doesn't wipe the recovery buffer
       const headroomMs = this.writePosServerMs - nowServerMs;
-      if (headroomMs < 26) {
-        this._bumpCushion(Math.max(10, 28 - headroomMs));
+      if (headroomMs < 18) {
+        this._bumpCushion(Math.max(4, Math.min(18, 20 - headroomMs)));
       }
       this.underrunHysteresis = false;
       this.lateStreaks = 0;
@@ -738,10 +738,9 @@ export class SyncAudioEngine {
     const rawErrorMs = nowServerMs - scheduledReadServerMs;
     this.syncErrorMs = rawErrorMs;
 
-    // Snap immediately with crossfade when drift exceeds 22ms AND >= 28ms safe headroom remains
-    // (> 1 full 20ms incoming packet interval so snapping never starves before the next packet).
+    // Snap immediately with crossfade when drift exceeds 22ms AND >= 22ms safe headroom remains
     const snapThresholdMs = 22;
-    const minSafeSnapFrames = Math.max(128, Math.round(0.028 * this.sourceSampleRate));
+    const minSafeSnapFrames = Math.max(128, Math.round(0.022 * this.sourceSampleRate));
     let effectiveRawErrorMs = rawErrorMs;
     if (rawErrorMs > snapThresholdMs) {
       const idealQueuedFrames = ((this.writePosServerMs - nowServerMs) / 1000) * this.sourceSampleRate;
@@ -777,11 +776,11 @@ export class SyncAudioEngine {
       return;
     } else {
       this.lateStreaks = 0;
-      if (this.autoCushionMs > 0 && this.engineSampleMs - this.lastUnderrunAtSampleMs > 6000) {
+      if (this.autoCushionMs > 0 && this.engineSampleMs - this.lastUnderrunAtSampleMs > 2800) {
         const headroomMs = this.writePosServerMs - nowServerMs;
-        // Slowly return temporary local cushion back to 0ms (~2ms/sec) only after 6s jitter-free headroom
-        if (headroomMs > 28 && this.bufferedMs > 32) {
-          this._decayCushion(0.0055);
+        // Return temporary local cushion smoothly (~3ms/sec) once jitter settles while keeping >20ms headroom
+        if (headroomMs > 20 && this.bufferedMs > 22) {
+          this._decayCushion(0.008);
         }
       }
     }
@@ -825,7 +824,7 @@ export class SyncAudioEngine {
         this.fadeSamplesRemaining = this.fadeTotalSamples;
         if (!this.underrunHysteresis) {
           const sinceLastMs = this.engineSampleMs - this.lastUnderrunAtSampleMs;
-          this._bumpCushion(sinceLastMs <= 4500 ? 24 : 10);
+          this._bumpCushion(sinceLastMs <= 3000 ? 14 : 10);
           this.lastUnderrunAtSampleMs = this.engineSampleMs;
         }
         this.underrunHysteresis = true;

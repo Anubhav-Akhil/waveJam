@@ -27,7 +27,12 @@ export class ScheduledAudioEngine {
 
   setParams({ targetLatencyMs, deviceTrimMs, hardwareLatencyMs }) {
     if (Number.isFinite(targetLatencyMs)) {
-      this.targetLatencyMs = Math.min(2500, Math.max(60, targetLatencyMs));
+      const nextTarget = Math.min(2500, Math.max(60, targetLatencyMs));
+      const delta = nextTarget - this.targetLatencyMs;
+      if (delta > 0 && this.autoCushionMs > 0) {
+        this.autoCushionMs = Math.max(0, this.autoCushionMs - delta);
+      }
+      this.targetLatencyMs = nextTarget;
     }
     if (Number.isFinite(deviceTrimMs)) {
       this.deviceTrimMs = Math.min(500, Math.max(-500, deviceTrimMs));
@@ -68,7 +73,7 @@ export class ScheduledAudioEngine {
   _bumpCushion(deltaMs) {
     if (!(deltaMs > 0)) return 0;
     const prev = this.autoCushionMs;
-    this.autoCushionMs = Math.min(200, prev + deltaMs);
+    this.autoCushionMs = Math.min(120, prev + deltaMs);
     return this.autoCushionMs - prev;
   }
 
@@ -106,10 +111,10 @@ export class ScheduledAudioEngine {
     // Detect if WebAudio hardware playout queue ran empty mid-stream -> clean recovery hysteresis
     if (this.nextCtxTime !== null && this.nextCtxTime < nowCtx - 0.012 && !this.wasUnderrun) {
       this.wasUnderrun = true;
-      if (this.lastUnderrunCtxTime >= 0 && nowCtx - this.lastUnderrunCtxTime <= 4.5) {
-        this._bumpCushion(24);
+      if (this.lastUnderrunCtxTime >= 0 && nowCtx - this.lastUnderrunCtxTime <= 3.0) {
+        this._bumpCushion(14);
       } else {
-        this._bumpCushion(12);
+        this._bumpCushion(10);
       }
       this.lastUnderrunCtxTime = nowCtx;
     }
@@ -140,7 +145,7 @@ export class ScheduledAudioEngine {
         queuedAudioMs += (this.queue[i].frameCount / this.queue[i].sampleRate) * 1000;
       }
 
-      const minResumeMs = Math.min(48, 22 + this.autoCushionMs * 0.14);
+      const minResumeMs = Math.min(34, 22 + this.autoCushionMs * 0.10);
       // Wait for at least ~22ms pre-roll unless the first packet already holds healthy future lead
       if (firstTargetCtx < nowCtx + 0.022 && queuedAudioMs < minResumeMs) {
         this.status = 'buffering';
@@ -150,9 +155,9 @@ export class ScheduledAudioEngine {
 
       const tail = this.queue[this.queue.length - 1];
       const tailEndCtx = this._targetCtxTimeFor(tail, audioEpochServerMs) + tail.frameCount / tail.sampleRate;
-      const headroomMs = (tailEndCtx - (nowCtx + 0.024)) * 1000;
-      if (headroomMs < 8 && this.autoCushionMs < 200) {
-        this._bumpCushion(Math.max(12, Math.min(48, 28 - headroomMs)));
+      const headroomMs = (tailEndCtx - (nowCtx + 0.018)) * 1000;
+      if (headroomMs < 14 && this.autoCushionMs < 120) {
+        this._bumpCushion(Math.max(8, Math.min(20, 20 - headroomMs)));
       }
     }
 
@@ -169,9 +174,9 @@ export class ScheduledAudioEngine {
     let isDiscontinuity = false;
 
     if (this.nextCtxTime === null || this.nextCtxTime < nowCtx - 0.012) {
-      startCtxTime = Math.max(nowCtx + 0.022, targetCtxTime);
+      startCtxTime = Math.max(nowCtx + 0.020, targetCtxTime);
       if (this.nextCtxTime !== null) {
-        this._bumpCushion(this.lastUnderrunCtxTime >= 0 && nowCtx - this.lastUnderrunCtxTime <= 4.5 ? 24 : 12);
+        this._bumpCushion(this.lastUnderrunCtxTime >= 0 && nowCtx - this.lastUnderrunCtxTime <= 3.0 ? 14 : 10);
         this.lastUnderrunCtxTime = nowCtx;
         startCtxTime = Math.max(startCtxTime, this._targetCtxTimeFor(packet, audioEpochServerMs));
       }
@@ -185,7 +190,7 @@ export class ScheduledAudioEngine {
       if (seqGap > 0) {
         const stallThresholdSec = Math.max(0.35, Math.min(0.95, this.targetLatencyMs / 1000));
         if (seqGap > 14 || targetCtxTime > this.nextCtxTime + stallThresholdSec) {
-          startCtxTime = Math.max(nowCtx + 0.022, targetCtxTime);
+          startCtxTime = Math.max(nowCtx + 0.020, targetCtxTime);
           this.wasUnderrun = true;
           isDiscontinuity = true;
           this.filteredErrorMs = 0;
@@ -198,12 +203,12 @@ export class ScheduledAudioEngine {
           isDiscontinuity = true;
         }
       } else if (this.nextCtxTime < nowCtx + 0.004) {
-        // Hardware cursor caught up close to end of queue: bump cushion proactively so we stay continuous
+        // Hardware cursor caught up close to end of queue: bump cushion tightly so playback stays continuous
         const gapFromPrev = nowCtx + 0.012 - this.nextCtxTime;
         startCtxTime = nowCtx + 0.012;
         if (gapFromPrev > 0.002) {
           isDiscontinuity = true;
-          this._bumpCushion(this.lastUnderrunCtxTime >= 0 && nowCtx - this.lastUnderrunCtxTime <= 4.5 ? 20 : 10);
+          this._bumpCushion(this.lastUnderrunCtxTime >= 0 && nowCtx - this.lastUnderrunCtxTime <= 3.0 ? 14 : 10);
           this.lastUnderrunCtxTime = nowCtx;
         }
       } else {
@@ -241,10 +246,10 @@ export class ScheduledAudioEngine {
         if (
           syncErrorMs >= -8 &&
           this.autoCushionMs > 0 &&
-          startCtxTime - nowCtx > 0.032 &&
-          nowCtx - this.lastUnderrunCtxTime > 6.0
+          startCtxTime - nowCtx > 0.024 &&
+          nowCtx - this.lastUnderrunCtxTime > 2.8
         ) {
-          this.autoCushionMs = Math.max(0, this.autoCushionMs - 0.04);
+          this.autoCushionMs = Math.max(0, this.autoCushionMs - 0.06);
         }
       }
 
@@ -673,14 +678,9 @@ export class SyncPlayerEngine {
   }
 
   _seedHardwareLatencyMs() {
-    if (!this.audioCtx) return 28;
-    if (Number.isFinite(this.audioCtx.outputLatency) && this.audioCtx.outputLatency > 0) {
-      return Math.min(220, Math.max(0, this.audioCtx.outputLatency * 1000));
-    }
-    if (Number.isFinite(this.audioCtx.baseLatency) && this.audioCtx.baseLatency > 0) {
-      return Math.min(180, Math.max(18, this.audioCtx.baseLatency * 1000 + 18));
-    }
-    return 28;
+    if (!this.audioCtx) return 0;
+    const sec = this.audioCtx.outputLatency || this.audioCtx.baseLatency || 0;
+    return Math.min(180, Math.max(0, sec * 1000));
   }
 
   _getHardwareLatencyMs() {
@@ -740,11 +740,11 @@ export class SyncPlayerEngine {
         const hwDiff = measuredHwMs - this.smoothedHwLatMs;
         const streamingNow = this._lastPacketAt > 0 && Date.now() - this._lastPacketAt < 2000;
         if (streamingNow) {
-          // Gently slew hardware offset mid-stream so Chrome getOutputTimestamp noise never tears the ring buffer
-          this.smoothedHwLatMs += Math.max(-0.8, Math.min(0.8, hwDiff * 0.03));
+          // Track Chrome hardware outputLatency cleanly without injecting sudden clock steps
+          this.smoothedHwLatMs += Math.max(-2.0, Math.min(2.0, hwDiff * 0.12));
         } else {
-          // Converge faster during initial silent warmup before packets start arriving
-          this.smoothedHwLatMs += Math.max(-6.0, Math.min(6.0, hwDiff * 0.25));
+          // Converge quickly during silent warmup before packets start arriving
+          this.smoothedHwLatMs += Math.max(-8.0, Math.min(8.0, hwDiff * 0.30));
         }
       }
     }

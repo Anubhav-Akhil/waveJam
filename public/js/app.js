@@ -301,12 +301,21 @@ function handleServerMessage(msg) {
       updateNowPlayingUI();
       break;
 
-    case 'room:target-latency':
-      if (state.room) state.room.targetLatencyMs = msg.targetLatencyMs;
+    case 'room:target-latency': {
+      if (state.room) {
+        state.room.targetLatencyMs = msg.targetLatencyMs;
+        if (Number.isFinite(msg.baseTargetLatencyMs)) {
+          state.room.baseTargetLatencyMs = msg.baseTargetLatencyMs;
+        }
+      }
       playerEngine.setTargetLatency(msg.targetLatencyMs);
-      $('roomLatencyVal').textContent = `${msg.targetLatencyMs}ms`;
-      $('roomLatencySlider').value = String(msg.targetLatencyMs);
+      const baseMs = Number.isFinite(msg.baseTargetLatencyMs) ? msg.baseTargetLatencyMs : msg.targetLatencyMs;
+      const liftMs = Math.max(0, msg.targetLatencyMs - baseMs);
+      $('roomLatencyVal').textContent = liftMs > 0 ? `${baseMs}ms (+${liftMs}ms sync)` : `${msg.targetLatencyMs}ms`;
+      $('roomLatencySlider').value = String(baseMs);
+      updateNowPlayingUI();
       break;
+    }
 
     case 'room:master-volume':
       if (state.room) state.room.masterVolume = msg.masterVolume;
@@ -800,6 +809,33 @@ function updatePlayerTelemetry(stats) {
       $('receiverDockSub').textContent = state.room?.streamConfig?.active ? 'Connecting audio…' : 'Waiting for host stream';
     }
   }
+
+  maybePushUrgentCushionStats(extraBuf);
+}
+
+let lastUrgentStatsPushAt = 0;
+let lastSentCushionMs = 0;
+
+function maybePushUrgentCushionStats(cushionMs) {
+  if (!state.room || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+  if (state.role !== 'listener' && !state.hostMonitorEnabled) return;
+  if (!playerEngine.enabled) return;
+  const rounded = Math.max(0, Math.round(cushionMs || 0));
+  if (Math.abs(rounded - lastSentCushionMs) < 10) return;
+  const now = Date.now();
+  if (now - lastUrgentStatsPushAt < 600) return;
+  lastUrgentStatsPushAt = now;
+  lastSentCushionMs = rounded;
+  const s = playerEngine.latestStats;
+  sendJson({
+    type: 'client:stats',
+    rttMs: clockSync.rttMs,
+    syncErrorMs: s.syncErrorMs,
+    bufferMs: s.bufferedMs,
+    trimMs: playerEngine.deviceTrimMs,
+    cushionMs: rounded,
+    status: s.status,
+  });
 }
 
 // Report listener stats every 2 seconds to update host roster
@@ -807,12 +843,15 @@ setInterval(() => {
   if (!state.room || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
   if (state.role === 'listener' || state.hostMonitorEnabled) {
     const s = playerEngine.latestStats;
+    const cushionMs = playerEngine.enabled ? Math.round(s.adaptiveBufferMs || 0) : 0;
+    lastSentCushionMs = cushionMs;
     sendJson({
       type: 'client:stats',
       rttMs: clockSync.rttMs,
       syncErrorMs: playerEngine.enabled ? s.syncErrorMs : null,
       bufferMs: playerEngine.enabled ? s.bufferedMs : null,
       trimMs: playerEngine.deviceTrimMs,
+      cushionMs,
       status: playerEngine.enabled ? s.status : 'awaiting-tap',
     });
   } else if (state.role === 'host') {

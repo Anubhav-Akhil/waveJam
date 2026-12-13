@@ -273,6 +273,8 @@ export class RoomManager {
       members: new Set([client.id]),
       createdAt: Date.now(),
       targetLatencyMs,
+      baseTargetLatencyMs: targetLatencyMs,
+      lastLatencyAdjustAt: 0,
       masterVolume: clampNumber(msg.masterVolume, 0, 2.0, 1.0),
       streamConfig: {
         active: false,
@@ -515,7 +517,10 @@ export class RoomManager {
       nowPlaying: sanitizeText(msg.nowPlaying, 96, 'Live Device Audio'),
     };
     if (msg.targetLatencyMs !== undefined) {
-      room.targetLatencyMs = clampNumber(msg.targetLatencyMs, 60, 2000, room.targetLatencyMs);
+      const nextBase = clampNumber(msg.targetLatencyMs, 60, 2000, room.baseTargetLatencyMs || room.targetLatencyMs);
+      room.baseTargetLatencyMs = nextBase;
+      room.targetLatencyMs = nextBase;
+      room.lastLatencyAdjustAt = Date.now();
     }
 
     this._broadcastToRoom(room, {
@@ -541,10 +546,15 @@ export class RoomManager {
   _updateTargetLatency(client, msg) {
     const room = this._getHostRoom(client);
     if (!room) return;
-    room.targetLatencyMs = clampNumber(msg.targetLatencyMs, 60, 2000, room.targetLatencyMs);
+    const nextBase = clampNumber(msg.targetLatencyMs, 60, 2000, room.targetLatencyMs);
+    room.baseTargetLatencyMs = nextBase;
+    room.targetLatencyMs = nextBase;
+    room.lastLatencyAdjustAt = Date.now();
     this._broadcastToRoom(room, {
       type: 'room:target-latency',
       targetLatencyMs: room.targetLatencyMs,
+      baseTargetLatencyMs: room.baseTargetLatencyMs,
+      autoAdjusted: false,
     });
     this._broadcastRoomState(room);
   }
@@ -565,15 +575,65 @@ export class RoomManager {
     const room = this.rooms.get(meta.roomCode);
     if (!room) return;
 
+    const now = Date.now();
+    const cushionMs = clampNumber(msg.cushionMs, 0, 120, 0);
     meta.stats = {
       rttMs: finiteOrNull(msg.rttMs),
       syncErrorMs: finiteOrNull(msg.syncErrorMs),
       bufferMs: finiteOrNull(msg.bufferMs),
       trimMs: clampNumber(msg.trimMs, -500, 500, meta.stats.trimMs || 0),
       status: sanitizeText(msg.status, 24, meta.stats.status),
+      cushionMs,
+      updatedAt: now,
     };
 
+    this._syncSharedRoomLatency(room, now);
     this._broadcastRoomState(room);
+  }
+
+  _syncSharedRoomLatency(room, now = Date.now()) {
+    const baseMs = Number.isFinite(room.baseTargetLatencyMs) ? room.baseTargetLatencyMs : room.targetLatencyMs;
+    let maxNeededCushion = 0;
+    let activeReceivers = 0;
+
+    for (const memberId of room.members) {
+      const m = this.clientMeta.get(memberId);
+      if (!m || !m.stats) continue;
+      const st = m.stats.status;
+      if (st !== 'synced' && st !== 'syncing' && st !== 'buffering') continue;
+      if (m.stats.updatedAt && now - m.stats.updatedAt > 8000) continue;
+      activeReceivers++;
+      if (Number.isFinite(m.stats.cushionMs) && m.stats.cushionMs > maxNeededCushion) {
+        maxNeededCushion = m.stats.cushionMs;
+      }
+    }
+
+    if (activeReceivers === 0) return;
+
+    const desiredLift = maxNeededCushion >= 8 ? Math.min(110, Math.ceil(maxNeededCushion / 10) * 10) : 0;
+    const desiredTarget = clampNumber(baseMs + desiredLift, 60, 2000, baseMs);
+    const current = room.targetLatencyMs;
+    const sinceAdjust = now - (room.lastLatencyAdjustAt || 0);
+
+    let nextTarget = current;
+    if (desiredTarget >= current + 10 && sinceAdjust >= 800) {
+      // Lift shared room target to match the highest active browser cushion so phones + browsers stay locked together
+      nextTarget = desiredTarget;
+    } else if (desiredLift === 0 && current > baseMs && sinceAdjust >= 6000) {
+      // Relax gently (-10ms steps) back to the host's base setting once every receiver has 0 cushion
+      nextTarget = Math.max(baseMs, current - 10);
+    }
+
+    if (nextTarget !== current) {
+      room.targetLatencyMs = nextTarget;
+      room.lastLatencyAdjustAt = now;
+      this._broadcastToRoom(room, {
+        type: 'room:target-latency',
+        targetLatencyMs: nextTarget,
+        baseTargetLatencyMs: baseMs,
+        autoAdjusted: nextTarget !== baseMs,
+      });
+    }
   }
 
   _renameClient(client, msg) {
@@ -624,6 +684,7 @@ export class RoomManager {
       hostName: room.hostName || 'Host',
       hostId: room.hostId,
       targetLatencyMs: room.targetLatencyMs,
+      baseTargetLatencyMs: room.baseTargetLatencyMs ?? room.targetLatencyMs,
       masterVolume: room.masterVolume,
       streamConfig: room.streamConfig,
       members,

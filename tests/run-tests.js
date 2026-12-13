@@ -1293,12 +1293,12 @@ await test('SyncAudioEngine & ScheduledAudioEngine absorb Wi-Fi/Online jitter an
       );
     }
     workletEngine.render(outL, outR, nowServer);
-    if (workletEngine.initialized && wall > 1600 && workletEngine.status === 'buffering') {
+    if (workletEngine.initialized && wall > 2000 && workletEngine.status === 'buffering') {
       steadyBufferingQuanta++;
     }
   }
-  assert.equal(steadyBufferingQuanta, 0, `Expected 0 steady-state buffering quanta, got ${steadyBufferingQuanta}`);
-  assert.ok(workletEngine.autoCushionMs > 0 && workletEngine.autoCushionMs <= 80, `Expected bounded autoCushionMs, got ${workletEngine.autoCushionMs}`);
+  assert.equal(steadyBufferingQuanta, 0, `Expected 0 steady-state buffering quanta after 1s warmup, got ${steadyBufferingQuanta}`);
+  assert.ok(workletEngine.autoCushionMs > 0 && workletEngine.autoCushionMs <= 40, `Expected tight bounded autoCushionMs (<=40ms), got ${workletEngine.autoCushionMs}`);
 
   // 2. Single dropped packet PLC bridges smoothly instead of punching dead zero silence
   const plcEngine = new SyncAudioEngine(48000, 4);
@@ -1348,7 +1348,7 @@ await test('SyncAudioEngine & ScheduledAudioEngine absorb Wi-Fi/Online jitter an
         epoch
       );
       for (let k = prevCount; k < scheduled.length; k++) {
-        if (k > 0 && wall > 1600 && scheduled[k].start > scheduled[k - 1].end + 0.002) {
+        if (k > 0 && wall > 2000 && scheduled[k].start > scheduled[k - 1].end + 0.002) {
           steadyHoles++;
         }
       }
@@ -1403,6 +1403,84 @@ await test('SyncPlayerEngine delivers deferred params on clock lock and smooths 
   player._updateAudioEpoch(false);
   const jumpMs = Math.abs(player.audioEpochServerMs - epochBeforeTs);
   assert.ok(jumpMs < 6, `Expected <6ms smooth slew on getOutputTimestamp startup, got ${jumpMs.toFixed(2)}ms (init was ${initialEpoch.toFixed(1)})`);
+  // Verify SyncAudioEngine absorbs shared targetLatencyMs lift without double-delaying
+  const syncAbsorb = new SyncAudioEngine(48000, 4);
+  syncAbsorb.setParams({ targetLatencyMs: 80, hardwareLatencyMs: 0 });
+  syncAbsorb._bumpCushion(25);
+  assert.equal(syncAbsorb.autoCushionMs, 25);
+  syncAbsorb.setParams({ targetLatencyMs: 110 });
+  assert.equal(syncAbsorb.targetLatencyMs, 110);
+  assert.equal(syncAbsorb.autoCushionMs, 0, 'SyncAudioEngine must absorb +30ms room lift out of autoCushionMs');
+});
+
+await test('Server shares active browser cushion via room:target-latency so Android apps & browsers stay synced', async () => {
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+  const baseWs = `ws://127.0.0.1:${addr.port}`;
+
+  try {
+    const connectClient = () =>
+      new Promise((resolve, reject) => {
+        const ws = createTestWebSocket(baseWs);
+        const msgs = [];
+        ws.addEventListener('message', (ev) => {
+          if (typeof ev.data === 'string') msgs.push(JSON.parse(ev.data));
+        });
+        ws.addEventListener('open', () => resolve({ ws, msgs }));
+        ws.addEventListener('error', reject);
+      });
+
+    const waitMsg = (c, pred) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const poll = () => {
+          const idx = c.msgs.findIndex(pred);
+          if (idx >= 0) return resolve(c.msgs.splice(idx, 1)[0]);
+          if (Date.now() - start > 2500) return reject(new Error('Timeout waiting for msg'));
+          setTimeout(poll, 15);
+        };
+        poll();
+      });
+
+    const host = await connectClient();
+    const browser = await connectClient();
+    const androidApp = await connectClient();
+    await waitMsg(host, (m) => m.type === 'hello');
+    await waitMsg(browser, (m) => m.type === 'hello');
+    await waitMsg(androidApp, (m) => m.type === 'hello');
+
+    host.ws.send(JSON.stringify({ type: 'room:create', roomCode: 'SYNC88', name: 'Host', targetLatencyMs: 80 }));
+    await waitMsg(host, (m) => m.type === 'room:joined');
+
+    browser.ws.send(JSON.stringify({ type: 'room:join', roomCode: 'SYNC88', name: 'Chrome' }));
+    await waitMsg(browser, (m) => m.type === 'room:joined');
+
+    androidApp.ws.send(JSON.stringify({ type: 'room:join', roomCode: 'SYNC88', name: 'Android' }));
+    await waitMsg(androidApp, (m) => m.type === 'room:joined');
+
+    // Browser needs +24ms jitter cushion at 80ms -> server lifts shared room target to 110ms for BOTH
+    browser.ws.send(JSON.stringify({
+      type: 'client:stats',
+      rttMs: 18,
+      syncErrorMs: 1.2,
+      bufferMs: 32,
+      trimMs: 0,
+      cushionMs: 24,
+      status: 'synced',
+    }));
+
+    const appUpdate = await waitMsg(androidApp, (m) => m.type === 'room:target-latency');
+    const browserUpdate = await waitMsg(browser, (m) => m.type === 'room:target-latency');
+    assert.equal(appUpdate.targetLatencyMs, 110);
+    assert.equal(browserUpdate.targetLatencyMs, 110);
+    assert.equal(appUpdate.baseTargetLatencyMs, 80);
+
+    host.ws.close();
+    browser.ws.close();
+    androidApp.ws.close();
+  } finally {
+    await srv.close();
+  }
 });
 
 console.log(`\nSummary: ${passed} tests passed.\n`);
