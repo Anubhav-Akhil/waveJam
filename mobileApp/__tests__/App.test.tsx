@@ -81,31 +81,37 @@ test('App switches cleanly between Online Anywhere and Offline Hotspot / Wi-Fi i
   // Join section should have Online Anywhere + Offline Hotspot / Wi-Fi mode toggle
   expect(JSON.stringify(tree!.toJSON())).toContain('Scan QR');
   await ReactTestRenderer.act(async () => {
-    findPressableByText('Offline Hotspot / Wi-Fi').props.onPress();
+    await findPressableByText('Offline Hotspot / Wi-Fi').props.onPress();
   });
 
   const offlineJoinDump = JSON.stringify(tree!.toJSON());
-  expect(offlineJoinDump).toContain('Broadcasted Offline Jams');
+  expect(offlineJoinDump).toContain('Nearby Jams');
   expect(offlineJoinDump).toContain('Join Offline Jam on IP');
+  expect(offlineJoinDump).not.toContain('192.168.43.1');
+  expect(offlineJoinDump).not.toContain('Subnet Host');
   expect(offlineJoinDump).not.toContain('Scan QR');
   expect(offlineJoinDump).not.toContain('"placeholder":"ABC123"');
 
-  // Switch to Broadcast section: offline removes Custom Code & shows Host IP + Refresh IP
+  // Switch to Broadcast section: offline removes Custom Code & shows Host IP + Refresh + clean offline codec labels
   await ReactTestRenderer.act(async () => {
     findPressableByText('Broadcast').props.onPress();
   });
   const offlineBroadcastDump = JSON.stringify(tree!.toJSON());
-  expect(offlineBroadcastDump).toContain('Host Hotspot / Wi-Fi IP (No Internet)');
-  expect(offlineBroadcastDump).toContain('Refresh IP');
+  expect(offlineBroadcastDump).toContain('Host IP');
+  expect(offlineBroadcastDump).toContain('Refresh');
+  expect(offlineBroadcastDump).toContain('ADPCM 398k');
+  expect(offlineBroadcastDump).toContain('Smart Auto (77k–398k)');
+  expect(offlineBroadcastDump).not.toContain('(Smooth Wi-Fi)');
   expect(offlineBroadcastDump).not.toContain('Custom Code (Optional)');
 
-  // Switching back to Online Anywhere restores Custom Code without breaking online flow
+  // Switching back to Online Anywhere restores Custom Code & online codec labels without breaking online flow
   await ReactTestRenderer.act(async () => {
-    findPressableByText('Online Anywhere').props.onPress();
+    await findPressableByText('Online Anywhere').props.onPress();
   });
   const onlineBroadcastDump = JSON.stringify(tree!.toJSON());
   expect(onlineBroadcastDump).toContain('Start Online Jam Room');
   expect(onlineBroadcastDump).toContain('Custom Code (Optional)');
+  expect(onlineBroadcastDump).toContain('ADPCM 398k (Smooth Wi-Fi)');
 
   await ReactTestRenderer.act(async () => {
     tree?.unmount();

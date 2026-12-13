@@ -57,6 +57,7 @@ class WaveJamCoordinator(
   @Volatile var selectedCodec: String = "adpcm"
   @Volatile var effectiveCodec: String = "adpcm"
   @Volatile var autoAdaptMode: Boolean = false
+  @Volatile var isOnlineMode: Boolean = true
   @Volatile var currentGeneration: Int = 1
   @Volatile var targetLatencyMs: Int = 80
   @Volatile var hostFileMonitor: Boolean = true
@@ -392,6 +393,7 @@ class WaveJamCoordinator(
   }
 
   fun setCodec(codecSelection: String, isOnline: Boolean = false) {
+    isOnlineMode = isOnline
     selectedCodec = codecSelection
     val nextEffective = resolveInitialCodec(codecSelection, isOnline)
     if (nextEffective != effectiveCodec) {

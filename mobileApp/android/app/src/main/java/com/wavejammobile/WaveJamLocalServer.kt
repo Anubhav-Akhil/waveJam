@@ -1029,7 +1029,7 @@ class WaveJamLocalServer(
         if (!iface.isUp || iface.isLoopback) continue
         val ifName = (iface.name ?: "").lowercase()
         // Skip cellular rmnet/ccmni mobile data interfaces so only Hotspot / Wi-Fi / LAN appear
-        if (ifName.startsWith("rmnet") || ifName.startsWith("ccmni") || ifName.startsWith("pdp") || ifName.startsWith("tun")) {
+        if (ifName.startsWith("rmnet") || ifName.contains("rmnet") || ifName.startsWith("ccmni") || ifName.startsWith("pdp") || ifName.startsWith("tun") || ifName.startsWith("dummy")) {
           continue
         }
         val addrs = iface.inetAddresses
@@ -1043,9 +1043,9 @@ class WaveJamLocalServer(
               else -> 2
             }
             val label = when (priority) {
-              0 -> "Hotspot ($ifName)"
-              1 -> "Wi-Fi ($ifName)"
-              else -> ifName
+              0 -> "Hotspot"
+              1 -> "Wi-Fi"
+              else -> "LAN"
             }
             list.add(priority to mapOf("name" to label, "address" to ip))
           }
@@ -1053,7 +1053,12 @@ class WaveJamLocalServer(
       }
     } catch (_: Exception) {
     }
-    return list.sortedBy { it.first }.map { it.second }.distinctBy { it["address"] }
+    val sorted = list.sortedBy { it.first }
+    val hasPrimary = sorted.any { it.first <= 1 }
+    return sorted
+      .filter { !hasPrimary || it.first <= 1 }
+      .map { it.second }
+      .distinctBy { it["address"] }
   }
 
   private fun acquireMulticastLock() {
@@ -1167,7 +1172,7 @@ class WaveJamNsdBrowser(
           for (route in lp.routes) {
             val gw = route.gateway
             if (gw is Inet4Address && !gw.isLoopbackAddress && !gw.isAnyLocalAddress && gw.isSiteLocalAddress) {
-              addIp("Hotspot / Router", gw.hostAddress)
+              addIp("Connected Wi-Fi / Hotspot", gw.hostAddress)
             }
           }
         }
@@ -1175,39 +1180,43 @@ class WaveJamNsdBrowser(
     } catch (_: Exception) {
     }
 
-    try {
-      val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-      @Suppress("DEPRECATION")
-      val gwInt = wm?.dhcpInfo?.gateway ?: 0
-      if (gwInt != 0) {
-        val gwIp = "${gwInt and 0xff}.${(gwInt ushr 8) and 0xff}.${(gwInt ushr 16) and 0xff}.${(gwInt ushr 24) and 0xff}"
-        addIp("Wi-Fi Gateway", gwIp)
+    if (list.isEmpty()) {
+      try {
+        val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        @Suppress("DEPRECATION")
+        val gwInt = wm?.dhcpInfo?.gateway ?: 0
+        if (gwInt != 0) {
+          val gwIp = "${gwInt and 0xff}.${(gwInt ushr 8) and 0xff}.${(gwInt ushr 16) and 0xff}.${(gwInt ushr 24) and 0xff}"
+          addIp("Connected Wi-Fi / Hotspot", gwIp)
+        }
+      } catch (_: Exception) {
       }
-    } catch (_: Exception) {
     }
 
-    try {
-      val ifaces = NetworkInterface.getNetworkInterfaces()
-      while (ifaces != null && ifaces.hasMoreElements()) {
-        val iface = ifaces.nextElement()
-        if (!iface.isUp || iface.isLoopback) continue
-        val ifName = (iface.name ?: "").lowercase()
-        if (!ifName.contains("wlan") && !ifName.contains("wifi") && !ifName.contains("ap") && !ifName.contains("swlan")) {
-          continue
-        }
-        val addrs = iface.inetAddresses
-        while (addrs.hasMoreElements()) {
-          val addr = addrs.nextElement()
-          if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
-            val raw = addr.address
-            if (raw.size == 4 && (raw[3].toInt() and 0xff) != 1) {
-              val gwGuess = "${raw[0].toInt() and 0xff}.${raw[1].toInt() and 0xff}.${raw[2].toInt() and 0xff}.1"
-              addIp("Subnet Host", gwGuess)
+    if (list.isEmpty()) {
+      try {
+        val ifaces = NetworkInterface.getNetworkInterfaces()
+        while (ifaces != null && ifaces.hasMoreElements()) {
+          val iface = ifaces.nextElement()
+          if (!iface.isUp || iface.isLoopback) continue
+          val ifName = (iface.name ?: "").lowercase()
+          if (!ifName.contains("wlan") && !ifName.contains("wifi") && !ifName.contains("ap") && !ifName.contains("swlan")) {
+            continue
+          }
+          val addrs = iface.inetAddresses
+          while (addrs.hasMoreElements()) {
+            val addr = addrs.nextElement()
+            if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+              val raw = addr.address
+              if (raw.size == 4 && (raw[3].toInt() and 0xff) != 1) {
+                val gwGuess = "${raw[0].toInt() and 0xff}.${raw[1].toInt() and 0xff}.${raw[2].toInt() and 0xff}.1"
+                addIp("Gateway", gwGuess)
+              }
             }
           }
         }
+      } catch (_: Exception) {
       }
-    } catch (_: Exception) {
     }
 
     return list

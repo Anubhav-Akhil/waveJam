@@ -388,7 +388,8 @@ class WaveJamCaptureService : Service() {
     val generationInit = coord?.nextCaptureGeneration() ?: 1
     coord?.onCaptureStarted(sourceType, title, sampleRate)
 
-    val chunkFrames = 960 // 20ms @ 48kHz (50 pkt/s prevents browser HTTP/WS churn; divides cleanly by 1, 2, and 3)
+    val isOfflineSystem = sourceType == "system" && (coord?.isOnlineMode == false)
+    val chunkFrames = if (isOfflineSystem) 480 else 960 // 10ms in Offline System mode for tight Host speaker sync; 20ms otherwise
     val readBuf = ShortArray(chunkFrames * channels)
     val stereoInterleaved = ShortArray(chunkFrames * 2)
 
@@ -463,7 +464,8 @@ class WaveJamCaptureService : Service() {
           baseOrigin + driftMs * 0.015
         }
         originServerMs = baseOrigin
-        val chunkCaptureServerMs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate
+        val hostSpeakerLeadMs = if (sourceType == "system" && !c.isOnlineMode) 12.0 else 0.0
+        val chunkCaptureServerMs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate - hostSpeakerLeadMs
         totalSrcFrames += framesRead
 
         val profile = JamProtocol.getProfile(c.effectiveCodec)

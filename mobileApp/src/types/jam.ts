@@ -79,6 +79,15 @@ export const CODEC_OPTIONS = [
   { id: 'pcm16', label: 'Hi-Fi PCM 1.5M (Strong LAN)' },
 ] as const;
 
+export const OFFLINE_CODEC_OPTIONS = [
+  { id: 'adpcm', label: 'ADPCM 398k' },
+  { id: 'auto', label: 'Smart Auto (77k–398k)' },
+  { id: 'adpcm-eco', label: 'Stereo 206k' },
+  { id: 'adpcm-low', label: 'Mono 109k' },
+  { id: 'adpcm-ultra', label: 'Mono 77k' },
+  { id: 'pcm16', label: 'PCM 1.5M' },
+] as const;
+
 export const LATENCY_OPTIONS = [
   { ms: 60, label: '60ms Ultra-Tight LAN' },
   { ms: 80, label: '80ms Tight Wi-Fi' },
