@@ -59,6 +59,7 @@ class SyncPlayerProcessor extends AudioWorkletProcessor {
         status: this.engine.status,
         speedRatio: this.engine.speedRatio,
         sourceSampleRate: this.engine.sourceSampleRate,
+        autoCushionMs: this.engine.autoCushionMs,
       });
     }
 

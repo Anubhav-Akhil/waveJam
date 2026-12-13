@@ -20,6 +20,7 @@ import {
 import { generateQrMatrix, renderQrSvg, rsComputeEcc } from '../public/js/qrcode.js';
 import { decodeQrFromImageData, parseScannedQrPayload } from '../public/js/qr-scanner.js';
 import { ClockSync } from '../public/js/clock-sync.js';
+import { ScheduledAudioEngine, SyncPlayerEngine } from '../public/js/player-engine.js';
 import { AudioVisualizer } from '../public/js/visualizer.js';
 import { createWaveJamServer } from '../server/index.js';
 import { getLanAddresses } from '../server/network.js';
@@ -1256,6 +1257,152 @@ await test('QR Scanner decodes Host invite QR ImageData offline & Vibes broadcas
   } finally {
     await srv.close();
   }
+});
+
+await test('SyncAudioEngine & ScheduledAudioEngine absorb Wi-Fi/Online jitter and packet drops with zero steady buffering', () => {
+  // 1. SyncAudioEngine (AudioWorklet path) under tight 80ms Wi-Fi + 35ms Chrome outputLatency + jitter
+  const workletEngine = new SyncAudioEngine(48000, 4);
+  workletEngine.setParams({ targetLatencyMs: 80, deviceTrimMs: 0, hardwareLatencyMs: 0 });
+  const pktFrames = 960;
+  const srcL = new Float32Array(pktFrames);
+  const srcR = new Float32Array(pktFrames);
+  for (let i = 0; i < pktFrames; i++) {
+    const v = 0.35 * Math.sin((2 * Math.PI * 220 * i) / 48000);
+    srcL[i] = v;
+    srcR[i] = v;
+  }
+  const outL = new Float32Array(128);
+  const outR = new Float32Array(128);
+
+  const arrivals = [];
+  for (let i = 0; i < 200; i++) {
+    const cap = 1000 + i * 20;
+    const j = Math.abs(Math.sin(i * 1.7)) * 15 + (i % 19 === 0 ? 12 : 0);
+    arrivals.push({ seq: i + 1, cap, arriveWallMs: cap + 20 + 20 + j });
+  }
+
+  let idx = 0;
+  let steadyBufferingQuanta = 0;
+  for (let wall = 1000; wall <= arrivals[arrivals.length - 1].arriveWallMs - 20; wall += 128 / 48) {
+    const nowServer = wall + 35;
+    while (idx < arrivals.length && arrivals[idx].arriveWallMs <= wall) {
+      const a = arrivals[idx++];
+      workletEngine.pushPacket(
+        decodeAudioPacket(encodeAudioPacket({ seq: a.seq, sampleRate: 48000, captureServerTimeMs: a.cap, left: srcL, right: srcR })),
+        nowServer
+      );
+    }
+    workletEngine.render(outL, outR, nowServer);
+    if (workletEngine.initialized && wall > 1600 && workletEngine.status === 'buffering') {
+      steadyBufferingQuanta++;
+    }
+  }
+  assert.equal(steadyBufferingQuanta, 0, `Expected 0 steady-state buffering quanta, got ${steadyBufferingQuanta}`);
+  assert.ok(workletEngine.autoCushionMs > 0 && workletEngine.autoCushionMs <= 80, `Expected bounded autoCushionMs, got ${workletEngine.autoCushionMs}`);
+
+  // 2. Single dropped packet PLC bridges smoothly instead of punching dead zero silence
+  const plcEngine = new SyncAudioEngine(48000, 4);
+  plcEngine.setParams({ targetLatencyMs: 80, hardwareLatencyMs: 0 });
+  plcEngine.pushPacket({ generation: 1, seq: 1, sampleRate: 48000, frameCount: pktFrames, captureServerTimeMs: 1000, left: srcL, right: srcR }, 1040);
+  plcEngine.pushPacket({ generation: 1, seq: 3, sampleRate: 48000, frameCount: pktFrames, captureServerTimeMs: 1040, left: srcL, right: srcR }, 1080);
+  let gapEnergy = 0;
+  for (let i = 0; i < pktFrames; i++) {
+    const idxPos = (plcEngine.writePos - pktFrames * 2 + i) % plcEngine.capacity;
+    gapEnergy += Math.abs(plcEngine.leftBuf[idxPos]);
+  }
+  assert.ok(gapEnergy > 5, `Expected non-zero concealed gap waveform energy, got ${gapEnergy}`);
+
+  // 3. ScheduledAudioEngine (http:// LAN path) eliminates pending hold and schedules gap-free under jitter
+  let ctxTime = 0;
+  const scheduled = [];
+  const fakeCtx = {
+    get currentTime() { return ctxTime; },
+    createBuffer(_ch, len) {
+      const c0 = new Float32Array(len);
+      const c1 = new Float32Array(len);
+      return { length: len, getChannelData: (c) => (c === 0 ? c0 : c1) };
+    },
+    createBufferSource() {
+      const src = {
+        playbackRate: { value: 1 },
+        connect() {},
+        start(t) { scheduled.push({ start: t, end: t + pktFrames / 48000 / src.playbackRate.value }); },
+        onended: null,
+        stop() {},
+      };
+      return src;
+    },
+  };
+  const schedEngine = new ScheduledAudioEngine(fakeCtx, {});
+  schedEngine.setParams({ targetLatencyMs: 80, deviceTrimMs: 0, hardwareLatencyMs: 0 });
+  const epoch = 1035;
+  idx = 0;
+  let steadyHoles = 0;
+  for (let wall = 1000; wall <= arrivals[arrivals.length - 1].arriveWallMs - 20; wall += 5) {
+    ctxTime = (wall - 1000) / 1000;
+    while (idx < arrivals.length && arrivals[idx].arriveWallMs <= wall) {
+      const a = arrivals[idx++];
+      const prevCount = scheduled.length;
+      schedEngine.pushPacket(
+        decodeAudioPacket(encodeAudioPacket({ seq: a.seq, sampleRate: 48000, captureServerTimeMs: a.cap, left: srcL, right: srcR })),
+        epoch
+      );
+      for (let k = prevCount; k < scheduled.length; k++) {
+        if (k > 0 && wall > 1600 && scheduled[k].start > scheduled[k - 1].end + 0.002) {
+          steadyHoles++;
+        }
+      }
+    }
+  }
+  assert.ok(scheduled.length >= 195, `Expected near-full packet scheduling, got ${scheduled.length}`);
+  assert.equal(steadyHoles, 0, `Expected 0 steady silence holes in ScheduledAudioEngine, got ${steadyHoles}`);
+});
+
+await test('SyncPlayerEngine delivers deferred params on clock lock and smooths getOutputTimestamp steps', () => {
+  const clockSync = { initialized: false, offsetMs: 0, nowServerMs: () => performance.now() };
+  const player = new SyncPlayerEngine({ clockSync });
+  const receivedParams = [];
+  let fakeCtxTime = 0.2;
+  let fakeTsValid = false;
+  let fakeTsCtxTime = 0;
+
+  player.audioCtx = {
+    get currentTime() { return fakeCtxTime; },
+    outputLatency: 0.04,
+    baseLatency: 0.01,
+    getOutputTimestamp: () => (fakeTsValid
+      ? { contextTime: fakeTsCtxTime, performanceTime: performance.now() }
+      : { contextTime: 0, performanceTime: 0 }),
+  };
+  player.scheduledEngine = new ScheduledAudioEngine(player.audioCtx, {});
+  const origSetParams = player.scheduledEngine.setParams.bind(player.scheduledEngine);
+  player.scheduledEngine.setParams = (p) => {
+    receivedParams.push(p);
+    origSetParams(p);
+  };
+
+  player.setTargetLatency(260);
+  assert.equal(receivedParams.length, 0, 'Params should defer until ClockSync initializes');
+
+  player._updateAudioEpoch(true);
+  const initialEpoch = player.audioEpochServerMs;
+  clockSync.initialized = true;
+  clockSync.offsetMs = 5000;
+  clockSync.nowServerMs = () => performance.now() + 5000;
+  player._updateAudioEpoch(false);
+
+  assert.equal(receivedParams.length, 1, 'Deferred targetLatencyMs should flush immediately on ClockSync lock');
+  assert.equal(receivedParams[0].targetLatencyMs, 260);
+
+  // Now simulate Chrome getOutputTimestamp becoming valid mid-stream with 50ms hardware delay
+  player._lastPacketAt = Date.now();
+  const epochBeforeTs = player.audioEpochServerMs;
+  fakeTsValid = true;
+  fakeCtxTime = 0.5;
+  fakeTsCtxTime = 0.43; // 70ms behind currentTime
+  player._updateAudioEpoch(false);
+  const jumpMs = Math.abs(player.audioEpochServerMs - epochBeforeTs);
+  assert.ok(jumpMs < 6, `Expected <6ms smooth slew on getOutputTimestamp startup, got ${jumpMs.toFixed(2)}ms (init was ${initialEpoch.toFixed(1)})`);
 });
 
 console.log(`\nSummary: ${passed} tests passed.\n`);
