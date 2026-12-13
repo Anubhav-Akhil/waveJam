@@ -257,7 +257,7 @@ class WaveJamCaptureService : Service() {
 
     WaveJamCoordinator.shared?.onCaptureStarted(sourceType, title, sampleRate)
 
-    val chunkFrames = 480 // 10ms @ 48kHz (divides cleanly by 1, 2, and 3 for ADPCM profiles)
+    val chunkFrames = 960 // 20ms @ 48kHz (50 pkt/s avoids cellular/Wi-Fi interrupt coalescing, divides by 1, 2, 3)
     val readBuf = ShortArray(chunkFrames * channels)
     val stereoInterleaved = ShortArray(chunkFrames * 2)
 

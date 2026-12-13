@@ -36,7 +36,7 @@ class WaveJamCoordinator(
     .build()
 
   private val handler = Handler(Looper.getMainLooper())
-  private val generationGen = AtomicInteger(1)
+  private val generationGen = AtomicInteger(((System.currentTimeMillis() and 0x7fffL).toInt()).coerceAtLeast(1))
   private val generationDirty = AtomicBoolean(false)
 
   private var ws: WebSocket? = null
@@ -72,6 +72,7 @@ class WaveJamCoordinator(
   }
 
   val player: WaveJamPlayerEngine = WaveJamPlayerEngine(
+    appContext = appContext,
     clockSync = clockSync,
     onStats = { status, errMs, bufMs ->
       emitEvent("wj:telemetry", mapOf(
