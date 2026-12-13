@@ -410,12 +410,13 @@ class WaveJamCoordinator(
 
   fun onCaptureStarted(sourceType: String, title: String, srcSampleRate: Int) {
     isCapturing = true
+    captureMuted = false
     captureSourceType = sourceType
     captureNowPlaying = title
     broadcastStreamConfig(srcSampleRate)
     emitEvent("wj:capture", mapOf(
       "active" to true,
-      "muted" to captureMuted,
+      "muted" to false,
       "sourceType" to sourceType,
       "nowPlaying" to title,
     ))

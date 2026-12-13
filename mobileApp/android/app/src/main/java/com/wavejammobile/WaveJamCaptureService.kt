@@ -52,6 +52,7 @@ class WaveJamCaptureService : Service() {
   @Volatile private var listeningForeground = false
   private var captureThread: Thread? = null
   private var mediaProjection: MediaProjection? = null
+  private var projectionCallback: MediaProjection.Callback? = null
   private var audioRecord: AudioRecord? = null
   private var wakeLock: PowerManager.WakeLock? = null
 
@@ -230,12 +231,16 @@ class WaveJamCaptureService : Service() {
 
     stopCaptureInternal(notifyEngine = false)
     mediaProjection = projection
-    projection.registerCallback(object : MediaProjection.Callback() {
+    val cb = object : MediaProjection.Callback() {
       override fun onStop() {
+        // Ignore stale callbacks from a previously stopped projection (e.g. switching to Live Mic)
+        if (mediaProjection !== projection || !capturing.get()) return
         stopCaptureInternal(notifyEngine = true)
         stopSelf()
       }
-    }, Handler(Looper.getMainLooper()))
+    }
+    projectionCallback = cb
+    projection.registerCallback(cb, Handler(Looper.getMainLooper()))
 
     val config = AudioPlaybackCaptureConfiguration.Builder(projection)
       .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
@@ -275,36 +280,74 @@ class WaveJamCaptureService : Service() {
     val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
     } else 0
-    startForegroundCompat(buildNotification("Streaming Live Microphone…"), fgType)
-
-    stopCaptureInternal(notifyEngine = false)
-
-    val sampleRate = 48000
-    var channelMask = AudioFormat.CHANNEL_IN_STEREO
-    var inChannels = 2
-    var minBytes = AudioRecord.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
-    var record = try {
-      AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT, minBytes.coerceAtLeast(960 * 4 * 4))
-    } catch (_: Exception) {
-      null
-    }
-
-    if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
-      record?.release()
-      channelMask = AudioFormat.CHANNEL_IN_MONO
-      inChannels = 1
-      minBytes = AudioRecord.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
-      record = AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT, minBytes.coerceAtLeast(960 * 2 * 4))
-    }
-
-    if (record.state != AudioRecord.STATE_INITIALIZED) {
-      record.release()
-      WaveJamCoordinator.shared?.onCaptureError("Could not open microphone audio input.")
+    try {
+      startForegroundCompat(buildNotification("Streaming Live Microphone…"), fgType)
+    } catch (err: Exception) {
+      WaveJamCoordinator.shared?.onCaptureError(err.localizedMessage ?: "Microphone foreground service was blocked.")
       stopSelf()
       return
     }
 
-    beginCaptureLoop(record, sampleRate, channels = inChannels, sourceType = "mic", title = "Phone Live Mic")
+    stopCaptureInternal(notifyEngine = false)
+
+    val attempts = listOf(
+      Pair(MediaRecorder.AudioSource.MIC, 48000),
+      Pair(MediaRecorder.AudioSource.VOICE_RECOGNITION, 48000),
+      Pair(MediaRecorder.AudioSource.MIC, 44100),
+      Pair(MediaRecorder.AudioSource.CAMCORDER, 48000),
+    )
+
+    var selectedRecord: AudioRecord? = null
+    var selectedRate = 48000
+    for ((source, rate) in attempts) {
+      val minBytes = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+      if (minBytes <= 0) continue
+      val rec = try {
+        AudioRecord(
+          source,
+          rate,
+          AudioFormat.CHANNEL_IN_MONO,
+          AudioFormat.ENCODING_PCM_16BIT,
+          minBytes.coerceAtLeast(960 * 2 * 4)
+        )
+      } catch (_: Exception) {
+        null
+      }
+      if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+        val started = try {
+          rec.startRecording()
+          rec.recordingState == AudioRecord.RECORDSTATE_RECORDING
+        } catch (_: Exception) {
+          false
+        }
+        if (started) {
+          selectedRecord = rec
+          selectedRate = rate
+          break
+        }
+      }
+      try {
+        rec?.release()
+      } catch (_: Exception) {
+      }
+    }
+
+    val record = selectedRecord
+    if (record == null) {
+      WaveJamCoordinator.shared?.onCaptureError("Could not open microphone audio input on this device.")
+      stopForegroundCompat()
+      stopSelf()
+      return
+    }
+
+    beginCaptureLoop(
+      record = record,
+      sampleRate = selectedRate,
+      channels = 1,
+      sourceType = "mic",
+      title = "Phone Live Mic",
+      alreadyRecording = true,
+    )
   }
 
   private fun beginCaptureLoop(
@@ -313,13 +356,26 @@ class WaveJamCaptureService : Service() {
     channels: Int,
     sourceType: String,
     title: String,
+    alreadyRecording: Boolean = false,
   ) {
     acquireWakeLock()
     audioRecord = record
     capturing.set(true)
-    record.startRecording()
+    if (!alreadyRecording) {
+      try {
+        record.startRecording()
+      } catch (err: Exception) {
+        stopCaptureInternal(notifyEngine = false)
+        WaveJamCoordinator.shared?.onCaptureError(err.localizedMessage ?: "Failed to start audio recording.")
+        stopForegroundCompat()
+        stopSelf()
+        return
+      }
+    }
 
-    WaveJamCoordinator.shared?.onCaptureStarted(sourceType, title, sampleRate)
+    val coord = WaveJamCoordinator.shared
+    val generationInit = coord?.nextCaptureGeneration() ?: 1
+    coord?.onCaptureStarted(sourceType, title, sampleRate)
 
     val chunkFrames = 480 // 10ms @ 48kHz (divides cleanly by 1, 2, and 3 for ADPCM profiles)
     val readBuf = ShortArray(chunkFrames * channels)
@@ -327,18 +383,27 @@ class WaveJamCaptureService : Service() {
 
     captureThread = Thread({
       android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
-      val coord = WaveJamCoordinator.shared
-      var generation = coord?.nextCaptureGeneration() ?: 1
+      var generation = generationInit
       var seq = 0L
       val adpcmState = intArrayOf(0, 0)
       var originServerMs: Double? = null
       var totalSrcFrames = 0L
       var lastLevelEmit = 0L
+      var readErrors = 0
       val recTs = AudioTimestamp()
 
       while (capturing.get()) {
         val readShorts = record.read(readBuf, 0, readBuf.size)
-        if (readShorts <= 0) continue
+        if (readShorts < 0) {
+          if (++readErrors >= 25) {
+            WaveJamCoordinator.shared?.onCaptureError("Audio capture interrupted by system.")
+            break
+          }
+          try { Thread.sleep(10) } catch (_: InterruptedException) { break }
+          continue
+        }
+        if (readShorts == 0) continue
+        readErrors = 0
 
         val framesRead = readShorts / channels
         if (channels == 1) {
@@ -468,11 +533,17 @@ class WaveJamCaptureService : Service() {
     } catch (_: Exception) {
     }
     audioRecord = null
+    val proj = mediaProjection
+    val cb = projectionCallback
+    mediaProjection = null
+    projectionCallback = null
     try {
-      mediaProjection?.stop()
+      if (proj != null && cb != null) {
+        proj.unregisterCallback(cb)
+      }
+      proj?.stop()
     } catch (_: Exception) {
     }
-    mediaProjection = null
     releaseWakeLock()
     if (notifyEngine && wasCapturing) {
       WaveJamCoordinator.shared?.onCaptureStopped("Broadcast capture stopped")
