@@ -574,39 +574,41 @@ class WaveJamCaptureService : Service() {
         coord.emitFileProgress(title = title, posSec = 0.0, durationSec = durSec, playing = true, ended = false)
       },
       onChunk = { stereoInterleaved, framesRead, chunkCaptureServerMs, _, isSilent, emitLvl ->
-        val c = WaveJamCoordinator.shared ?: return@WaveJamFilePlayer
-        val profile = JamProtocol.getProfile(c.effectiveCodec)
-        if (c.consumeGenerationReset()) {
-          generation = c.currentGeneration
-          adpcmState[0] = 0
-          adpcmState[1] = 0
-        }
-        val resampled = JamProtocol.preparePlanarFromInterleaved(
-          interleaved = stereoInterleaved,
-          srcFrames = framesRead,
-          srcSampleRate = 48000,
-          factor = profile.downsampleFactor,
-          targetChannels = profile.channels,
-          gain = c.inputGain,
-          muted = isSilent,
-        )
-        val packet = JamProtocol.encodePacket(
-          codecId = profile.codecId,
-          channels = resampled.channels,
-          generation = generation,
-          seq = seq++,
-          sampleRate = resampled.sampleRate,
-          captureServerTimeMs = chunkCaptureServerMs,
-          left = resampled.left,
-          right = resampled.right,
-          adpcmState = adpcmState,
-        )
-        c.sendBinaryPacket(packet)
-        if (c.hostFileMonitor && c.player.isEnabled()) {
-          c.player.pushPacketBytes(packet)
-        }
-        if (emitLvl) {
-          emitCaptureLevels(resampled.left, resampled.frameCount, isSilent)
+        val c = WaveJamCoordinator.shared
+        if (c != null) {
+          val profile = JamProtocol.getProfile(c.effectiveCodec)
+          if (c.consumeGenerationReset()) {
+            generation = c.currentGeneration
+            adpcmState[0] = 0
+            adpcmState[1] = 0
+          }
+          val resampled = JamProtocol.preparePlanarFromInterleaved(
+            interleaved = stereoInterleaved,
+            srcFrames = framesRead,
+            srcSampleRate = 48000,
+            factor = profile.downsampleFactor,
+            targetChannels = profile.channels,
+            gain = c.inputGain,
+            muted = isSilent,
+          )
+          val packet = JamProtocol.encodePacket(
+            codecId = profile.codecId,
+            channels = resampled.channels,
+            generation = generation,
+            seq = seq++,
+            sampleRate = resampled.sampleRate,
+            captureServerTimeMs = chunkCaptureServerMs,
+            left = resampled.left,
+            right = resampled.right,
+            adpcmState = adpcmState,
+          )
+          c.sendBinaryPacket(packet)
+          if (c.hostFileMonitor && c.player.isEnabled()) {
+            c.player.pushPacketBytes(packet)
+          }
+          if (emitLvl) {
+            emitCaptureLevels(resampled.left, resampled.frameCount, isSilent)
+          }
         }
       },
       onProgress = { posSec, durSec, playing, ended ->

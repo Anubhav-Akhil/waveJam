@@ -263,90 +263,91 @@ class WaveJamLocalServer(
   private fun monoMs(): Double = System.nanoTime() / 1_000_000.0
 
   private fun handleIncomingSocket(sock: Socket) {
-    Thread({
-      try {
-        sock.tcpNoDelay = true
-        sock.soTimeout = 20000
-        val bis = BufferedInputStream(sock.getInputStream(), 16384)
-        val out = sock.getOutputStream()
-
-        val headerBytes = ByteArrayOutputStream()
-        var matched = 0
-        var reqCount = 0
-        while (reqCount < 16384) {
-          val b = bis.read()
-          if (b == -1) {
-            sock.close()
-            return@Thread
-          }
-          headerBytes.write(b)
-          reqCount++
-          matched = when {
-            (matched == 0 || matched == 2) && b == '\r'.code -> matched + 1
-            matched == 1 && b == '\n'.code -> 2
-            matched == 3 && b == '\n'.code -> 4
-            else -> 0
-          }
-          if (matched == 4) break
-        }
-
-        val reqStr = headerBytes.toString(Charsets.UTF_8.name())
-        val lines = reqStr.split("\r\n")
-        val firstLine = lines.firstOrNull() ?: ""
-        val headers = HashMap<String, String>()
-        for (i in 1 until lines.size) {
-          val line = lines[i]
-          val colon = line.indexOf(':')
-          if (colon > 0) {
-            headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
-          }
-        }
-
-        val upgrade = headers["upgrade"]?.lowercase()
-        val wsKey = headers["sec-websocket-key"]
-        if (upgrade != "websocket" || wsKey.isNullOrEmpty()) {
-          val ipsJson = JSONArray()
-          for (ip in getLocalIpAddresses()) {
-            ipsJson.put(JSONObject(ip))
-          }
-          val health = JSONObject()
-            .put("ok", true)
-            .put("mode", "offline-hotspot")
-            .put("port", port)
-            .put("ips", ipsJson)
-            .toString()
-          val resp = (
-            "HTTP/1.1 200 OK\r\n" +
-              "Content-Type: application/json\r\n" +
-              "Content-Length: ${health.toByteArray(Charsets.UTF_8).size}\r\n" +
-              "Connection: close\r\n\r\n" +
-              health
-            ).toByteArray(Charsets.UTF_8)
-          out.write(resp)
-          out.flush()
-          sock.close()
-          return@Thread
-        }
-
-        val sha1 = MessageDigest.getInstance("SHA-1").digest((wsKey + WS_GUID).toByteArray(Charsets.UTF_8))
-        val accept = Base64.encodeToString(sha1, Base64.NO_WRAP)
-        val upgradeResp = (
-          "HTTP/1.1 101 Switching Protocols\r\n" +
-            "Upgrade: websocket\r\n" +
-            "Connection: Upgrade\r\n" +
-            "Sec-WebSocket-Accept: $accept\r\n\r\n"
-          ).toByteArray(Charsets.UTF_8)
-        out.write(upgradeResp)
-        out.flush()
-
-        sock.soTimeout = 0
-        runWsClient(sock, bis, out)
-      } catch (_: Exception) {
-        try { sock.close() } catch (_: Exception) {}
-      }
-    }, "WaveJamOfflineConn").apply {
+    Thread({ serveSocketClient(sock) }, "WaveJamOfflineConn").apply {
       isDaemon = true
       start()
+    }
+  }
+
+  private fun serveSocketClient(sock: Socket) {
+    try {
+      sock.tcpNoDelay = true
+      sock.soTimeout = 20000
+      val bis = BufferedInputStream(sock.getInputStream(), 16384)
+      val out = sock.getOutputStream()
+
+      val headerBytes = ByteArrayOutputStream()
+      var matched = 0
+      var reqCount = 0
+      while (reqCount < 16384) {
+        val b = bis.read()
+        if (b == -1) {
+          sock.close()
+          return
+        }
+        headerBytes.write(b)
+        reqCount++
+        matched = when {
+          (matched == 0 || matched == 2) && b == '\r'.code -> matched + 1
+          matched == 1 && b == '\n'.code -> 2
+          matched == 3 && b == '\n'.code -> 4
+          else -> 0
+        }
+        if (matched == 4) break
+      }
+
+      val reqStr = headerBytes.toString(Charsets.UTF_8.name())
+      val lines = reqStr.split("\r\n")
+      val headers = HashMap<String, String>()
+      for (i in 1 until lines.size) {
+        val line = lines[i]
+        val colon = line.indexOf(':')
+        if (colon > 0) {
+          headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+        }
+      }
+
+      val upgrade = headers["upgrade"]?.lowercase()
+      val wsKey = headers["sec-websocket-key"]
+      if (upgrade != "websocket" || wsKey.isNullOrEmpty()) {
+        val ipsJson = JSONArray()
+        for (ip in getLocalIpAddresses()) {
+          ipsJson.put(JSONObject(ip))
+        }
+        val health = JSONObject()
+          .put("ok", true)
+          .put("mode", "offline-hotspot")
+          .put("port", port)
+          .put("ips", ipsJson)
+          .toString()
+        val resp = (
+          "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: application/json\r\n" +
+            "Content-Length: ${health.toByteArray(Charsets.UTF_8).size}\r\n" +
+            "Connection: close\r\n\r\n" +
+            health
+          ).toByteArray(Charsets.UTF_8)
+        out.write(resp)
+        out.flush()
+        sock.close()
+        return
+      }
+
+      val sha1 = MessageDigest.getInstance("SHA-1").digest((wsKey + WS_GUID).toByteArray(Charsets.UTF_8))
+      val accept = Base64.encodeToString(sha1, Base64.NO_WRAP)
+      val upgradeResp = (
+        "HTTP/1.1 101 Switching Protocols\r\n" +
+          "Upgrade: websocket\r\n" +
+          "Connection: Upgrade\r\n" +
+          "Sec-WebSocket-Accept: $accept\r\n\r\n"
+        ).toByteArray(Charsets.UTF_8)
+      out.write(upgradeResp)
+      out.flush()
+
+      sock.soTimeout = 0
+      runWsClient(sock, bis, out)
+    } catch (_: Exception) {
+      try { sock.close() } catch (_: Exception) {}
     }
   }
 
