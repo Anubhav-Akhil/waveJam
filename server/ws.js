@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB frame safety limit
-const MAX_BACKPRESSURE_BYTES = 24 * 1024; // 24 KB write queue cap absorbs Wi-Fi bursts while preventing multi-second TCP lag
+const MAX_BACKPRESSURE_BYTES = 64 * 1024; // 64 KB write queue cap absorbs Wi-Fi/internet bursts without multi-second TCP lag
 
 const OPCODE = {
   CONTINUATION: 0x0,

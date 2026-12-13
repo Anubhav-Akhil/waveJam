@@ -457,7 +457,11 @@ export class SyncAudioEngine {
   pushPacket(packet, nowServerMs) {
     if (!packet || !Number.isFinite(nowServerMs)) return;
 
-    if (packet.generation !== this.generation || packet.sampleRate !== this.sourceSampleRate) {
+    if (
+      packet.generation !== this.generation ||
+      packet.sampleRate !== this.sourceSampleRate ||
+      (this.initialized && packet.seq + 8 < this.lastSeq)
+    ) {
       this.reset(packet.generation, packet.sampleRate);
     }
 
@@ -486,8 +490,9 @@ export class SyncAudioEngine {
         this._writeSamples(left, right, 0, frameCount);
         this.readPos = 0;
       } else {
+        const keepFrames = Math.min(frameCount, Math.max(64, Math.round(0.012 * this.sourceSampleRate)));
         const skipFrames = Math.min(
-          Math.max(0, frameCount - 64),
+          Math.max(0, frameCount - keepFrames),
           Math.round((-leadMs / 1000) * this.sourceSampleRate)
         );
         this._writeSamples(left, right, skipFrames, frameCount - skipFrames);
@@ -626,8 +631,8 @@ export class SyncAudioEngine {
     let queuedFrames = this.writePos - this.readPos;
     this.bufferedMs = Math.max(0, (queuedFrames / this.sourceSampleRate) * 1000);
 
-    // Prevent rapid chatter after an underrun by waiting for ~20ms of audio before resuming
-    const resumeFrames = Math.max(4, Math.round(0.02 * this.sourceSampleRate));
+    // Prevent rapid chatter after an underrun by waiting for ~25ms of audio before resuming
+    const resumeFrames = Math.max(4, Math.round(0.025 * this.sourceSampleRate));
     if (queuedFrames <= 2 || (this.underrunHysteresis && queuedFrames < resumeFrames)) {
       this._fillDecayingSilence(outL, outR, 0);
       this.status = 'buffering';
@@ -643,11 +648,14 @@ export class SyncAudioEngine {
     const rawErrorMs = nowServerMs - scheduledReadServerMs;
     this.syncErrorMs = rawErrorMs;
 
-    // Snap immediately with crossfade when drift exceeds 20ms instead of bending song pitch for 10+ seconds
+    // Snap immediately with crossfade when drift exceeds 20ms and safe headroom remains;
+    // never wipe remaining queued audio into silence when incoming packets are transiently tight.
     const snapThresholdMs = 20;
+    const minSafeSnapFrames = Math.max(128, Math.round(0.010 * this.sourceSampleRate));
+    let effectiveRawErrorMs = rawErrorMs;
     if (rawErrorMs > snapThresholdMs) {
       const idealQueuedFrames = ((this.writePosServerMs - nowServerMs) / 1000) * this.sourceSampleRate;
-      if (idealQueuedFrames >= 2 && idealQueuedFrames < queuedFrames) {
+      if (idealQueuedFrames >= minSafeSnapFrames && idealQueuedFrames < queuedFrames) {
         this.readPos = this.writePos - idealQueuedFrames;
         queuedFrames = idealQueuedFrames;
         this.fadeSamplesRemaining = this.fadeTotalSamples;
@@ -656,12 +664,9 @@ export class SyncAudioEngine {
         this.speedRatio = 1.0;
         this.pitchLocked = true;
         this.status = 'synced';
-      } else if (idealQueuedFrames < 2) {
-        this.readPos = Math.max(this.readPos, this.writePos - 2);
-        this._fillDecayingSilence(outL, outR, 0);
-        this.status = 'buffering';
-        this.underrunHysteresis = true;
-        return;
+        effectiveRawErrorMs = 0;
+      } else {
+        effectiveRawErrorMs = Math.min(20, rawErrorMs);
       }
     } else if (rawErrorMs < -snapThresholdMs) {
       this.holdOutputFrames = Math.round((-rawErrorMs / 1000) * this.outputSampleRate);
@@ -677,7 +682,7 @@ export class SyncAudioEngine {
 
     // Smooth error with low-pass EMA + tight hysteresis deadband.
     // Clamp micro-tracking speed trim to ±0.28% (<5 cents) so playback never sounds slow or distorted.
-    this.filteredErrorMs = this.filteredErrorMs * 0.90 + rawErrorMs * 0.10;
+    this.filteredErrorMs = this.filteredErrorMs * 0.90 + effectiveRawErrorMs * 0.10;
     const errMag = Math.abs(this.filteredErrorMs);
     let targetRatio = 1.0;
 

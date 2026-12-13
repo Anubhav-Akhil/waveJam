@@ -66,7 +66,7 @@ class ScheduledAudioEngine {
   pushPacket(packet, audioEpochServerMs) {
     if (!packet || !Number.isFinite(audioEpochServerMs)) return;
 
-    if (packet.generation !== this.generation) {
+    if (packet.generation !== this.generation || (this.lastSeq >= 0 && packet.seq + 8 < this.lastSeq)) {
       this.reset(packet.generation);
     }
     if (packet.seq <= this.lastSeq) return;
@@ -89,10 +89,10 @@ class ScheduledAudioEngine {
     const nowCtx = this.audioCtx.currentTime;
     let startCtxTime;
 
-    // Mobile audioCtx.currentTime steps in ~10-20ms hardware quanta, so allow -15ms margin
-    if (this.nextCtxTime === null || this.nextCtxTime < nowCtx - 0.015) {
+    // Mobile audioCtx.currentTime steps in ~10-20ms hardware quanta; absorb minor scheduling lag smoothly
+    if (this.nextCtxTime === null || this.nextCtxTime < nowCtx - 0.035) {
       // Initial anchor or genuine underrun recovery
-      const staleLimitSec = Math.max(0.18, Math.min(0.6, (this.targetLatencyMs / 1000) * 0.75));
+      const staleLimitSec = Math.max(0.25, Math.min(0.7, (this.targetLatencyMs / 1000) * 0.85));
       if (curr.targetCtxTime < nowCtx - staleLimitSec) {
         this.status = 'buffering';
         this.wasUnderrun = true;
@@ -101,7 +101,7 @@ class ScheduledAudioEngine {
         this.bufferedMs = 0;
         return;
       }
-      startCtxTime = Math.max(nowCtx + 0.025, curr.targetCtxTime);
+      startCtxTime = Math.max(nowCtx + 0.018, curr.targetCtxTime);
       this.wasUnderrun = true;
       this.prevHadOverlap = false;
       this.filteredErrorMs = 0;
@@ -110,9 +110,9 @@ class ScheduledAudioEngine {
     } else {
       const seqGap = curr.packet.seq - this.scheduledSeq - 1;
       if (seqGap > 0) {
-        const stallThresholdSec = Math.max(0.3, Math.min(0.9, this.targetLatencyMs / 1000));
+        const stallThresholdSec = Math.max(0.35, Math.min(0.95, this.targetLatencyMs / 1000));
         if (seqGap > 14 || curr.targetCtxTime > this.nextCtxTime + stallThresholdSec) {
-          startCtxTime = Math.max(nowCtx + 0.025, curr.targetCtxTime);
+          startCtxTime = Math.max(nowCtx + 0.018, curr.targetCtxTime);
           this.wasUnderrun = true;
           this.prevHadOverlap = false;
           this.filteredErrorMs = 0;
@@ -120,12 +120,12 @@ class ScheduledAudioEngine {
           this.speedRatio = 1.0;
         } else {
           const gapSec = (seqGap * curr.packet.frameCount) / curr.packet.sampleRate;
-          startCtxTime = Math.max(nowCtx + 0.018, this.nextCtxTime + gapSec);
+          startCtxTime = Math.max(nowCtx + 0.012, this.nextCtxTime + gapSec);
           this.wasUnderrun = true;
           this.prevHadOverlap = false;
         }
       } else {
-        startCtxTime = this.nextCtxTime;
+        startCtxTime = Math.max(nowCtx + 0.004, this.nextCtxTime);
       }
     }
 
@@ -135,9 +135,9 @@ class ScheduledAudioEngine {
 
     let syncErrorMs = (startCtxTime - curr.targetCtxTime) * 1000;
     let targetRate = 1.0;
-    const snapLimitMs = 22;
+    const snapLimitMs = 28;
 
-    if (Math.abs(syncErrorMs) > snapLimitMs && curr.targetCtxTime >= nowCtx + 0.015) {
+    if (Math.abs(syncErrorMs) > snapLimitMs && curr.targetCtxTime >= nowCtx + 0.012) {
       startCtxTime = curr.targetCtxTime;
       syncErrorMs = 0;
       this.filteredErrorMs = 0;
@@ -285,6 +285,7 @@ export class SyncPlayerEngine {
 
     this.audioEpochServerMs = null;
     this._epochUpdates = 0;
+    this._clockLockedAtEpoch = false;
     this._hasOutputTimestamp = false;
     this._lastPushedHwLatMs = -1;
     this._epochTimer = null;
@@ -465,6 +466,10 @@ export class SyncPlayerEngine {
   }
 
   resetBuffer() {
+    if (this.clockSync && !this.clockSync.initialized && this.clockSync.offsetMs === 0) {
+      return;
+    }
+
     if (this.useWorklet && this.playNode?.port) {
       this.playNode.port.postMessage({ type: 'reset' });
     } else if (this.scheduledEngine) {
@@ -480,6 +485,10 @@ export class SyncPlayerEngine {
     this._lastPacketAt = Date.now();
     if (this.audioCtx.state === 'suspended') {
       this.audioCtx.resume().catch(() => {});
+    }
+
+    if (this.clockSync && !this.clockSync.initialized && this.clockSync.offsetMs === 0) {
+      return;
     }
 
     if (this.useWorklet && this.playNode?.port) {
@@ -601,21 +610,33 @@ export class SyncPlayerEngine {
       : this.clockSync.nowServerMs() - this.audioCtx.currentTime * 1000;
 
     this._epochUpdates++;
+    const clockJustLocked = Boolean(this.clockSync?.initialized && !this._clockLockedAtEpoch);
+    if (this.clockSync?.initialized) {
+      this._clockLockedAtEpoch = true;
+    }
+
     if (
       snap ||
+      clockJustLocked ||
       this.audioEpochServerMs === null ||
       (tsValid && !prevHasTs) ||
       Math.abs(measuredEpoch - this.audioEpochServerMs) > 90
     ) {
       this.audioEpochServerMs = measuredEpoch;
     } else {
-      const alpha = this._epochUpdates <= 14 ? 0.22 : 0.04;
-      this.audioEpochServerMs = this.audioEpochServerMs * (1 - alpha) + measuredEpoch * alpha;
+      const alpha = this._epochUpdates <= 8 ? 0.14 : 0.015;
+      const delta = (measuredEpoch - this.audioEpochServerMs) * alpha;
+      const clampedDelta = this._epochUpdates > 8 ? Math.max(-3.0, Math.min(3.0, delta)) : delta;
+      this.audioEpochServerMs += clampedDelta;
     }
 
     const hwLatMs = this._getHardwareLatencyMs();
     if (prevHasTs !== tsValid || Math.abs(hwLatMs - this._lastPushedHwLatMs) > 2) {
       this._pushParams();
+    }
+
+    if (this.clockSync && !this.clockSync.initialized && this.clockSync.offsetMs === 0) {
+      return;
     }
 
     if (this.useWorklet && this.playNode?.port) {
@@ -640,6 +661,10 @@ export class SyncPlayerEngine {
       deviceTrimMs: this.deviceTrimMs,
       hardwareLatencyMs: hwLatMs,
     };
+
+    if (this.clockSync && !this.clockSync.initialized && this.clockSync.offsetMs === 0) {
+      return;
+    }
 
     if (this.useWorklet && this.playNode?.port) {
       this.playNode.port.postMessage({ type: 'params', ...params });
