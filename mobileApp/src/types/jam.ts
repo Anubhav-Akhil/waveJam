@@ -1,7 +1,26 @@
 export type Role = 'host' | 'listener';
-export type NetworkMode = 'wifi' | 'online';
+export type NetworkMode = 'online' | 'offline';
 export type LobbyTab = 'home' | 'join' | 'broadcast';
 export type VizMode = 'bars' | 'wave';
+
+export interface OfflineFileItem {
+  uri: string;
+  name: string;
+}
+
+export interface OfflineIpInfo {
+  name: string;
+  address: string;
+}
+
+export interface OfflineNearbyRoom {
+  serviceName: string;
+  roomCode: string;
+  title: string;
+  hostIp: string;
+  port: number;
+  url: string;
+}
 
 export interface MemberStats {
   rttMs?: number | null;

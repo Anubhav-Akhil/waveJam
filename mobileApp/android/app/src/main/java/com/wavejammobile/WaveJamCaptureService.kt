@@ -18,6 +18,7 @@ import android.media.AudioTimestamp
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -38,11 +39,14 @@ class WaveJamCaptureService : Service() {
     const val NOTIF_ID = 4091
     const val ACTION_START_SYSTEM = "com.wavejammobile.ACTION_START_SYSTEM"
     const val ACTION_START_MIC = "com.wavejammobile.ACTION_START_MIC"
+    const val ACTION_START_FILE = "com.wavejammobile.ACTION_START_FILE"
     const val ACTION_START_LISTENER = "com.wavejammobile.ACTION_START_LISTENER"
     const val ACTION_STOP_LISTENER = "com.wavejammobile.ACTION_STOP_LISTENER"
     const val ACTION_STOP = "com.wavejammobile.ACTION_STOP"
     const val EXTRA_RESULT_CODE = "resultCode"
     const val EXTRA_RESULT_DATA = "resultData"
+    const val EXTRA_FILE_URI = "fileUri"
+    const val EXTRA_FILE_TITLE = "fileTitle"
 
     @Volatile var activeInstance: WaveJamCaptureService? = null
       private set
@@ -50,6 +54,7 @@ class WaveJamCaptureService : Service() {
 
   private val capturing = AtomicBoolean(false)
   @Volatile private var listeningForeground = false
+  @Volatile private var activeFilePlayer: WaveJamFilePlayer? = null
   private var captureThread: Thread? = null
   private var mediaProjection: MediaProjection? = null
   private var projectionCallback: MediaProjection.Callback? = null
@@ -94,6 +99,12 @@ class WaveJamCaptureService : Service() {
       ACTION_START_MIC -> {
         listeningForeground = false
         startMicForegroundAndCapture()
+      }
+      ACTION_START_FILE -> {
+        listeningForeground = false
+        val uriStr = intent.getStringExtra(EXTRA_FILE_URI)
+        val title = intent.getStringExtra(EXTRA_FILE_TITLE) ?: "Offline Audio"
+        startFileForegroundAndStream(uriStr, title)
       }
     }
     return START_NOT_STICKY
@@ -517,8 +528,105 @@ class WaveJamCaptureService : Service() {
     WaveJamCoordinator.shared?.emitCaptureLevels(peak, bins)
   }
 
+  fun setFilePaused(pause: Boolean) {
+    activeFilePlayer?.setPaused(pause)
+  }
+
+  fun seekFileSeconds(sec: Double) {
+    activeFilePlayer?.seekToSeconds(sec)
+  }
+
+  private fun startFileForegroundAndStream(uriStr: String?, title: String) {
+    if (uriStr.isNullOrBlank()) {
+      WaveJamCoordinator.shared?.onCaptureError("No offline audio file selected.")
+      stopSelf()
+      return
+    }
+    val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+    } else 0
+    startForegroundCompat(buildNotification("Playing $title (Offline Jam)"), fgType)
+
+    stopCaptureInternal(notifyEngine = false)
+    acquireWakeLock()
+
+    val coord = WaveJamCoordinator.shared
+    if (coord == null) {
+      stopSelf()
+      return
+    }
+    val uri = Uri.parse(uriStr)
+    val generationInit = coord.nextCaptureGeneration()
+    capturing.set(true)
+    coord.onCaptureStarted("file", title, 48000)
+
+    var generation = generationInit
+    var seq = 0L
+    val adpcmState = intArrayOf(0, 0)
+
+    val player = WaveJamFilePlayer(
+      appContext = applicationContext,
+      uri = uri,
+      title = title,
+      generationInit = generationInit,
+      runningFlag = capturing,
+      onStarted = { durSec ->
+        coord.emitFileProgress(title = title, posSec = 0.0, durationSec = durSec, playing = true, ended = false)
+      },
+      onChunk = { stereoInterleaved, framesRead, chunkCaptureServerMs, _, isSilent, emitLvl ->
+        val c = WaveJamCoordinator.shared ?: return@WaveJamFilePlayer
+        val profile = JamProtocol.getProfile(c.effectiveCodec)
+        if (c.consumeGenerationReset()) {
+          generation = c.currentGeneration
+          adpcmState[0] = 0
+          adpcmState[1] = 0
+        }
+        val resampled = JamProtocol.preparePlanarFromInterleaved(
+          interleaved = stereoInterleaved,
+          srcFrames = framesRead,
+          srcSampleRate = 48000,
+          factor = profile.downsampleFactor,
+          targetChannels = profile.channels,
+          gain = c.inputGain,
+          muted = isSilent,
+        )
+        val packet = JamProtocol.encodePacket(
+          codecId = profile.codecId,
+          channels = resampled.channels,
+          generation = generation,
+          seq = seq++,
+          sampleRate = resampled.sampleRate,
+          captureServerTimeMs = chunkCaptureServerMs,
+          left = resampled.left,
+          right = resampled.right,
+          adpcmState = adpcmState,
+        )
+        c.sendBinaryPacket(packet)
+        if (c.hostFileMonitor && c.player.isEnabled()) {
+          c.player.pushPacketBytes(packet)
+        }
+        if (emitLvl) {
+          emitCaptureLevels(resampled.left, resampled.frameCount, isSilent)
+        }
+      },
+      onProgress = { posSec, durSec, playing, ended ->
+        coord.emitFileProgress(title = title, posSec = posSec, durationSec = durSec, playing = playing, ended = ended)
+      },
+      onError = { errMsg ->
+        capturing.set(false)
+        coord.onCaptureError(errMsg)
+      }
+    )
+    activeFilePlayer = player
+    captureThread = Thread({
+      android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+      player.runBlocking()
+    }, "WaveJamOfflineFileThread").apply { start() }
+  }
+
   private fun stopCaptureInternal(notifyEngine: Boolean) {
     val wasCapturing = capturing.getAndSet(false)
+    activeFilePlayer = null
     try {
       audioRecord?.stop()
     } catch (_: Exception) {

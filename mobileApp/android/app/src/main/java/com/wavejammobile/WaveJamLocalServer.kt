@@ -1,0 +1,1107 @@
+package com.wavejammobile
+
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.EOFException
+import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Embedded pure-Kotlin HTTP + RFC-6455 WebSocket server + NSD discovery helper for
+ * completely offline Wi-Fi / Mobile Hotspot jams on Android without internet access.
+ * Strictly isolated from Online Anywhere cloud connections.
+ */
+class WaveJamLocalServer(
+  private val appContext: Context,
+  private val onServerState: (running: Boolean, port: Int, ips: List<Map<String, String>>, error: String?) -> Unit,
+) {
+  companion object {
+    const val SERVICE_TYPE = "_wavejam._tcp."
+    private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB025B1115"
+    private const val MAX_BACKPRESSURE_BYTES = 64 * 1024
+    private val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+  }
+
+  private val running = AtomicBoolean(false)
+  private var serverSocket: ServerSocket? = null
+  private var acceptThread: Thread? = null
+  @Volatile var port: Int = 0
+    private set
+
+  private val clients = ConcurrentHashMap<String, ClientConn>()
+  private val clientMeta = ConcurrentHashMap<String, ClientMeta>()
+  private val rooms = ConcurrentHashMap<String, OfflineRoom>()
+  private val clientSeq = AtomicInteger(0)
+
+  private val nsdManager by lazy {
+    appContext.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+  }
+  private var registrationListener: NsdManager.RegistrationListener? = null
+  private var multicastLock: WifiManager.MulticastLock? = null
+
+  private data class WsFrame(val isBinary: Boolean, val textBytes: ByteArray?, val binBytes: ByteArray?)
+
+  private inner class ClientConn(val id: String, val socket: Socket, val out: OutputStream) {
+    val closed = AtomicBoolean(false)
+    val writeQueue = ArrayBlockingQueue<WsFrame>(180)
+    val queuedBytes = AtomicInteger(0)
+    val writeLock = Any()
+    var writerThread: Thread? = null
+
+    fun sendFrameDirect(opcode: Int, payload: ByteArray) {
+      synchronized(writeLock) {
+        val len = payload.size
+        out.write(0x80 or (opcode and 0x0f))
+        when {
+          len < 126 -> out.write(len)
+          len <= 65535 -> {
+            out.write(126)
+            out.write((len ushr 8) and 0xff)
+            out.write(len and 0xff)
+          }
+          else -> {
+            out.write(127)
+            for (shift in 56 downTo 0 step 8) {
+              out.write(((len.toLong() ushr shift) and 0xffL).toInt())
+            }
+          }
+        }
+        if (len > 0) out.write(payload)
+        out.flush()
+      }
+    }
+
+    fun enqueueText(json: String) {
+      if (closed.get()) return
+      val data = json.toByteArray(Charsets.UTF_8)
+      queuedBytes.addAndGet(data.size)
+      if (!writeQueue.offer(WsFrame(false, data, null))) {
+        // Evict oldest binary packet if queue is saturated so control messages never drop
+        var dropped: WsFrame? = null
+        for (item in writeQueue) {
+          if (item.isBinary && writeQueue.remove(item)) {
+            dropped = item
+            queuedBytes.addAndGet(-(item.binBytes?.size ?: 0))
+            break
+          }
+        }
+        if (dropped == null || !writeQueue.offer(WsFrame(false, data, null))) {
+          queuedBytes.addAndGet(-data.size)
+        }
+      }
+    }
+
+    fun enqueueBinary(data: ByteArray): Boolean {
+      if (closed.get()) return false
+      if (queuedBytes.get() > MAX_BACKPRESSURE_BYTES) {
+        return false
+      }
+      queuedBytes.addAndGet(data.size)
+      if (!writeQueue.offer(WsFrame(true, null, data))) {
+        queuedBytes.addAndGet(-data.size)
+        return false
+      }
+      return true
+    }
+
+    fun close() {
+      if (!closed.compareAndSet(false, true)) return
+      writeQueue.clear()
+      try {
+        socket.close()
+      } catch (_: Exception) {
+      }
+      writerThread?.interrupt()
+    }
+  }
+
+  private data class ClientStats(
+    var rttMs: Double? = null,
+    var syncErrorMs: Double? = null,
+    var bufferMs: Double? = null,
+    var trimMs: Double = 0.0,
+    var status: String = "idle",
+    var cushionMs: Double = 0.0,
+    var updatedAt: Long = 0L,
+  )
+
+  private data class ClientMeta(
+    val conn: ClientConn,
+    var name: String = "Listener",
+    var role: String = "listener",
+    var deviceType: String = "mobile",
+    var roomCode: String? = null,
+    val stats: ClientStats = ClientStats(),
+  )
+
+  private data class StreamConfig(
+    var active: Boolean = false,
+    var generation: Int = 0,
+    var codec: String = "adpcm",
+    var sampleRate: Int = 48000,
+    var channels: Int = 2,
+    var sourceType: String = "none",
+    var nowPlaying: String = "",
+  )
+
+  private data class OfflineRoom(
+    val code: String,
+    var title: String,
+    var hostName: String,
+    var hostId: String,
+    val hostToken: String,
+    val members: MutableSet<String> = ConcurrentHashMap.newKeySet(),
+    var targetLatencyMs: Int = 80,
+    var baseTargetLatencyMs: Int = 80,
+    var lastLatencyAdjustAt: Long = 0L,
+    var masterVolume: Double = 1.0,
+    val streamConfig: StreamConfig = StreamConfig(),
+  )
+
+  fun isRunning(): Boolean = running.get()
+
+  fun start(preferredPort: Int = 3000): Int {
+    if (running.get() && port > 0) {
+      onServerState(true, port, getLocalIpAddresses(), null)
+      return port
+    }
+    stop()
+
+    var boundSocket: ServerSocket? = null
+    val candidates = intArrayOf(preferredPort, 3001, 3002, 3003, 3004, 3005, 0)
+    for (cand in candidates) {
+      try {
+        val ss = ServerSocket()
+        ss.reuseAddress = true
+        ss.bind(java.net.InetSocketAddress(InetAddress.getByName("0.0.0.0"), cand), 32)
+        boundSocket = ss
+        break
+      } catch (_: Exception) {
+      }
+    }
+
+    if (boundSocket == null) {
+      val msg = "Unable to bind local offline server socket."
+      onServerState(false, 0, getLocalIpAddresses(), msg)
+      throw IllegalStateException(msg)
+    }
+
+    serverSocket = boundSocket
+    port = boundSocket.localPort
+    running.set(true)
+    acquireMulticastLock()
+
+    acceptThread = Thread({
+      while (running.get()) {
+        val sock = try {
+          boundSocket.accept()
+        } catch (_: Exception) {
+          if (!running.get()) break
+          continue
+        }
+        handleIncomingSocket(sock)
+      }
+    }, "WaveJamOfflineAccept").apply {
+      isDaemon = true
+      start()
+    }
+
+    onServerState(true, port, getLocalIpAddresses(), null)
+    return port
+  }
+
+  fun stop() {
+    running.set(false)
+    stopNsdAdvertise()
+    releaseMulticastLock()
+    try {
+      serverSocket?.close()
+    } catch (_: Exception) {
+    }
+    serverSocket = null
+    acceptThread = null
+    port = 0
+
+    for (room in rooms.values) {
+      broadcastToRoom(room, JSONObject().put("type", "room:disbanded").put("roomCode", room.code).put("message", "Offline host stopped."))
+    }
+    rooms.clear()
+    for (c in clients.values) {
+      c.close()
+    }
+    clients.clear()
+    clientMeta.clear()
+    onServerState(false, 0, getLocalIpAddresses(), null)
+  }
+
+  private fun monoMs(): Double = System.nanoTime() / 1_000_000.0
+
+  private fun handleIncomingSocket(sock: Socket) {
+    Thread({
+      try {
+        sock.tcpNoDelay = true
+        sock.soTimeout = 20000
+        val bis = BufferedInputStream(sock.getInputStream(), 16384)
+        val out = sock.getOutputStream()
+
+        val headerBytes = ByteArrayOutputStream()
+        var matched = 0
+        var reqCount = 0
+        while (reqCount < 16384) {
+          val b = bis.read()
+          if (b == -1) {
+            sock.close()
+            return@Thread
+          }
+          headerBytes.write(b)
+          reqCount++
+          matched = when {
+            (matched == 0 || matched == 2) && b == '\r'.code -> matched + 1
+            matched == 1 && b == '\n'.code -> 2
+            matched == 3 && b == '\n'.code -> 4
+            else -> 0
+          }
+          if (matched == 4) break
+        }
+
+        val reqStr = headerBytes.toString(Charsets.UTF_8.name())
+        val lines = reqStr.split("\r\n")
+        val firstLine = lines.firstOrNull() ?: ""
+        val headers = HashMap<String, String>()
+        for (i in 1 until lines.size) {
+          val line = lines[i]
+          val colon = line.indexOf(':')
+          if (colon > 0) {
+            headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+          }
+        }
+
+        val upgrade = headers["upgrade"]?.lowercase()
+        val wsKey = headers["sec-websocket-key"]
+        if (upgrade != "websocket" || wsKey.isNullOrEmpty()) {
+          val ipsJson = JSONArray()
+          for (ip in getLocalIpAddresses()) {
+            ipsJson.put(JSONObject(ip))
+          }
+          val health = JSONObject()
+            .put("ok", true)
+            .put("mode", "offline-hotspot")
+            .put("port", port)
+            .put("ips", ipsJson)
+            .toString()
+          val resp = (
+            "HTTP/1.1 200 OK\r\n" +
+              "Content-Type: application/json\r\n" +
+              "Content-Length: ${health.toByteArray(Charsets.UTF_8).size}\r\n" +
+              "Connection: close\r\n\r\n" +
+              health
+            ).toByteArray(Charsets.UTF_8)
+          out.write(resp)
+          out.flush()
+          sock.close()
+          return@Thread
+        }
+
+        val sha1 = MessageDigest.getInstance("SHA-1").digest((wsKey + WS_GUID).toByteArray(Charsets.UTF_8))
+        val accept = Base64.encodeToString(sha1, Base64.NO_WRAP)
+        val upgradeResp = (
+          "HTTP/1.1 101 Switching Protocols\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Accept: $accept\r\n\r\n"
+          ).toByteArray(Charsets.UTF_8)
+        out.write(upgradeResp)
+        out.flush()
+
+        sock.soTimeout = 0
+        runWsClient(sock, bis, out)
+      } catch (_: Exception) {
+        try { sock.close() } catch (_: Exception) {}
+      }
+    }, "WaveJamOfflineConn").apply {
+      isDaemon = true
+      start()
+    }
+  }
+
+  private fun runWsClient(sock: Socket, bis: BufferedInputStream, out: OutputStream) {
+    val clientId = "off_${clientSeq.incrementAndGet()}_${UUID.randomUUID().toString().take(4)}"
+    val conn = ClientConn(clientId, sock, out)
+    clients[clientId] = conn
+    clientMeta[clientId] = ClientMeta(conn = conn)
+
+    conn.writerThread = Thread({
+      try {
+        while (!conn.closed.get() && running.get()) {
+          val frame = conn.writeQueue.take()
+          val bytes = if (frame.isBinary) frame.binBytes!! else frame.textBytes!!
+          conn.queuedBytes.addAndGet(-bytes.size)
+          conn.sendFrameDirect(if (frame.isBinary) 0x2 else 0x1, bytes)
+        }
+      } catch (_: InterruptedException) {
+      } catch (_: Exception) {
+        conn.close()
+      }
+    }, "WaveJamOfflineWriter-$clientId").apply {
+      isDaemon = true
+      start()
+    }
+
+    conn.enqueueText(JSONObject().put("type", "hello").put("clientId", clientId).toString())
+
+    try {
+      val din = DataInputStream(bis)
+      var fragBuf: ByteArrayOutputStream? = null
+      var fragOpcode = 0
+
+      while (running.get() && !conn.closed.get()) {
+        val b0 = try {
+          din.readUnsignedByte()
+        } catch (_: EOFException) {
+          break
+        }
+        val b1 = din.readUnsignedByte()
+        val fin = (b0 and 0x80) != 0
+        val opcode = b0 and 0x0f
+        val masked = (b1 and 0x80) != 0
+        var len = (b1 and 0x7f).toLong()
+        if (len == 126L) {
+          len = din.readUnsignedShort().toLong()
+        } else if (len == 127L) {
+          len = din.readLong()
+        }
+        if (len < 0 || len > 4 * 1024 * 1024) break
+
+        val maskKey = if (masked) ByteArray(4).also { din.readFully(it) } else null
+        val payload = ByteArray(len.toInt())
+        if (len > 0) din.readFully(payload)
+        if (maskKey != null) {
+          for (i in payload.indices) {
+            payload[i] = (payload[i].toInt() xor (maskKey[i and 3].toInt() and 0xff)).toByte()
+          }
+        }
+
+        when (opcode) {
+          0x8 -> { // Close
+            try { conn.sendFrameDirect(0x8, ByteArray(0)) } catch (_: Exception) {}
+            break
+          }
+          0x9 -> { // Ping -> Pong
+            try { conn.sendFrameDirect(0xA, payload) } catch (_: Exception) {}
+          }
+          0xA -> { // Pong
+          }
+          0x0 -> { // Continuation
+            fragBuf?.write(payload)
+            if (fin && fragBuf != null) {
+              val complete = fragBuf.toByteArray()
+              fragBuf = null
+              dispatchFrame(conn, fragOpcode, complete)
+            }
+          }
+          0x1, 0x2 -> {
+            if (fin) {
+              dispatchFrame(conn, opcode, payload)
+            } else {
+              fragOpcode = opcode
+              fragBuf = ByteArrayOutputStream().apply { write(payload) }
+            }
+          }
+        }
+      }
+    } catch (_: Exception) {
+    } finally {
+      handleClientDisconnect(conn)
+      conn.close()
+      clients.remove(clientId)
+      clientMeta.remove(clientId)
+    }
+  }
+
+  private fun dispatchFrame(conn: ClientConn, opcode: Int, payload: ByteArray) {
+    if (opcode == 0x2) {
+      val meta = clientMeta[conn.id] ?: return
+      val roomCode = meta.roomCode ?: return
+      val room = rooms[roomCode] ?: return
+      if (room.hostId != conn.id) return
+      for (memberId in room.members) {
+        if (memberId == conn.id) continue
+        clients[memberId]?.enqueueBinary(payload)
+      }
+      return
+    }
+
+    val msg = try {
+      JSONObject(String(payload, Charsets.UTF_8))
+    } catch (_: Exception) {
+      return
+    }
+    when (msg.optString("type", "")) {
+      "sync:ping" -> {
+        val serverRecvMs = monoMs()
+        conn.enqueueText(
+          JSONObject()
+            .put("type", "sync:pong")
+            .put("clientSendMs", msg.optDouble("clientSendMs", 0.0))
+            .put("serverRecvMs", serverRecvMs)
+            .put("serverSendMs", monoMs())
+            .toString()
+        )
+      }
+      "room:create" -> createRoom(conn, msg)
+      "room:join" -> joinRoom(conn, msg)
+      "room:reclaim" -> reclaimRoom(conn, msg)
+      "room:leave" -> leaveRoom(conn)
+      "room:close" -> closeRoom(conn)
+      "host:stream-config" -> updateStreamConfig(conn, msg)
+      "host:stream-stop" -> stopStream(conn)
+      "host:target-latency" -> updateTargetLatency(conn, msg)
+      "host:master-volume" -> updateMasterVolume(conn, msg)
+      "client:stats" -> updateClientStats(conn, msg)
+      "client:rename" -> renameClient(conn, msg)
+      "jam:reaction" -> {
+        val meta = clientMeta[conn.id] ?: return
+        val room = meta.roomCode?.let { rooms[it] } ?: return
+        broadcastToRoom(
+          room,
+          JSONObject()
+            .put("type", "jam:reaction")
+            .put("emoji", sanitizeText(msg.optString("emoji"), 8, "🔥"))
+            .put("fromName", meta.name)
+        )
+      }
+      "jam:chat" -> {
+        val meta = clientMeta[conn.id] ?: return
+        val room = meta.roomCode?.let { rooms[it] } ?: return
+        val text = sanitizeText(msg.optString("text"), 180, "")
+        if (text.isNotEmpty()) {
+          broadcastToRoom(
+            room,
+            JSONObject()
+              .put("type", "jam:chat")
+              .put("text", text)
+              .put("fromName", meta.name)
+          )
+        }
+      }
+    }
+  }
+
+  private fun generateRoomCode(): String {
+    val sb = StringBuilder(6)
+    val rng = java.security.SecureRandom()
+    for (i in 0 until 6) {
+      sb.append(CODE_ALPHABET[rng.nextInt(CODE_ALPHABET.length)])
+    }
+    return sb.toString()
+  }
+
+  private fun createRoom(conn: ClientConn, msg: JSONObject) {
+    leaveRoom(conn)
+    var code = sanitizeRoomCode(msg.optString("roomCode"))
+    if (code.length < 3 || rooms.containsKey(code)) {
+      do {
+        code = generateRoomCode()
+      } while (rooms.containsKey(code))
+    }
+
+    val hostName = sanitizeText(msg.optString("name"), 28, "Host")
+    val hasCustomName = msg.optString("name").trim().isNotEmpty()
+    val defaultTitle = if (hasCustomName) "$hostName's Jam" else "Offline Jam $code"
+    val title = sanitizeText(msg.optString("roomTitle"), 48, defaultTitle)
+    val targetLat = msg.optInt("targetLatencyMs", 80).coerceIn(60, 2000)
+    val masterVol = msg.optDouble("masterVolume", 1.0).coerceIn(0.0, 2.0)
+    val codec = msg.optString("codec", "adpcm").ifEmpty { "adpcm" }
+    val hostToken = UUID.randomUUID().toString().replace("-", "").take(24)
+
+    val room = OfflineRoom(
+      code = code,
+      title = title,
+      hostName = hostName,
+      hostId = conn.id,
+      hostToken = hostToken,
+      targetLatencyMs = targetLat,
+      baseTargetLatencyMs = targetLat,
+      masterVolume = masterVol,
+      streamConfig = StreamConfig(codec = codec),
+    )
+    room.members.add(conn.id)
+    rooms[code] = room
+
+    clientMeta[conn.id]?.apply {
+      roomCode = code
+      role = "host"
+      name = hostName
+      deviceType = sanitizeText(msg.optString("deviceType"), 16, "mobile")
+      stats.status = "ready"
+    }
+
+    conn.enqueueText(
+      JSONObject()
+        .put("type", "room:joined")
+        .put("role", "host")
+        .put("hostToken", hostToken)
+        .put("room", serializeRoom(room))
+        .toString()
+    )
+
+    startNsdAdvertise(code, title, port)
+  }
+
+  private fun joinRoom(conn: ClientConn, msg: JSONObject) {
+    val reqCode = sanitizeRoomCode(msg.optString("roomCode"))
+    val room = rooms[reqCode] ?: if (rooms.size == 1 && reqCode.isEmpty()) rooms.values.firstOrNull() else null
+    if (room == null) {
+      conn.enqueueText(
+        JSONObject()
+          .put("type", "room:error")
+          .put("code", "ROOM_NOT_FOUND")
+          .put("message", "No offline room \"$reqCode\" found on this hotspot.")
+          .toString()
+      )
+      return
+    }
+    leaveRoom(conn)
+    val name = sanitizeText(msg.optString("name"), 28, "Listener")
+    room.members.add(conn.id)
+    clientMeta[conn.id]?.apply {
+      roomCode = room.code
+      role = "listener"
+      this.name = name
+      deviceType = sanitizeText(msg.optString("deviceType"), 16, "mobile")
+      stats.status = if (room.streamConfig.active) "syncing" else "waiting"
+    }
+
+    conn.enqueueText(
+      JSONObject()
+        .put("type", "room:joined")
+        .put("role", "listener")
+        .put("room", serializeRoom(room))
+        .toString()
+    )
+    broadcastRoomState(room)
+  }
+
+  private fun reclaimRoom(conn: ClientConn, msg: JSONObject) {
+    val code = sanitizeRoomCode(msg.optString("roomCode"))
+    val room = rooms[code]
+    if (room != null && msg.optString("hostToken") == room.hostToken) {
+      leaveRoom(conn)
+      room.hostId = conn.id
+      room.members.add(conn.id)
+      clientMeta[conn.id]?.apply {
+        roomCode = code
+        role = "host"
+        name = sanitizeText(msg.optString("name"), 28, room.hostName)
+        stats.status = if (room.streamConfig.active) "broadcasting" else "ready"
+      }
+      conn.enqueueText(
+        JSONObject()
+          .put("type", "room:joined")
+          .put("role", "host")
+          .put("hostToken", room.hostToken)
+          .put("room", serializeRoom(room))
+          .toString()
+      )
+      broadcastRoomState(room)
+    } else {
+      createRoom(conn, msg)
+    }
+  }
+
+  private fun leaveRoom(conn: ClientConn) {
+    val meta = clientMeta[conn.id] ?: return
+    val code = meta.roomCode ?: return
+    val room = rooms[code]
+    meta.roomCode = null
+    meta.role = "listener"
+    meta.stats.status = "idle"
+    if (room == null) return
+
+    room.members.remove(conn.id)
+    conn.enqueueText(JSONObject().put("type", "room:left").put("roomCode", code).toString())
+
+    if (room.hostId == conn.id) {
+      disbandRoom(room, "Offline host closed the jam room.")
+    } else {
+      broadcastRoomState(room)
+    }
+  }
+
+  private fun closeRoom(conn: ClientConn) {
+    val meta = clientMeta[conn.id] ?: return
+    val code = meta.roomCode ?: return
+    val room = rooms[code] ?: return
+    if (room.hostId != conn.id) return
+    disbandRoom(room, "This offline jam room has been disbanded by the host.")
+    conn.enqueueText(JSONObject().put("type", "room:left").put("disbanded", true).put("roomCode", code).toString())
+  }
+
+  private fun disbandRoom(room: OfflineRoom, message: String) {
+    rooms.remove(room.code)
+    stopNsdAdvertise()
+    for (memberId in room.members.toList()) {
+      val m = clientMeta[memberId] ?: continue
+      m.roomCode = null
+      m.role = "listener"
+      m.stats.status = "idle"
+      if (memberId != room.hostId) {
+        clients[memberId]?.enqueueText(
+          JSONObject()
+            .put("type", "room:disbanded")
+            .put("roomCode", room.code)
+            .put("message", message)
+            .toString()
+        )
+      }
+    }
+    room.members.clear()
+  }
+
+  private fun handleClientDisconnect(conn: ClientConn) {
+    val meta = clientMeta[conn.id] ?: return
+    val code = meta.roomCode ?: return
+    val room = rooms[code] ?: return
+    room.members.remove(conn.id)
+    if (room.hostId == conn.id) {
+      disbandRoom(room, "Host disconnected from the offline jam.")
+    } else {
+      broadcastRoomState(room)
+    }
+  }
+
+  private fun updateStreamConfig(conn: ClientConn, msg: JSONObject) {
+    val room = getHostRoom(conn) ?: return
+    room.streamConfig.apply {
+      active = true
+      generation = msg.optInt("generation", generation + 1)
+      codec = msg.optString("codec", codec).ifEmpty { "adpcm" }
+      sampleRate = msg.optInt("sampleRate", 48000).coerceIn(8000, 192000)
+      channels = if (msg.optInt("channels", 2) == 1) 1 else 2
+      sourceType = sanitizeText(msg.optString("sourceType"), 24, "system")
+      nowPlaying = sanitizeText(msg.optString("nowPlaying"), 96, "Offline Audio")
+    }
+    if (msg.has("targetLatencyMs")) {
+      val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(60, 2000)
+      room.baseTargetLatencyMs = lat
+      room.targetLatencyMs = lat
+      room.lastLatencyAdjustAt = System.currentTimeMillis()
+    }
+    broadcastToRoom(
+      room,
+      JSONObject()
+        .put("type", "host:stream-config")
+        .put("streamConfig", serializeStreamConfig(room.streamConfig))
+        .put("targetLatencyMs", room.targetLatencyMs)
+    )
+    broadcastRoomState(room)
+  }
+
+  private fun stopStream(conn: ClientConn) {
+    val room = getHostRoom(conn) ?: return
+    room.streamConfig.active = false
+    room.streamConfig.nowPlaying = ""
+    broadcastToRoom(
+      room,
+      JSONObject()
+        .put("type", "host:stream-stop")
+        .put("reason", "Host stopped audio")
+    )
+    broadcastRoomState(room)
+  }
+
+  private fun updateTargetLatency(conn: ClientConn, msg: JSONObject) {
+    val room = getHostRoom(conn) ?: return
+    val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(60, 2000)
+    room.baseTargetLatencyMs = lat
+    room.targetLatencyMs = lat
+    room.lastLatencyAdjustAt = System.currentTimeMillis()
+    broadcastToRoom(
+      room,
+      JSONObject()
+        .put("type", "room:target-latency")
+        .put("targetLatencyMs", lat)
+        .put("baseTargetLatencyMs", lat)
+        .put("autoAdjusted", false)
+    )
+    broadcastRoomState(room)
+  }
+
+  private fun updateMasterVolume(conn: ClientConn, msg: JSONObject) {
+    val room = getHostRoom(conn) ?: return
+    val vol = msg.optDouble("masterVolume", room.masterVolume).coerceIn(0.0, 2.0)
+    room.masterVolume = vol
+    broadcastToRoom(
+      room,
+      JSONObject()
+        .put("type", "room:master-volume")
+        .put("masterVolume", vol)
+    )
+  }
+
+  private fun updateClientStats(conn: ClientConn, msg: JSONObject) {
+    val meta = clientMeta[conn.id] ?: return
+    val room = meta.roomCode?.let { rooms[it] } ?: return
+    val now = System.currentTimeMillis()
+    meta.stats.apply {
+      rttMs = if (msg.isNull("rttMs")) null else msg.optDouble("rttMs")
+      syncErrorMs = if (msg.isNull("syncErrorMs")) null else msg.optDouble("syncErrorMs")
+      bufferMs = if (msg.isNull("bufferMs")) null else msg.optDouble("bufferMs")
+      trimMs = msg.optDouble("trimMs", trimMs).coerceIn(-500.0, 500.0)
+      status = sanitizeText(msg.optString("status"), 24, status)
+      cushionMs = msg.optDouble("cushionMs", 0.0).coerceIn(0.0, 120.0)
+      updatedAt = now
+    }
+    syncSharedRoomLatency(room, now)
+    broadcastRoomState(room)
+  }
+
+  private fun syncSharedRoomLatency(room: OfflineRoom, now: Long) {
+    val baseMs = room.baseTargetLatencyMs
+    var maxNeeded = 0.0
+    var activeCount = 0
+    for (id in room.members) {
+      val m = clientMeta[id] ?: continue
+      val st = m.stats.status
+      if (st != "synced" && st != "syncing" && st != "buffering") continue
+      if (m.stats.updatedAt > 0 && now - m.stats.updatedAt > 8000L) continue
+      activeCount++
+      if (m.stats.cushionMs > maxNeeded) maxNeeded = m.stats.cushionMs
+    }
+    if (activeCount == 0) return
+
+    val desiredLift = if (maxNeeded >= 8.0) min(110, (ceil(maxNeeded / 10.0) * 10.0).toInt()) else 0
+    val desiredTarget = (baseMs + desiredLift).coerceIn(60, 2000)
+    val cur = room.targetLatencyMs
+    val since = now - room.lastLatencyAdjustAt
+    var nextTarget = cur
+    if (desiredTarget >= cur + 10 && since >= 800L) {
+      nextTarget = desiredTarget
+    } else if (desiredLift == 0 && cur > baseMs && since >= 6000L) {
+      nextTarget = max(baseMs, cur - 10)
+    }
+
+    if (nextTarget != cur) {
+      room.targetLatencyMs = nextTarget
+      room.lastLatencyAdjustAt = now
+      broadcastToRoom(
+        room,
+        JSONObject()
+          .put("type", "room:target-latency")
+          .put("targetLatencyMs", nextTarget)
+          .put("baseTargetLatencyMs", baseMs)
+          .put("autoAdjusted", nextTarget != baseMs)
+      )
+    }
+  }
+
+  private fun renameClient(conn: ClientConn, msg: JSONObject) {
+    val meta = clientMeta[conn.id] ?: return
+    meta.name = sanitizeText(msg.optString("name"), 28, meta.name)
+    meta.roomCode?.let { rooms[it] }?.let { broadcastRoomState(it) }
+  }
+
+  private fun getHostRoom(conn: ClientConn): OfflineRoom? {
+    val meta = clientMeta[conn.id] ?: return null
+    val room = meta.roomCode?.let { rooms[it] } ?: return null
+    return if (room.hostId == conn.id) room else null
+  }
+
+  private fun serializeStreamConfig(sc: StreamConfig): JSONObject =
+    JSONObject()
+      .put("active", sc.active)
+      .put("generation", sc.generation)
+      .put("codec", sc.codec)
+      .put("sampleRate", sc.sampleRate)
+      .put("channels", sc.channels)
+      .put("sourceType", sc.sourceType)
+      .put("nowPlaying", sc.nowPlaying)
+
+  private fun serializeRoom(room: OfflineRoom): JSONObject {
+    val arr = JSONArray()
+    for (id in room.members) {
+      val m = clientMeta[id] ?: continue
+      val statsJson = JSONObject()
+        .put("rttMs", m.stats.rttMs ?: JSONObject.NULL)
+        .put("syncErrorMs", m.stats.syncErrorMs ?: JSONObject.NULL)
+        .put("bufferMs", m.stats.bufferMs ?: JSONObject.NULL)
+        .put("trimMs", m.stats.trimMs)
+        .put("status", m.stats.status)
+      arr.put(
+        JSONObject()
+          .put("id", id)
+          .put("name", m.name)
+          .put("role", m.role)
+          .put("deviceType", m.deviceType)
+          .put("stats", statsJson)
+      )
+    }
+    return JSONObject()
+      .put("code", room.code)
+      .put("title", room.title)
+      .put("hostName", room.hostName)
+      .put("hostId", room.hostId)
+      .put("targetLatencyMs", room.targetLatencyMs)
+      .put("baseTargetLatencyMs", room.baseTargetLatencyMs)
+      .put("masterVolume", room.masterVolume)
+      .put("streamConfig", serializeStreamConfig(room.streamConfig))
+      .put("members", arr)
+  }
+
+  private fun broadcastRoomState(room: OfflineRoom) {
+    broadcastToRoom(room, JSONObject().put("type", "room:state").put("room", serializeRoom(room)))
+  }
+
+  private fun broadcastToRoom(room: OfflineRoom, payload: JSONObject) {
+    val txt = payload.toString()
+    for (memberId in room.members) {
+      clients[memberId]?.enqueueText(txt)
+    }
+  }
+
+  private fun sanitizeRoomCode(raw: String?): String =
+    (raw ?: "").trim().uppercase().replace(Regex("[^A-Z0-9_-]"), "").take(12)
+
+  private fun sanitizeText(raw: String?, maxLen: Int, fallback: String): String {
+    val s = (raw ?: "").trim().take(maxLen)
+    return s.ifEmpty { fallback }
+  }
+
+  fun getLocalIpAddresses(): List<Map<String, String>> {
+    val list = ArrayList<Pair<Int, Map<String, String>>>()
+    try {
+      val ifaces = NetworkInterface.getNetworkInterfaces()
+      while (ifaces != null && ifaces.hasMoreElements()) {
+        val iface = ifaces.nextElement()
+        if (!iface.isUp || iface.isLoopback) continue
+        val ifName = (iface.name ?: "").lowercase()
+        // Skip cellular rmnet/ccmni mobile data interfaces so only Hotspot / Wi-Fi / LAN appear
+        if (ifName.startsWith("rmnet") || ifName.startsWith("ccmni") || ifName.startsWith("pdp") || ifName.startsWith("tun")) {
+          continue
+        }
+        val addrs = iface.inetAddresses
+        while (addrs.hasMoreElements()) {
+          val addr = addrs.nextElement()
+          if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+            val ip = addr.hostAddress ?: continue
+            val priority = when {
+              ifName.contains("ap") || ifName.contains("swlan") || ip.endsWith(".43.1") || ip.endsWith(".1") -> 0
+              ifName.contains("wlan") -> 1
+              else -> 2
+            }
+            val label = when (priority) {
+              0 -> "Hotspot ($ifName)"
+              1 -> "Wi-Fi ($ifName)"
+              else -> ifName
+            }
+            list.add(priority to mapOf("name" to label, "address" to ip))
+          }
+        }
+      }
+    } catch (_: Exception) {
+    }
+    return list.sortedBy { it.first }.map { it.second }.distinctBy { it["address"] }
+  }
+
+  private fun acquireMulticastLock() {
+    if (multicastLock != null) return
+    try {
+      val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+      multicastLock = wm.createMulticastLock("WaveJam::NsdLock")?.apply {
+        setReferenceCounted(false)
+        acquire()
+      }
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun releaseMulticastLock() {
+    try {
+      multicastLock?.let { if (it.isHeld) it.release() }
+    } catch (_: Exception) {
+    }
+    multicastLock = null
+  }
+
+  private fun startNsdAdvertise(roomCode: String, title: String, tcpPort: Int) {
+    stopNsdAdvertise()
+    if (tcpPort <= 0) return
+    try {
+      val cleanTitle = title.replace(Regex("[^A-Za-z0-9 _]"), "").trim().take(28).ifEmpty { "Jam" }
+      val safeCode = roomCode.replace("-", "_")
+      val info = NsdServiceInfo().apply {
+        serviceName = "WJ-$safeCode-$cleanTitle".take(55)
+        serviceType = SERVICE_TYPE
+        port = tcpPort
+      }
+      val listener = object : NsdManager.RegistrationListener {
+        override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {}
+        override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+        override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {}
+        override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+      }
+      registrationListener = listener
+      nsdManager?.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun stopNsdAdvertise() {
+    val l = registrationListener ?: return
+    registrationListener = null
+    try {
+      nsdManager?.unregisterService(l)
+    } catch (_: Exception) {
+    }
+  }
+}
+
+/**
+ * Discovers offline WaveJam rooms advertised over Wi-Fi / Hotspot via Android NsdManager.
+ */
+class WaveJamNsdBrowser(
+  private val appContext: Context,
+  private val onRoomsChanged: (List<Map<String, Any>>) -> Unit,
+) {
+  private val nsdManager by lazy {
+    appContext.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+  }
+  private val handler = Handler(Looper.getMainLooper())
+  private val discovered = ConcurrentHashMap<String, Map<String, Any>>()
+  private val resolveQueue = ConcurrentLinkedQueue<NsdServiceInfo>()
+  private val resolving = AtomicBoolean(false)
+  private var discoveryListener: NsdManager.DiscoveryListener? = null
+  private var multicastLock: WifiManager.MulticastLock? = null
+
+  fun startDiscovery() {
+    stopDiscovery()
+    discovered.clear()
+    resolveQueue.clear()
+    emitList()
+
+    try {
+      val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+      multicastLock = wm?.createMulticastLock("WaveJam::NsdBrowseLock")?.apply {
+        setReferenceCounted(false)
+        acquire()
+      }
+    } catch (_: Exception) {
+    }
+
+    try {
+      val listener = object : NsdManager.DiscoveryListener {
+        override fun onDiscoveryStarted(regType: String) {}
+        override fun onServiceFound(service: NsdServiceInfo) {
+          if (service.serviceType.contains("_wavejam") && service.serviceName.startsWith("WJ-")) {
+            resolveQueue.add(service)
+            drainResolveQueue()
+          }
+        }
+        override fun onServiceLost(service: NsdServiceInfo) {
+          discovered.remove(service.serviceName)
+          emitList()
+        }
+        override fun onDiscoveryStopped(serviceType: String) {}
+        override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+          stopDiscovery()
+        }
+        override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+      }
+      discoveryListener = listener
+      nsdManager?.discoverServices(WaveJamLocalServer.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+    } catch (_: Exception) {
+    }
+  }
+
+  fun stopDiscovery() {
+    val l = discoveryListener
+    discoveryListener = null
+    if (l != null) {
+      try {
+        nsdManager?.stopServiceDiscovery(l)
+      } catch (_: Exception) {
+      }
+    }
+    try {
+      multicastLock?.let { if (it.isHeld) it.release() }
+    } catch (_: Exception) {
+    }
+    multicastLock = null
+    resolveQueue.clear()
+    resolving.set(false)
+  }
+
+  private fun drainResolveQueue() {
+    if (!resolving.compareAndSet(false, true)) return
+    val next = resolveQueue.poll()
+    if (next == null) {
+      resolving.set(false)
+      return
+    }
+    try {
+      @Suppress("DEPRECATION")
+      nsdManager?.resolveService(next, object : NsdManager.ResolveListener {
+        override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+          resolving.set(false)
+          handler.postDelayed({ drainResolveQueue() }, 120L)
+        }
+
+        override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+          @Suppress("DEPRECATION")
+          val hostAddr = serviceInfo.host?.hostAddress
+          val resolvedPort = serviceInfo.port
+          if (!hostAddr.isNullOrEmpty() && resolvedPort > 0) {
+            val parts = serviceInfo.serviceName.split("-", limit = 3)
+            val code = if (parts.size >= 2) parts[1] else "JAM"
+            val title = if (parts.size >= 3) parts[2] else "Offline Jam"
+            discovered[serviceInfo.serviceName] = mapOf(
+              "serviceName" to serviceInfo.serviceName,
+              "roomCode" to code,
+              "title" to title,
+              "hostIp" to hostAddr,
+              "port" to resolvedPort,
+              "url" to "http://$hostAddr:$resolvedPort",
+            )
+            emitList()
+          }
+          resolving.set(false)
+          handler.post { drainResolveQueue() }
+        }
+      })
+    } catch (_: Exception) {
+      resolving.set(false)
+    }
+  }
+
+  private fun emitList() {
+    handler.post {
+      onRoomsChanged(discovered.values.toList())
+    }
+  }
+}

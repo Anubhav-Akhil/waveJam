@@ -24,7 +24,7 @@ const state = {
   desiredSession: null, // persists across transient WebSocket drops for auto-rejoin
   inRoomHistoryEntry: false,
   autoAdaptMode: false,
-  networkMode: 'wifi', // 'wifi' | 'online'
+  networkMode: 'online', // Website uses Online Anywhere mode exclusively
   serverOrigin: location.origin,
   onlineStatus: null,
   lastAdaptAt: 0,
@@ -1193,12 +1193,6 @@ function updateOnlineUI() {
   const externalHost = isPublicInternetUrl(getServerBase());
   const activePub = st?.effectivePublicUrl || (externalHost ? getServerBase() : '');
   const hasTunnel = Boolean(st?.publicUrl);
-  const isOnline = state.networkMode === 'online';
-
-  $('modeWifiBtn').classList.toggle('active', !isOnline);
-  $('modeOnlineBtn').classList.toggle('active', isOnline);
-  $('qrWifiBtn').classList.toggle('active', !isOnline);
-  $('qrOnlineBtn').classList.toggle('active', isOnline);
 
   const statusPill = $('onlineStatusPill');
   if (hasTunnel || externalHost) {
@@ -1211,56 +1205,37 @@ function updateOnlineUI() {
     statusPill.textContent = 'Auto-starts when launched';
     statusPill.className = 'pill pill-muted';
     $('onlineHintText').textContent =
-      'Automatically creates a shareable 4G/5G public link when you launch your room.';
+      'Automatically creates a shareable 4G/5G public link when you launch your room. (Use the Android app for offline Hotspot mode.)';
   }
 }
 
-function updateHostGuides(isOnline) {
-  if (isOnline) {
-    $('hostGuideBadge').textContent = 'Online Anywhere (4G/5G)';
-    $('hostGuideTitle').innerHTML = '<strong>Online</strong> broadcast setup';
-    $('hostGuideList').innerHTML = `
-      <li><strong>No Same Wi-Fi Needed:</strong> Listeners can join on 4G/5G mobile data or any remote Wi-Fi network.</li>
-      <li><strong>Online Buffer &amp; Bitrate:</strong> Uses <code>Smart Auto</code> (206k→77k) and <code>400ms</code> buffer to absorb internet &amp; mobile ping cleanly.</li>
-      <li><strong>Public Invite Link:</strong> Click <em>QR</em> inside your room to share the live <code>https://</code> invite link or QR code.</li>
-    `;
-    $('roomGuideTitle').textContent = 'Online Broadcast Setup (4G / 5G / Remote):';
-    $('roomGuideList').innerHTML = `
-      <li>Click <b>Whole Device Audio</b> or <b>Browser Tab (Echo-Free)</b> above to share audio.</li>
-      <li>Open <b>QR</b> (bottom bar or header) and make sure <b>Online Anywhere</b> is active.</li>
-      <li>If remote phones report >200ms ping, keep <b>Room Buffer</b> around <b>400ms–500ms</b> below.</li>
-    `;
-    $('roomGuideTip').innerHTML =
-      'Online tip: Use <b>Browser Tab (Echo-Free)</b> or headphones if any listener is physically in the same room with you.';
-  } else {
-    $('hostGuideBadge').textContent = 'Same Wi-Fi Setup';
-    $('hostGuideTitle').innerHTML = '<strong>Before</strong> you broadcast';
-    $('hostGuideList').innerHTML = `
-      <li><strong>Same Wi-Fi Network:</strong> Keep your laptop and listener phones on the same Wi-Fi or mobile hotspot (<code>120ms</code> tight sync).</li>
-      <li><strong>Whole Device / Tab Audio:</strong> Use Chrome or Edge on PC, choose <em>Entire Screen + Share System Audio</em>, or <em>Browser Tab (Echo-Free)</em> in the same room.</li>
-      <li><strong>Master Volume Key:</strong> Once live, control volume across every connected phone and speaker together from Host Studio.</li>
-    `;
-    $('roomGuideTitle').textContent = 'How to capture Whole Device Audio (Windows Chrome / Edge):';
-    $('roomGuideList').innerHTML = `
-      <li>Click <b>Whole Device Audio</b> above.</li>
-      <li>Choose <b>Entire Screen</b> in the browser popup.</li>
-      <li>Turn ON <b>"Also share system audio"</b> at the bottom, then click <b>Share</b>.</li>
-    `;
-    $('roomGuideTip').innerHTML =
-      'Same-room speaker tip: Keep Windows volume high (70–100%) and use headphones or <b>Browser Tab (Echo-Free)</b> for YT Music / YouTube / Spotify Web so even the host laptop syncs cleanly.';
-  }
+function updateHostGuides() {
+  $('hostGuideBadge').textContent = 'Online Anywhere (4G/5G)';
+  $('hostGuideTitle').innerHTML = '<strong>Online</strong> broadcast setup';
+  $('hostGuideList').innerHTML = `
+    <li><strong>Works Everywhere:</strong> Listeners can join on 4G/5G mobile data or any Wi-Fi network around you.</li>
+    <li><strong>Online Buffer &amp; Bitrate:</strong> Uses <code>Smart Auto</code> (206k→77k) and <code>260ms</code> buffer to absorb internet &amp; mobile ping cleanly.</li>
+    <li><strong>Public Invite Link &amp; Offline App:</strong> Click <em>QR</em> inside your room to share the invite link; use the Android app for offline Hotspot jams without internet.</li>
+  `;
+  $('roomGuideTitle').textContent = 'Online Broadcast Setup (4G / 5G / Remote):';
+  $('roomGuideList').innerHTML = `
+    <li>Click <b>Whole Device Audio</b> or <b>Browser Tab (Echo-Free)</b> above to share audio.</li>
+    <li>Open <b>QR</b> (bottom bar or header) to share the live invite link or QR code.</li>
+    <li>If remote phones report >200ms ping, adjust <b>Room Buffer</b> around <b>260ms–400ms</b> below.</li>
+  `;
+  $('roomGuideTip').innerHTML =
+    'Online tip: Use <b>Browser Tab (Echo-Free)</b> or headphones if any listener is physically in the same room with you.';
 }
 
-function setNetworkMode(mode, { applyPresets = true, manageTunnel = false } = {}) {
-  state.networkMode = mode === 'online' ? 'online' : 'wifi';
-  const isOnline = state.networkMode === 'online';
+function setNetworkMode(_mode = 'online', { applyPresets = true } = {}) {
+  state.networkMode = 'online';
 
-  $('onlineSetupBox').classList.toggle('hidden', !isOnline);
-  updateHostGuides(isOnline);
+  $('onlineSetupBox').classList.remove('hidden');
+  updateHostGuides();
 
   if (applyPresets) {
-    const codec = isOnline ? 'auto' : 'adpcm';
-    const lat = isOnline ? '260' : '80';
+    const codec = 'auto';
+    const lat = '260';
     $('hostInitCodec').value = codec;
     $('hostLiveCodec').value = codec;
     $('hostInitLatency').value = lat;
@@ -1272,24 +1247,12 @@ function setNetworkMode(mode, { applyPresets = true, manageTunnel = false } = {}
     });
   }
 
-  if (manageTunnel && isLocalLoopbackOrigin(location.origin)) {
-    if (isOnline && !state.onlineStatus?.publicUrl) {
-      startPublicOnlineTunnel();
-    } else if (!isOnline && state.onlineStatus?.publicUrl) {
-      stopPublicOnlineTunnel();
-    }
-  }
-
-  if (isOnline) {
-    fetchOnlineStatus();
-  }
+  fetchOnlineStatus();
   updateOnlineUI();
   populateLanSelect();
 }
 
 async function startPublicOnlineTunnel() {
-  const qrBtn = $('qrOnlineBtn');
-  qrBtn.disabled = true;
   $('onlineStatusPill').textContent = 'Creating public link…';
   $('onlineStatusPill').className = 'pill pill-amber';
   hideBanner();
@@ -1314,9 +1277,8 @@ async function startPublicOnlineTunnel() {
       showBanner(`Online link ready (${data.publicUrl}) — anyone on 4G/5G can join.`, 'info');
     }
   } catch (err) {
-    showBanner(`${err.message} (Tip: Use Render for permanent online links, or Same Wi-Fi locally.)`);
+    showBanner(`${err.message} (Tip: Deploy on Render for permanent Online Anywhere links.)`);
   } finally {
-    qrBtn.disabled = false;
     updateOnlineUI();
   }
 }
@@ -1403,11 +1365,11 @@ function updateQrUrl() {
   $('qrContainer').innerHTML = renderQrSvg(joinUrl);
 
   const isPublic = isPublicInternetUrl(baseOrigin);
-  $('qrModeBadge').textContent = isPublic ? 'Online Anywhere • Works on 4G/5G' : 'Same Wi-Fi Only';
+  $('qrModeBadge').textContent = isPublic ? 'Online Anywhere • Works on 4G/5G' : 'Local Preview Server';
   $('qrModeBadge').className = `pill ${isPublic ? 'pill-green' : 'pill-muted'}`;
   $('qrModeHelp').textContent = isPublic
     ? 'Works on mobile data (4G/5G) or any Wi-Fi — scan or copy link:'
-    : 'Scan with any phone on the same Wi-Fi network (or tap Online Anywhere above):';
+    : 'Scan with another device or switch to your Online public link above:';
 }
 
 // Chat & Emoji Bursts
@@ -1954,8 +1916,6 @@ $('qrScanFileInput').addEventListener('change', async (e) => {
 
 // QR & Copy Actions
 function openQrModal() {
-  $('qrOnlineControls').classList.toggle('hidden', state.role !== 'host');
-  $('qrOnlineBtn').disabled = false;
   fetchNetworkInfo();
   fetchOnlineStatus();
   updateQrUrl();
@@ -1963,10 +1923,6 @@ function openQrModal() {
 }
 $('showQrBtn').addEventListener('click', openQrModal);
 $('dockQrBtn').addEventListener('click', openQrModal);
-$('modeWifiBtn').addEventListener('click', () => setNetworkMode('wifi', { applyPresets: true }));
-$('modeOnlineBtn').addEventListener('click', () => setNetworkMode('online', { applyPresets: true }));
-$('qrWifiBtn').addEventListener('click', () => setNetworkMode('wifi', { applyPresets: false, manageTunnel: true }));
-$('qrOnlineBtn').addEventListener('click', () => setNetworkMode('online', { applyPresets: false, manageTunnel: true }));
 $('qrCloseBtn').addEventListener('click', () => $('qrModal').classList.add('hidden'));
 $('qrBackdrop').addEventListener('click', () => $('qrModal').classList.add('hidden'));
 window.addEventListener('keydown', (e) => {
@@ -2136,11 +2092,7 @@ $('modalCopyBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget
     $('trimVal').textContent = '0ms';
   }
 
-  if (isPublicInternetUrl(location.origin)) {
-    setNetworkMode('online', { applyPresets: true });
-  } else {
-    setNetworkMode('wifi', { applyPresets: true });
-  }
+  setNetworkMode('online', { applyPresets: true });
 
   // Strictly enforce Light UI on phones/tablets and Dark UI on PCs/desktops (zero flash)
   applyTheme(isMobile ? 'receiver' : 'host');

@@ -1,4 +1,5 @@
 import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
+import { OfflineFileItem, OfflineIpInfo } from '../types/jam';
 
 const NativeBridge = NativeModules.WaveJamNative;
 const emitter = NativeBridge ? new NativeEventEmitter(NativeBridge) : null;
@@ -69,6 +70,7 @@ export const WaveJamNative = {
     name: string;
     codec: string;
     targetLatencyMs: number;
+    isOnline?: boolean;
   }) {
     NativeBridge?.createRoom(opts);
   },
@@ -176,5 +178,54 @@ export const WaveJamNative = {
 
   copyText(text: string) {
     NativeBridge?.copyText(text);
+  },
+
+  async startOfflineServer(preferredPort = 3000): Promise<{ port: number; ips: OfflineIpInfo[] }> {
+    if (!NativeBridge) throw new Error('Native Android offline engine unavailable');
+    return NativeBridge.startOfflineServer(preferredPort);
+  },
+
+  stopOfflineServer() {
+    NativeBridge?.stopOfflineServer();
+  },
+
+  async getOfflineIps(): Promise<OfflineIpInfo[]> {
+    if (!NativeBridge) return [];
+    return NativeBridge.getOfflineIps();
+  },
+
+  startOfflineDiscovery() {
+    NativeBridge?.startOfflineDiscovery();
+  },
+
+  stopOfflineDiscovery() {
+    NativeBridge?.stopOfflineDiscovery();
+  },
+
+  async pickOfflineAudioFiles(): Promise<OfflineFileItem[]> {
+    if (!NativeBridge) throw new Error('Native Android file picker unavailable');
+    return NativeBridge.pickOfflineAudioFiles();
+  },
+
+  async startOfflineFileStream(
+    uri: string,
+    title: string,
+    codec: string,
+    hostSpeaker: boolean,
+  ): Promise<boolean> {
+    if (!NativeBridge) throw new Error('Native Android audio engine unavailable');
+    return NativeBridge.startOfflineFileStream(uri, title, codec, hostSpeaker);
+  },
+
+  setOfflineFilePaused(paused: boolean) {
+    NativeBridge?.setOfflineFilePaused(paused);
+  },
+
+  seekOfflineFile(seconds: number) {
+    NativeBridge?.seekOfflineFile(seconds);
+  },
+
+  setHostFileMonitor(enabled: boolean) {
+    NativeBridge?.setHostFileMonitor(enabled);
   },
 };

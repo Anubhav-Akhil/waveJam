@@ -4,11 +4,19 @@
 
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
+
+jest.mock('react-native-safe-area-context', () => ({
+  SafeAreaProvider: ({ children }: { children: React.ReactNode }) => children,
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
+
 import App from '../App';
 import { CircularSpectrum } from '../src/components/CircularSpectrum';
 import { QrCodeSvg } from '../src/components/QrCodeSvg';
 import { TouchSlider } from '../src/components/TouchSlider';
 import { normalizeServerUrl, parseScannedQrPayload } from '../src/native/WaveJamNative';
+
+jest.setTimeout(15000);
 
 test('renders App lobby cleanly', async () => {
   let tree: ReactTestRenderer.ReactTestRenderer | undefined;
@@ -50,4 +58,29 @@ test('parseScannedQrPayload and normalizeServerUrl handle invite links and LAN I
 
   expect(normalizeServerUrl('192.168.1.5')).toBe('http://192.168.1.5:3000');
   expect(normalizeServerUrl('https://wavejam.onrender.com/')).toBe('https://wavejam.onrender.com');
+});
+
+test('App switches cleanly between Online Anywhere and Offline Hotspot / Wi-Fi modes', async () => {
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  await ReactTestRenderer.act(async () => {
+    tree = ReactTestRenderer.create(<App />);
+  });
+  const labelNode = tree!.root.findAll((n) => n.props?.children === 'Offline Hotspot / Wi-Fi')[0];
+  expect(labelNode).toBeDefined();
+  let cur: any = labelNode;
+  while (cur && typeof cur.props?.onPress !== 'function') {
+    cur = cur.parent;
+  }
+  expect(cur).toBeTruthy();
+  await ReactTestRenderer.act(async () => {
+    cur.props.onPress();
+  });
+
+  const textDump = JSON.stringify(tree!.toJSON());
+  expect(textDump).toContain('Nearby Offline Jams');
+  expect(textDump).toContain('192.168.43.1 (Hotspot)');
+
+  await ReactTestRenderer.act(async () => {
+    tree?.unmount();
+  });
 });

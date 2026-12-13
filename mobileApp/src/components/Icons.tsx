@@ -70,3 +70,13 @@ export function MicIcon({ size = 22, color = '#121212' }: IconProps) {
     </Svg>
   );
 }
+
+export function MusicNoteIcon({ size = 22, color = '#121212' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M9 18V5l12-2v13" />
+      <Circle cx="6" cy="18" r="3" />
+      <Circle cx="18" cy="16" r="3" />
+    </Svg>
+  );
+}

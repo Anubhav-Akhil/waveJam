@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.BaseActivityEventListener
@@ -15,6 +17,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
+import com.facebook.react.bridge.WritableArray
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.modules.core.PermissionAwareActivity
@@ -28,10 +31,12 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   companion object {
     const val REQ_MEDIA_PROJECTION = 8041
     const val REQ_AUDIO_PERMISSIONS = 8042
+    const val REQ_PICK_AUDIO_FILES = 8043
   }
 
   private var pendingProjectionPromise: Promise? = null
   private var pendingMicPromise: Promise? = null
+  private var pendingFilePickerPromise: Promise? = null
   private var pendingSysCodec: String = "adpcm"
   private var pendingSysOnline: Boolean = true
 
@@ -55,6 +60,51 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
         } else {
           promise?.reject("CANCELLED", "Screen audio capture permission was cancelled.")
         }
+      } else if (requestCode == REQ_PICK_AUDIO_FILES) {
+        val promise = pendingFilePickerPromise
+        pendingFilePickerPromise = null
+        if (resultCode != Activity.RESULT_OK || data == null) {
+          promise?.reject("CANCELLED", "Audio file selection was cancelled.")
+          return
+        }
+        val uris = ArrayList<Uri>()
+        val clip = data.clipData
+        if (clip != null) {
+          for (i in 0 until clip.itemCount) {
+            clip.getItemAt(i)?.uri?.let { uris.add(it) }
+          }
+        } else {
+          data.data?.let { uris.add(it) }
+        }
+        if (uris.isEmpty()) {
+          promise?.reject("NO_FILES", "No audio files were selected.")
+          return
+        }
+        val cr = reactCtx.contentResolver
+        val arr = Arguments.createArray()
+        for (u in uris) {
+          try {
+            cr.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          } catch (_: Exception) {
+          }
+          var displayName = "Offline Song"
+          try {
+            cr.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+              if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                  displayName = cursor.getString(idx) ?: displayName
+                }
+              }
+            }
+          } catch (_: Exception) {
+          }
+          val item = Arguments.createMap()
+          item.putString("uri", u.toString())
+          item.putString("name", displayName.replace(Regex("\\.[^.]+$"), ""))
+          arr.pushMap(item)
+        }
+        promise?.resolve(arr)
       }
     }
   }
@@ -67,6 +117,8 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
 
   override fun invalidate() {
     reactCtx.removeActivityEventListener(activityListener)
+    coordinator.nsdBrowser.stopDiscovery()
+    coordinator.localServer.stop()
     coordinator.disconnect()
     super.invalidate()
   }
@@ -105,7 +157,8 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
     msg.put("codec", codec)
     val lat = if (opts.hasKey("targetLatencyMs")) opts.getInt("targetLatencyMs") else 260
     msg.put("targetLatencyMs", lat)
-    coordinator.setCodec(codec, true)
+    val isOnline = if (opts.hasKey("isOnline")) opts.getBoolean("isOnline") else true
+    coordinator.setCodec(codec, isOnline)
     coordinator.targetLatencyMs = lat
     coordinator.sendJson(msg)
   }
@@ -316,6 +369,108 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
     cb.setPrimaryClip(android.content.ClipData.newPlainText("WaveJam", text))
   }
 
+  // --- Offline Wi-Fi / Hotspot Mode & Offline Song Streaming ---
+
+  @ReactMethod
+  fun startOfflineServer(preferredPort: Int, promise: Promise) {
+    try {
+      val boundPort = coordinator.localServer.start(if (preferredPort > 0) preferredPort else 3000)
+      val ips = coordinator.localServer.getLocalIpAddresses()
+      val res = Arguments.createMap()
+      res.putInt("port", boundPort)
+      res.putArray("ips", toWritableArray(ips))
+      promise.resolve(res)
+    } catch (err: Exception) {
+      promise.reject("OFFLINE_SERVER_ERR", err.localizedMessage ?: "Unable to start offline hotspot server.")
+    }
+  }
+
+  @ReactMethod
+  fun stopOfflineServer() {
+    coordinator.localServer.stop()
+  }
+
+  @ReactMethod
+  fun getOfflineIps(promise: Promise) {
+    val ips = coordinator.localServer.getLocalIpAddresses()
+    promise.resolve(toWritableArray(ips))
+  }
+
+  @ReactMethod
+  fun startOfflineDiscovery() {
+    coordinator.nsdBrowser.startDiscovery()
+  }
+
+  @ReactMethod
+  fun stopOfflineDiscovery() {
+    coordinator.nsdBrowser.stopDiscovery()
+  }
+
+  @ReactMethod
+  fun pickOfflineAudioFiles(promise: Promise) {
+    val activity = reactCtx.currentActivity
+    if (activity == null) {
+      promise.reject("NO_ACTIVITY", "App UI is not active.")
+      return
+    }
+    pendingFilePickerPromise = promise
+    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+      addCategory(Intent.CATEGORY_OPENABLE)
+      type = "audio/*"
+      putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+    }
+    try {
+      activity.startActivityForResult(intent, REQ_PICK_AUDIO_FILES)
+    } catch (err: Exception) {
+      pendingFilePickerPromise = null
+      promise.reject("PICKER_ERR", err.localizedMessage ?: "Unable to open audio file picker.")
+    }
+  }
+
+  @ReactMethod
+  fun startOfflineFileStream(uri: String, title: String, codec: String, hostSpeaker: Boolean, promise: Promise) {
+    coordinator.setHostFileMonitorEnabled(hostSpeaker)
+    coordinator.setCodec(codec, false)
+    val activity = reactCtx.currentActivity
+    val permAct = activity as? PermissionAwareActivity
+    if (permAct != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      ContextCompat.checkSelfPermission(reactCtx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) {
+      permAct.requestPermissions(
+        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+        REQ_AUDIO_PERMISSIONS,
+        PermissionListener { reqCode, _, _ ->
+          if (reqCode == REQ_AUDIO_PERMISSIONS) {
+            coordinator.startFileCaptureService(uri, title)
+            promise.resolve(true)
+            true
+          } else {
+            false
+          }
+        }
+      )
+      return
+    }
+    coordinator.startFileCaptureService(uri, title)
+    promise.resolve(true)
+  }
+
+  @ReactMethod
+  fun setOfflineFilePaused(paused: Boolean) {
+    coordinator.setFilePaused(paused)
+  }
+
+  @ReactMethod
+  fun seekOfflineFile(seconds: Double) {
+    coordinator.seekFileSeconds(seconds)
+  }
+
+  @ReactMethod
+  fun setHostFileMonitor(enabled: Boolean) {
+    coordinator.setHostFileMonitorEnabled(enabled)
+  }
+
   private fun ensurePermissions(activity: Activity, onDone: (Boolean) -> Unit) {
     val needed = ArrayList<String>()
     if (ContextCompat.checkSelfPermission(reactCtx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -352,8 +507,14 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
 
   private fun emitToJs(eventName: String, data: Map<String, Any?>) {
     if (!reactCtx.hasActiveReactInstance()) return
+    reactCtx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+      ?.emit(eventName, toWritableMap(data))
+  }
+
+  private fun toWritableMap(data: Map<*, *>): WritableMap {
     val map: WritableMap = Arguments.createMap()
-    for ((k, v) in data) {
+    for ((rawKey, v) in data) {
+      val k = rawKey?.toString() ?: continue
       when (v) {
         null -> map.putNull(k)
         is Boolean -> map.putBoolean(k, v)
@@ -362,16 +523,28 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
         is Double -> map.putDouble(k, v)
         is Float -> map.putDouble(k, v.toDouble())
         is String -> map.putString(k, v)
-        is List<*> -> {
-          val arr = Arguments.createArray()
-          for (item in v) {
-            if (item is Number) arr.pushDouble(item.toDouble())
-          }
-          map.putArray(k, arr)
-        }
+        is Map<*, *> -> map.putMap(k, toWritableMap(v))
+        is List<*> -> map.putArray(k, toWritableArray(v))
       }
     }
-    reactCtx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-      ?.emit(eventName, map)
+    return map
+  }
+
+  private fun toWritableArray(items: List<*>): WritableArray {
+    val arr = Arguments.createArray()
+    for (item in items) {
+      when (item) {
+        null -> arr.pushNull()
+        is Boolean -> arr.pushBoolean(item)
+        is Int -> arr.pushInt(item)
+        is Long -> arr.pushDouble(item.toDouble())
+        is Double -> arr.pushDouble(item)
+        is Float -> arr.pushDouble(item.toDouble())
+        is String -> arr.pushString(item)
+        is Map<*, *> -> arr.pushMap(toWritableMap(item))
+        is List<*> -> arr.pushArray(toWritableArray(item))
+      }
+    }
+    return arr
   }
 }

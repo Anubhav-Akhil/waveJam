@@ -198,12 +198,12 @@
             <button id="arvoQuickLaunchBtn" class="arvo-see-all" type="button">Quick Launch →</button>
           </div>
           <div class="arvo-pills-wrap">
-            <button class="arvo-filter-pill active preset-codec-pill" data-codec="adpcm" type="button">ADPCM 398k</button>
-            <button class="arvo-filter-pill preset-codec-pill" data-codec="auto" type="button">Smart Auto (77k–398k)</button>
+            <button class="arvo-filter-pill preset-codec-pill" data-codec="adpcm" type="button">ADPCM 398k</button>
+            <button class="arvo-filter-pill active preset-codec-pill" data-codec="auto" type="button">Smart Auto (77k–398k)</button>
             <button class="arvo-filter-pill preset-codec-pill" data-codec="adpcm-ultra" type="button">Ultra-Slow 77k Mono</button>
             <button class="arvo-filter-pill preset-codec-pill" data-codec="pcm16" type="button">Hi-Fi PCM 1.5M</button>
-            <button class="arvo-filter-pill active preset-lat-pill" data-latency="80" type="button">80ms Tight Sync</button>
-            <button class="arvo-filter-pill preset-lat-pill" data-latency="260" type="button">260ms Online / 4G-5G</button>
+            <button class="arvo-filter-pill preset-lat-pill" data-latency="80" type="button">80ms Tight Sync</button>
+            <button class="arvo-filter-pill active preset-lat-pill" data-latency="260" type="button">260ms Online / 4G-5G</button>
             <button class="arvo-filter-pill preset-lat-pill" data-latency="400" type="button">400ms High-Jitter</button>
             <button class="arvo-filter-pill preset-lat-pill" data-latency="700" type="button">700ms Slow Internet</button>
           </div>
@@ -215,24 +215,13 @@
             <div class="card-header">
               <span class="badge badge-outline">Host / Broadcaster</span>
               <h2><strong>Start</strong> a Jam Room</h2>
-              <p class="muted">Configure your room settings, then pick your audio source inside the Host Studio.</p>
+              <p class="muted">Configure your Online Anywhere room, then pick your audio source inside Host Studio.</p>
             </div>
 
             <form id="createRoomForm" class="stack">
-              <div class="net-mode-switch" role="group" aria-label="Connection Mode">
-                <button id="modeWifiBtn" class="net-mode-btn active" type="button">
-                  <strong>Same Wi-Fi</strong>
-                  <small>Local LAN • 80ms Tight Sync</small>
-                </button>
-                <button id="modeOnlineBtn" class="net-mode-btn" type="button">
-                  <strong>Online Anywhere</strong>
-                  <small>4G/5G Mobile Data • No Wi-Fi</small>
-                </button>
-              </div>
-
-              <div id="onlineSetupBox" class="online-setup-box hidden">
-                <span id="onlineStatusPill" class="pill pill-muted">Auto-enables on launch</span>
-                <span id="onlineHintText" class="muted tiny">Works across 4G/5G mobile data &amp; separate networks automatically.</span>
+              <div id="onlineSetupBox" class="online-setup-box">
+                <span id="onlineStatusPill" class="pill pill-green">Online Anywhere</span>
+                <span id="onlineHintText" class="muted tiny">Works across 4G/5G mobile data &amp; any Wi-Fi network automatically. (For offline Wi-Fi/Hotspot without internet, use the WaveJam Android app.)</span>
               </div>
 
               <label class="field">
@@ -255,8 +244,8 @@
                 <label class="field">
                   <span>Audio Quality</span>
                   <select id="hostInitCodec">
-                    <option value="adpcm" selected>Compact Jam ADPCM (398 kbps • Smooth Wi-Fi)</option>
-                    <option value="auto">Smart Auto (Adapts 77k–398k)</option>
+                    <option value="adpcm">Compact Jam ADPCM (398 kbps • Smooth Wi-Fi)</option>
+                    <option value="auto" selected>Smart Auto (Adapts 77k–398k)</option>
                     <option value="adpcm-eco">Eco Stereo (206 kbps • 24kHz Stereo)</option>
                     <option value="adpcm-low">Low Data Mode (109 kbps • 24kHz Mono)</option>
                     <option value="adpcm-ultra">Ultra-Slow Saver (77 kbps • 16kHz Mono)</option>
@@ -267,9 +256,9 @@
                   <span>Sync Buffer</span>
                   <select id="hostInitLatency">
                     <option value="60">60ms (Ultra-Tight LAN)</option>
-                    <option value="80" selected>80ms (Tight Sync Wi-Fi)</option>
+                    <option value="80">80ms (Tight Sync Wi-Fi)</option>
                     <option value="120">120ms (Balanced Wi-Fi)</option>
-                    <option value="260">260ms (Online / Mobile Data)</option>
+                    <option value="260" selected>260ms (Online / Mobile Data)</option>
                     <option value="400">400ms (High-Jitter Online)</option>
                     <option value="700">700ms (Very Slow Internet)</option>
                   </select>
@@ -284,12 +273,12 @@
 
           <!-- Broadcast Guide Card -->
           <aside class="card lobby-info-card">
-            <span id="hostGuideBadge" class="badge badge-dark">Same Wi-Fi Setup</span>
-            <h3 id="hostGuideTitle"><strong>Before</strong> you broadcast</h3>
+            <span id="hostGuideBadge" class="badge badge-dark">Online Anywhere (4G/5G)</span>
+            <h3 id="hostGuideTitle"><strong>Online</strong> broadcast setup</h3>
             <ul id="hostGuideList" class="info-list">
-              <li><strong>Same Wi-Fi Network:</strong> Keep your laptop and listener phones on the same Wi-Fi or mobile hotspot (<code>120ms</code> tight sync).</li>
-              <li><strong>Whole Device / Tab Audio:</strong> Use Chrome or Edge on PC, choose <em>Entire Screen + Share System Audio</em>, or <em>Browser Tab (Echo-Free)</em> in the same room.</li>
-              <li><strong>Master Volume Key:</strong> Once live, control volume across every connected phone and speaker together from Host Studio.</li>
+              <li><strong>Works Everywhere:</strong> Listeners can join on 4G/5G mobile data or any Wi-Fi network around you.</li>
+              <li><strong>Whole Device / Tab Audio:</strong> Use Chrome or Edge on PC, choose <em>Entire Screen + Share System Audio</em>, or <em>Browser Tab (Echo-Free)</em>.</li>
+              <li><strong>Master Volume &amp; Offline App:</strong> Control volume across every connected phone from Host Studio; for offline Hotspot jams without internet, use the WaveJam Android app.</li>
             </ul>
           </aside>
         </div>
@@ -358,7 +347,7 @@
             <h3><strong>Connect</strong> in seconds</h3>
             <ul class="info-list">
               <li><strong>Scan QR or Enter Code:</strong> Tap <em>Scan QR</em> next to the code box to scan the Host's QR directly, or type the 6-character code.</li>
-              <li><strong>Wi-Fi or Mobile Data:</strong> Works seamlessly on the same Wi-Fi hotspot or anywhere online over 4G/5G.</li>
+              <li><strong>Online Anywhere:</strong> Joins seamlessly across 4G/5G mobile data or any Wi-Fi; offline Hotspot mode is available in the WaveJam Android app.</li>
               <li><strong>One-Tap Unlock:</strong> After joining, tap the center Play button once so your phone permits synced speaker playback.</li>
               <li><strong>Bluetooth Offset:</strong> Use the <em>-10ms / +10ms</em> trim buttons or the <em>Bluetooth (-140ms)</em> preset if connected to wireless speakers.</li>
             </ul>
@@ -817,18 +806,10 @@
         <h3 id="qrModalTitle"><strong>Scan</strong> to Join &amp; Sync</h3>
         <button id="qrCloseBtn" class="circle-icon-btn sm" type="button" aria-label="Close">✕</button>
       </div>
-      <div id="qrOnlineControls" class="net-mode-switch net-mode-switch-sm hidden" role="group" aria-label="Invite Mode">
-        <button id="qrWifiBtn" class="net-mode-btn active" type="button">
-          <strong>Same Wi-Fi</strong>
-        </button>
-        <button id="qrOnlineBtn" class="net-mode-btn" type="button">
-          <strong>Online Anywhere</strong>
-        </button>
-      </div>
       <div class="online-status-row">
-        <span id="qrModeBadge" class="pill pill-muted">Same Wi-Fi Only</span>
+        <span id="qrModeBadge" class="pill pill-green">Online Anywhere • Works on 4G/5G</span>
       </div>
-      <p id="qrModeHelp" class="muted tiny">Point any phone camera on the same Wi-Fi network at this code:</p>
+      <p id="qrModeHelp" class="muted tiny">Works on mobile data (4G/5G) or any Wi-Fi — scan or copy link:</p>
       <div id="qrContainer" class="qr-box"></div>
       <label class="field">
         <span>Network Interface / Address</span>

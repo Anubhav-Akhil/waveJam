@@ -59,6 +59,20 @@ class WaveJamCoordinator(
   @Volatile var autoAdaptMode: Boolean = false
   @Volatile var currentGeneration: Int = 1
   @Volatile var targetLatencyMs: Int = 80
+  @Volatile var hostFileMonitor: Boolean = true
+
+  val localServer = WaveJamLocalServer(appContext) { running, port, ips, error ->
+    emitEvent("wj:offline-server", mapOf(
+      "running" to running,
+      "port" to port,
+      "ips" to ips.map { mapOf("name" to (it["name"] ?: ""), "address" to (it["address"] ?: "")) },
+      "error" to error,
+    ))
+  }
+
+  val nsdBrowser = WaveJamNsdBrowser(appContext) { list ->
+    emitEvent("wj:offline-nearby", mapOf("rooms" to list))
+  }
 
   private var lastPoorNetworkAt = 0L
   private var lastAdaptAt = 0L
@@ -84,7 +98,7 @@ class WaveJamCoordinator(
       ))
     },
     onLevels = { peak, bins ->
-      if (!isCapturing || player.isEnabled()) {
+      if (!isCapturing || (captureSourceType != "file" && player.isEnabled())) {
         emitLevelsEvent(peak, bins)
       }
     }
@@ -409,6 +423,9 @@ class WaveJamCoordinator(
   fun consumeGenerationReset(): Boolean = generationDirty.getAndSet(false)
 
   fun onCaptureStarted(sourceType: String, title: String, srcSampleRate: Int) {
+    if (sourceType != "file" && role == "host" && player.isEnabled()) {
+      player.disable()
+    }
     isCapturing = true
     captureMuted = false
     captureSourceType = sourceType
@@ -423,10 +440,14 @@ class WaveJamCoordinator(
   }
 
   fun onCaptureStopped(reason: String) {
+    val wasFile = captureSourceType == "file"
     isCapturing = false
     captureMuted = false
     captureSourceType = "none"
     captureNowPlaying = ""
+    if (wasFile && role == "host" && player.isEnabled()) {
+      player.disable()
+    }
     sendJson(JSONObject().put("type", "host:stream-stop"))
     emitEvent("wj:capture", mapOf(
       "active" to false,
@@ -469,6 +490,53 @@ class WaveJamCoordinator(
       "peak" to peak.toDouble(),
       "bins" to bins.map { it.toDouble() },
     ))
+  }
+
+  fun emitFileProgress(title: String, posSec: Double, durationSec: Double, playing: Boolean, ended: Boolean) {
+    emitEvent("wj:file-progress", mapOf(
+      "title" to title,
+      "positionSec" to posSec,
+      "durationSec" to durationSec,
+      "playing" to playing,
+      "ended" to ended,
+    ))
+  }
+
+  fun startFileCaptureService(uriStr: String, title: String) {
+    if (hostFileMonitor && !player.isEnabled()) {
+      player.targetLatencyMs = targetLatencyMs.toDouble()
+      player.enable()
+    }
+    val i = Intent(appContext, WaveJamCaptureService::class.java).apply {
+      action = WaveJamCaptureService.ACTION_START_FILE
+      putExtra(WaveJamCaptureService.EXTRA_FILE_URI, uriStr)
+      putExtra(WaveJamCaptureService.EXTRA_FILE_TITLE, title)
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      appContext.startForegroundService(i)
+    } else {
+      appContext.startService(i)
+    }
+  }
+
+  fun setFilePaused(paused: Boolean) {
+    WaveJamCaptureService.activeInstance?.setFilePaused(paused)
+  }
+
+  fun seekFileSeconds(sec: Double) {
+    WaveJamCaptureService.activeInstance?.seekFileSeconds(sec)
+  }
+
+  fun setHostFileMonitorEnabled(enabled: Boolean) {
+    hostFileMonitor = enabled
+    if (role == "host" && isCapturing && captureSourceType == "file") {
+      if (enabled) {
+        player.targetLatencyMs = targetLatencyMs.toDouble()
+        player.enable()
+      } else {
+        player.disable()
+      }
+    }
   }
 
   fun startMicCaptureService() {
