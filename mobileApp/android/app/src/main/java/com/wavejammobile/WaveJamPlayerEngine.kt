@@ -363,7 +363,7 @@ class WaveJamPlayerEngine(
     }
     val track = builder.build()
     if (!useNativeMinSize && track.state == AudioTrack.STATE_INITIALIZED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-      val targetFrames = (rate / 45).coerceAtLeast(BLOCK_FRAMES * 4) // ~22ms FastMixer ring
+      val targetFrames = (rate / 55).coerceAtLeast(BLOCK_FRAMES * 3) // ~18ms FastMixer ring
       val cap = track.bufferCapacityInFrames
       if (cap < BLOCK_FRAMES * 3) {
         track.release()
@@ -456,8 +456,8 @@ class WaveJamPlayerEngine(
         continue
       }
 
-      val bufMsFloor = (track.bufferSizeInFrames * 1000.0 / trackSampleRate).coerceIn(18.0, 280.0)
-      var lastHwDelayMs = bufMsFloor
+      val bufMsFloor = (track.bufferSizeInFrames * 1000.0 / trackSampleRate).coerceIn(15.0, 280.0)
+      var lastHwDelayMs = (bufMsFloor + if (bufMsFloor < 110.0) 18.0 else 0.0).coerceIn(24.0, 300.0)
       var zeroWriteCount = 0
 
       while (runningFlag.get() && enabledFlag.get()) {
@@ -484,7 +484,9 @@ class WaveJamPlayerEngine(
           if (hasTs && ts.framePosition > 0L && tsAgeMs in -15.0..1500.0 && totalFramesWritten >= ts.framePosition) {
             val framesQueued = totalFramesWritten - ts.framePosition
             if (framesQueued <= maxPlausibleQueued) {
-              val hwMs = (framesQueued * 1000.0 / trackSampleRate) - max(0.0, tsAgeMs)
+              val baseHwMs = (framesQueued * 1000.0 / trackSampleRate) - max(0.0, tsAgeMs)
+              // Include downstream kernel DMA / SmartPA speaker DSP pipeline (~18ms on phone speakers)
+              val hwMs = baseHwMs + if (baseHwMs < 110.0) 18.0 else 0.0
               if (hwMs in 4.0..550.0) {
                 lastHwDelayMs = lastHwDelayMs * 0.8 + hwMs * 0.2
               }
@@ -494,7 +496,7 @@ class WaveJamPlayerEngine(
             if (totalFramesWritten >= headPos) {
               val queued = totalFramesWritten - headPos
               if (queued <= maxPlausibleQueued) {
-                val est = queued * 1000.0 / trackSampleRate + 28.0
+                val est = queued * 1000.0 / trackSampleRate + 38.0
                 if (est in 8.0..550.0) {
                   lastHwDelayMs = lastHwDelayMs * 0.85 + est * 0.15
                 }
@@ -669,18 +671,18 @@ class WaveJamPlayerEngine(
       return
     }
 
-    // Match room targetLatencyMs cleanly against website receivers; keep minFeasibleOffsetMs tight (+10ms)
+    // Match room targetLatencyMs cleanly against website receivers; keep minFeasibleOffsetMs tight (+8ms)
     // and only add temporary autoCushionMs if packets physically arrive behind desiredCaptureMs.
     val requestedOffsetMs = max(60.0, targetLatencyMs + deviceTrimMs)
-    val minFeasibleOffsetMs = hwDelayMs + 10.0
+    val minFeasibleOffsetMs = hwDelayMs + 8.0
     var effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
     var desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - 6.0)
 
-    // On startup / underrun, require healthy hysteresis (~22ms buffered) without inflating target offset
+    // On startup / underrun, require healthy hysteresis (~20ms buffered) without inflating target offset
     if (wasUnderrun || currPacket == null) {
       val bufferedMs = computeBufferedMs()
       latestBufferedMs = bufferedMs
-      val minResumeMs = min(45.0, 22.0 + autoCushionMs * 0.15)
+      val minResumeMs = min(45.0, 20.0 + autoCushionMs * 0.15)
       if (bufferedMs < minResumeMs) {
         fillDecayingSilence(outL, outR, 0)
         latestStatus = "buffering"
