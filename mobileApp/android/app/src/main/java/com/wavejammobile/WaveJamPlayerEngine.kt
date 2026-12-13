@@ -90,7 +90,7 @@ class WaveJamPlayerEngine(
   private var holdFramesRemaining: Int = 0
   private var autoCushionMs: Double = 0.0
   private var lateStreaks: Int = 0
-  private var healthyBlocks: Int = 0
+  private var lastUnderrunAtMs: Long = 0L
 
   // 3-band Biquad EQ state (stereo)
   private var eqBassDb: Float = 0f
@@ -111,6 +111,7 @@ class WaveJamPlayerEngine(
     if (enabledFlag.getAndSet(true)) return
     resetBuffer()
     autoCushionMs = 0.0
+    lastUnderrunAtMs = 0L
     acquireWakeLock()
     acquireWifiLock()
     requestMediaAudioFocus()
@@ -127,6 +128,7 @@ class WaveJamPlayerEngine(
     releaseWakeLock()
     resetBuffer()
     autoCushionMs = 0.0
+    lastUnderrunAtMs = 0L
     latestStatus = "waiting"
     latestBufferedMs = 0.0
     latestSyncErrorMs = 0.0
@@ -138,6 +140,7 @@ class WaveJamPlayerEngine(
     pushGen = -1
     pushLastSeq = -1L
     autoCushionMs = 0.0
+    lastUnderrunAtMs = 0L
     if (runningFlag.get()) {
       resetRequested = true
     }
@@ -323,19 +326,7 @@ class WaveJamPlayerEngine(
     }
   }
 
-  private fun createTrack(rate: Int, lowLatency: Boolean): AudioTrack {
-    val rawMin = AudioTrack.getMinBufferSize(
-      rate,
-      AudioFormat.CHANNEL_OUT_STEREO,
-      AudioFormat.ENCODING_PCM_16BIT
-    )
-    val minFloor = BLOCK_FRAMES * 4 * 5 // 25ms minimum HAL ring to prevent FastMixer/GC crackles
-    val minBuf = if (rawMin > 0) {
-      rawMin.coerceAtLeast(minFloor)
-    } else {
-      BLOCK_FRAMES * 4 * 8
-    }
-
+  private fun createTrack(rate: Int, lowLatency: Boolean, useNativeMinSize: Boolean): AudioTrack? {
     val attrs = AudioAttributes.Builder()
       .setUsage(AudioAttributes.USAGE_MEDIA)
       .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -350,26 +341,55 @@ class WaveJamPlayerEngine(
     val builder = AudioTrack.Builder()
       .setAudioAttributes(attrs)
       .setAudioFormat(fmt)
-      .setBufferSizeInBytes(minBuf)
       .setTransferMode(AudioTrack.MODE_STREAM)
+
+    if (useNativeMinSize) {
+      val rawMin = AudioTrack.getMinBufferSize(
+        rate,
+        AudioFormat.CHANNEL_OUT_STEREO,
+        AudioFormat.ENCODING_PCM_16BIT
+      )
+      val minFloor = BLOCK_FRAMES * 4 * 4 // 20ms minimum HAL ring
+      val minBuf = if (rawMin > 0) {
+        rawMin.coerceAtLeast(minFloor)
+      } else {
+        BLOCK_FRAMES * 4 * 6
+      }
+      builder.setBufferSizeInBytes(minBuf)
+    }
 
     if (lowLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
     }
-    return builder.build()
+    val track = builder.build()
+    if (!useNativeMinSize && track.state == AudioTrack.STATE_INITIALIZED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      val targetFrames = (rate / 45).coerceAtLeast(BLOCK_FRAMES * 4) // ~22ms FastMixer ring
+      val cap = track.bufferCapacityInFrames
+      if (cap < BLOCK_FRAMES * 3) {
+        track.release()
+        return null
+      }
+      track.setBufferSizeInFrames(min(cap, targetFrames))
+      if (track.bufferSizeInFrames < BLOCK_FRAMES * 3) {
+        track.release()
+        return null
+      }
+    }
+    return track
   }
 
   private fun createInitializedTrack(): AudioTrack {
     val nativeRate = resolveNativeOutputSampleRate()
     val candidates = listOf(
-      Pair(nativeRate, true),
-      Pair(nativeRate, false),
-      Pair(48000, false),
-      Pair(44100, false),
+      Triple(nativeRate, true, false),
+      Triple(nativeRate, true, true),
+      Triple(nativeRate, false, true),
+      Triple(48000, false, true),
+      Triple(44100, false, true),
     )
-    for ((rate, lowLat) in candidates) {
+    for ((rate, lowLat, useMin) in candidates) {
       val t = try {
-        createTrack(rate, lowLat)
+        createTrack(rate, lowLat, useMin)
       } catch (_: Exception) {
         null
       }
@@ -460,8 +480,8 @@ class WaveJamPlayerEngine(
             false
           }
           val tsAgeMs = nowMonoMs - (ts.nanoTime / 1_000_000.0)
-          val maxPlausibleQueued = track.bufferSizeInFrames * 2L
-          if (hasTs && ts.framePosition > 0L && tsAgeMs in -15.0..400.0 && totalFramesWritten >= ts.framePosition) {
+          val maxPlausibleQueued = max(track.bufferSizeInFrames * 3L, (trackSampleRate * 0.65).toLong())
+          if (hasTs && ts.framePosition > 0L && tsAgeMs in -15.0..1500.0 && totalFramesWritten >= ts.framePosition) {
             val framesQueued = totalFramesWritten - ts.framePosition
             if (framesQueued <= maxPlausibleQueued) {
               val hwMs = (framesQueued * 1000.0 / trackSampleRate) - max(0.0, tsAgeMs)
@@ -474,7 +494,7 @@ class WaveJamPlayerEngine(
             if (totalFramesWritten >= headPos) {
               val queued = totalFramesWritten - headPos
               if (queued <= maxPlausibleQueued) {
-                val est = queued * 1000.0 / trackSampleRate + 16.0
+                val est = queued * 1000.0 / trackSampleRate + 28.0
                 if (est in 8.0..550.0) {
                   lastHwDelayMs = lastHwDelayMs * 0.85 + est * 0.15
                 }
@@ -579,7 +599,7 @@ class WaveJamPlayerEngine(
       holdFramesRemaining = 0
       autoCushionMs = 0.0
       lateStreaks = 0
-      healthyBlocks = 0
+      lastUnderrunAtMs = 0L
     }
 
     // Do not compute server-relative schedules or 2s hold before initial ClockSync lock
@@ -622,7 +642,7 @@ class WaveJamPlayerEngine(
         filteredErrorMs = 0.0
         autoCushionMs = 0.0
         lateStreaks = 0
-        healthyBlocks = 0
+        lastUnderrunAtMs = 0L
       }
     }
 
@@ -649,18 +669,18 @@ class WaveJamPlayerEngine(
       return
     }
 
-    // Guard against physical impossibility when OEM phone AudioTrack buffer or Wi-Fi arrival delay > targetLatencyMs:
-    // adaptive autoCushionMs stays 0ms on fast phones and expands smoothly only when needed to avoid stalls.
+    // Match room targetLatencyMs cleanly against website receivers; keep minFeasibleOffsetMs tight (+10ms)
+    // and only add temporary autoCushionMs if packets physically arrive behind desiredCaptureMs.
     val requestedOffsetMs = max(60.0, targetLatencyMs + deviceTrimMs)
-    val minFeasibleOffsetMs = hwDelayMs + 26.0
+    val minFeasibleOffsetMs = hwDelayMs + 10.0
     var effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
     var desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - 6.0)
 
-    // On startup / underrun, require healthy hysteresis (>=26ms buffered) and sufficient headroom before resuming
+    // On startup / underrun, require healthy hysteresis (~22ms buffered) without inflating target offset
     if (wasUnderrun || currPacket == null) {
       val bufferedMs = computeBufferedMs()
       latestBufferedMs = bufferedMs
-      val minResumeMs = min(65.0, 26.0 + autoCushionMs * 0.2)
+      val minResumeMs = min(45.0, 22.0 + autoCushionMs * 0.15)
       if (bufferedMs < minResumeMs) {
         fillDecayingSilence(outL, outR, 0)
         latestStatus = "buffering"
@@ -671,10 +691,10 @@ class WaveJamPlayerEngine(
       val tail = queue.peekLast()
       val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else Double.NEGATIVE_INFINITY
       val headroomMs = tailEndMs - desiredCaptureMs
-      if (tail != null && headroomMs < 22.0 && autoCushionMs < 240.0) {
-        // Packets arrive tighter/later than requested target on this network/device: widen local cushion so audio plays smoothly
-        val bump = (28.0 - headroomMs).coerceAtLeast(18.0)
-        autoCushionMs = min(240.0, autoCushionMs + bump)
+      if (tail != null && headroomMs < 4.0 && autoCushionMs < 160.0) {
+        // Packets physically arrive behind room target on this link: borrow minimum cushion and decay back when stable
+        val bump = (10.0 - headroomMs).coerceIn(6.0, 45.0)
+        autoCushionMs = min(160.0, autoCushionMs + bump)
         effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
         desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - 6.0)
       }
@@ -734,11 +754,11 @@ class WaveJamPlayerEngine(
     latestSyncErrorMs = rawErrorMs
     latestBufferedMs = computeBufferedMs()
 
-    if (rawErrorMs > 32.0) {
-      // Only snap forward when queue holds >= 24ms future audio beyond desiredCaptureMs
+    if (rawErrorMs > 22.0) {
+      // Only snap forward when queue holds >= 14ms future audio beyond desiredCaptureMs
       val tail = queue.peekLast()
       val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else Double.NEGATIVE_INFINITY
-      if (tailEndMs > desiredCaptureMs + 24.0) {
+      if (tailEndMs > desiredCaptureMs + 14.0) {
         var targetPkt: JamProtocol.DecodedPacket? = pkt
         while (targetPkt != null) {
           val endMs = targetPkt.captureServerTimeMs + (targetPkt.frameCount * 1000.0) / targetPkt.sampleRate
@@ -761,15 +781,14 @@ class WaveJamPlayerEngine(
           targetPkt = queue.pollFirst()
         }
       } else {
-        // Network or room buffer too tight for current delivery rate: ease cushion gradually rather than starving
         lateStreaks++
-        if (lateStreaks >= 18 && autoCushionMs < 240.0) {
-          autoCushionMs = min(240.0, autoCushionMs + 25.0)
+        if (lateStreaks >= 24 && autoCushionMs < 160.0) {
+          autoCushionMs = min(160.0, autoCushionMs + 12.0)
           lateStreaks = 0
         }
-        filteredErrorMs = rawErrorMs.coerceAtMost(32.0)
+        filteredErrorMs = rawErrorMs.coerceAtMost(22.0)
       }
-    } else if (rawErrorMs < -32.0) {
+    } else if (rawErrorMs < -22.0) {
       if (rawErrorMs < -450.0) {
         // Large offset jump (e.g. reconnect / clock rebase): re-anchor smoothly instead of stalling
         fillDecayingSilence(outL, outR, 0)
@@ -798,18 +817,14 @@ class WaveJamPlayerEngine(
       if (autoCushionMs > 0.0) {
         val tail = queue.peekLast()
         val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else playedServerTimeMs
-        if (tailEndMs - desiredCaptureMs > 85.0) {
-          healthyBlocks++
-          if (healthyBlocks > 200) {
-            autoCushionMs = max(0.0, autoCushionMs - 0.15)
-          }
-        } else {
-          healthyBlocks = 0
+        // Smoothly pull any temporary local cushion back to 0ms (~2.4ms/s, strictly inaudible <0.25% rate shift)
+        if (tailEndMs - desiredCaptureMs > 12.0) {
+          autoCushionMs = max(0.0, autoCushionMs - 0.012)
         }
       }
     }
 
-    filteredErrorMs = filteredErrorMs * 0.90 + rawErrorMs.coerceIn(-32.0, 32.0) * 0.10
+    filteredErrorMs = filteredErrorMs * 0.90 + rawErrorMs.coerceIn(-22.0, 22.0) * 0.10
     val errMag = abs(filteredErrorMs)
     if (pitchLocked) {
       if (errMag > 4.2) pitchLocked = false
@@ -821,7 +836,7 @@ class WaveJamPlayerEngine(
       latestStatus = "synced"
       1.0
     } else {
-      latestStatus = if (abs(rawErrorMs) <= 16.0) "synced" else "syncing"
+      latestStatus = if (abs(rawErrorMs) <= 12.0) "synced" else "syncing"
       // Strictly inaudible ±0.28% micro-drift trim (<5 cents)
       val adj = (filteredErrorMs * 0.00035).coerceIn(-0.0028, 0.0028)
       1.0 + adj
@@ -839,15 +854,17 @@ class WaveJamPlayerEngine(
         currPos -= pkt.frameCount
         val next = queue.pollFirst()
         if (next == null) {
-          // Soft fade out on brief gap and expand local cushion slightly to stabilize streaming
+          // Soft fade out on brief gap; only widen cushion on repeated drops within 3s
           fillDecayingSilence(outL, outR, i)
           currPacket = null
           wasUnderrun = true
           fadeSamplesRemaining = fadeTotalSamples
           latestStatus = "buffering"
-          if (autoCushionMs < 240.0) {
-            autoCushionMs = min(240.0, autoCushionMs + 20.0)
+          val nowWallMs = System.currentTimeMillis()
+          if (lastUnderrunAtMs > 0L && (nowWallMs - lastUnderrunAtMs) <= 3000L && autoCushionMs < 160.0) {
+            autoCushionMs = min(160.0, autoCushionMs + 12.0)
           }
+          lastUnderrunAtMs = nowWallMs
           return
         }
         val seqGap = if (lastSeq >= 0L && next.generation == pkt.generation) next.seq - lastSeq - 1L else 0L
