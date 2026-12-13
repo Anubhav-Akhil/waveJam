@@ -10,8 +10,17 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 
-import App from '../App';
+import App, { pickNextOfflineIndex } from '../App';
 import { CircularSpectrum } from '../src/components/CircularSpectrum';
+import {
+  FolderMusicIcon,
+  PauseIcon,
+  PlayIcon,
+  RepeatIcon,
+  ShuffleIcon,
+  SkipNextIcon,
+  SkipPrevIcon,
+} from '../src/components/Icons';
 import { QrCodeSvg } from '../src/components/QrCodeSvg';
 import { TouchSlider } from '../src/components/TouchSlider';
 import { normalizeServerUrl, parseScannedQrPayload } from '../src/native/WaveJamNative';
@@ -40,6 +49,17 @@ test('renders CircularSpectrum (bars & wave) and QrCodeSvg cleanly', async () =>
       ),
       ReactTestRenderer.create(<QrCodeSvg value="https://wavejam.onrender.com/?room=JAM77" size={180} />),
       ReactTestRenderer.create(<TouchSlider value={1.4} min={0} max={2.5} step={0.05} onChange={() => {}} />),
+      ReactTestRenderer.create(
+        <>
+          <FolderMusicIcon />
+          <ShuffleIcon />
+          <RepeatIcon one />
+          <SkipPrevIcon />
+          <SkipNextIcon />
+          <PlayIcon />
+          <PauseIcon />
+        </>
+      ),
     ];
   });
   await ReactTestRenderer.act(async () => {
@@ -59,6 +79,17 @@ test('parseScannedQrPayload and normalizeServerUrl handle invite links and LAN I
   expect(normalizeServerUrl('192.168.1.5')).toBe('http://192.168.1.5:3000');
   expect(normalizeServerUrl('10.112.124.151')).toBe('http://10.112.124.151:3000');
   expect(normalizeServerUrl('https://wavejam.onrender.com/')).toBe('https://wavejam.onrender.com');
+});
+
+test('pickNextOfflineIndex handles shuffle, repeat-all, repeat-one, and end-of-list cleanly', () => {
+  expect(pickNextOfflineIndex(4, 1, false, 'all', true)).toBe(2);
+  expect(pickNextOfflineIndex(4, 3, false, 'all', true)).toBe(0);
+  expect(pickNextOfflineIndex(4, 3, false, 'off', true)).toBeNull();
+  expect(pickNextOfflineIndex(4, 3, false, 'off', false)).toBe(0);
+  expect(pickNextOfflineIndex(4, 2, false, 'one', true)).toBe(2);
+  const shuf = pickNextOfflineIndex(5, 2, true, 'all', true);
+  expect(shuf).not.toBeNull();
+  expect(shuf).not.toBe(2);
 });
 
 test('App switches cleanly between Online Anywhere and Offline Hotspot / Wi-Fi inside Join and Broadcast sections', async () => {

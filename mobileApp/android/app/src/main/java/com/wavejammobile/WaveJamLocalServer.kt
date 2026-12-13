@@ -287,6 +287,10 @@ class WaveJamLocalServer(
   private fun serveSocketClient(sock: Socket) {
     try {
       sock.tcpNoDelay = true
+      try {
+        sock.trafficClass = 0x10 // IPTOS_LOWDELAY for tight LAN audio pacing
+      } catch (_: Exception) {
+      }
       sock.soTimeout = 20000
       val bis = BufferedInputStream(sock.getInputStream(), 16384)
       val out = sock.getOutputStream()
@@ -742,7 +746,7 @@ class WaveJamLocalServer(
       nowPlaying = sanitizeText(msg.optString("nowPlaying"), 96, "Offline Audio")
     }
     if (msg.has("targetLatencyMs")) {
-      val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(60, 2000)
+      val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(40, 2000)
       room.baseTargetLatencyMs = lat
       room.targetLatencyMs = lat
       room.lastLatencyAdjustAt = System.currentTimeMillis()
@@ -751,6 +755,7 @@ class WaveJamLocalServer(
       room,
       JSONObject()
         .put("type", "host:stream-config")
+        .put("offline", true)
         .put("streamConfig", serializeStreamConfig(room.streamConfig))
         .put("targetLatencyMs", room.targetLatencyMs)
     )
@@ -772,7 +777,7 @@ class WaveJamLocalServer(
 
   private fun updateTargetLatency(conn: ClientConn, msg: JSONObject) {
     val room = getHostRoom(conn) ?: return
-    val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(60, 2000)
+    val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(40, 2000)
     room.baseTargetLatencyMs = lat
     room.targetLatencyMs = lat
     room.lastLatencyAdjustAt = System.currentTimeMillis()
@@ -830,8 +835,8 @@ class WaveJamLocalServer(
     }
     if (activeCount == 0) return
 
-    val desiredLift = if (maxNeeded >= 8.0) min(110, (ceil(maxNeeded / 10.0) * 10.0).toInt()) else 0
-    val desiredTarget = (baseMs + desiredLift).coerceIn(60, 2000)
+    val desiredLift = if (maxNeeded >= 8.0) min(50, (ceil(maxNeeded / 10.0) * 10.0).toInt()) else 0
+    val desiredTarget = (baseMs + desiredLift).coerceIn(40, 2000)
     val cur = room.targetLatencyMs
     val since = now - room.lastLatencyAdjustAt
     var nextTarget = cur
@@ -901,6 +906,7 @@ class WaveJamLocalServer(
       .put("title", room.title)
       .put("hostName", room.hostName)
       .put("hostId", room.hostId)
+      .put("offline", true)
       .put("targetLatencyMs", room.targetLatencyMs)
       .put("baseTargetLatencyMs", room.baseTargetLatencyMs)
       .put("masterVolume", room.masterVolume)

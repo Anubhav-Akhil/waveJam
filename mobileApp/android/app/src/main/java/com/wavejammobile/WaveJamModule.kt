@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
@@ -32,11 +33,14 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
     const val REQ_MEDIA_PROJECTION = 8041
     const val REQ_AUDIO_PERMISSIONS = 8042
     const val REQ_PICK_AUDIO_FILES = 8043
+    const val REQ_PICK_AUDIO_FOLDER = 8044
+    const val PREF_OFFLINE_FOLDER_URI = "wavejam_offline_folder_uri"
   }
 
   private var pendingProjectionPromise: Promise? = null
   private var pendingMicPromise: Promise? = null
   private var pendingFilePickerPromise: Promise? = null
+  private var pendingFolderPickerPromise: Promise? = null
   private var pendingSysCodec: String = "adpcm"
   private var pendingSysOnline: Boolean = true
 
@@ -105,8 +109,103 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
           arr.pushMap(item)
         }
         promise?.resolve(arr)
+      } else if (requestCode == REQ_PICK_AUDIO_FOLDER) {
+        val promise = pendingFolderPickerPromise
+        pendingFolderPickerPromise = null
+        val treeUri = if (resultCode == Activity.RESULT_OK) data?.data else null
+        if (treeUri == null) {
+          promise?.reject("CANCELLED", "Music folder selection was cancelled.")
+          return
+        }
+        try {
+          reactCtx.contentResolver.takePersistableUriPermission(
+            treeUri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+          )
+        } catch (_: Exception) {
+        }
+        prefs.edit().putString(PREF_OFFLINE_FOLDER_URI, treeUri.toString()).apply()
+        Thread({
+          try {
+            val arr = scanAudioTreeUri(treeUri)
+            if (arr.size() == 0) {
+              promise?.reject("NO_FILES", "No audio files found in that folder.")
+            } else {
+              promise?.resolve(arr)
+            }
+          } catch (err: Exception) {
+            promise?.reject("FOLDER_ERR", err.localizedMessage ?: "Unable to read audio folder.")
+          }
+        }, "WaveJamFolderScan").start()
       }
     }
+  }
+
+  private fun isSupportedAudioFile(name: String, mime: String?): Boolean {
+    if (!mime.isNullOrBlank() && mime.startsWith("audio/", ignoreCase = true)) return true
+    val lower = name.lowercase()
+    return lower.endsWith(".mp3") ||
+      lower.endsWith(".m4a") ||
+      lower.endsWith(".aac") ||
+      lower.endsWith(".wav") ||
+      lower.endsWith(".flac") ||
+      lower.endsWith(".ogg") ||
+      lower.endsWith(".opus") ||
+      lower.endsWith(".wma") ||
+      lower.endsWith(".m4b") ||
+      lower.endsWith(".aiff")
+  }
+
+  private fun scanAudioTreeUri(treeUri: Uri): WritableArray {
+    val cr = reactCtx.contentResolver
+    val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+    val queue = ArrayDeque<Pair<String, Int>>()
+    val visited = HashSet<String>()
+    val found = ArrayList<Pair<String, String>>()
+    queue.add(rootDocId to 0)
+    visited.add(rootDocId)
+
+    val projection = arrayOf(
+      DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+      DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+      DocumentsContract.Document.COLUMN_MIME_TYPE,
+    )
+
+    while (queue.isNotEmpty() && found.size < 500) {
+      val (docId, depth) = queue.removeFirst()
+      val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+      try {
+        cr.query(childrenUri, projection, null, null, null)?.use { cursor ->
+          val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+          val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+          val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+          while (cursor.moveToNext() && found.size < 500) {
+            val childId = if (idCol >= 0) cursor.getString(idCol) else null
+            if (childId.isNullOrEmpty() || !visited.add(childId)) continue
+            val rawName = if (nameCol >= 0) cursor.getString(nameCol) ?: "Audio" else "Audio"
+            val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+              if (depth < 4) queue.add(childId to (depth + 1))
+            } else if (isSupportedAudioFile(rawName, mime)) {
+              val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+              val cleanName = rawName.replace(Regex("\\.[^.]+$"), "")
+              found.add(docUri.toString() to cleanName)
+            }
+          }
+        }
+      } catch (_: Exception) {
+      }
+    }
+
+    found.sortBy { it.second.lowercase() }
+    val arr = Arguments.createArray()
+    for ((uStr, cleanName) in found) {
+      val item = Arguments.createMap()
+      item.putString("uri", uStr)
+      item.putString("name", cleanName)
+      arr.pushMap(item)
+    }
+    return arr
   }
 
   init {
@@ -432,6 +531,51 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
       pendingFilePickerPromise = null
       promise.reject("PICKER_ERR", err.localizedMessage ?: "Unable to open audio file picker.")
     }
+  }
+
+  @ReactMethod
+  fun pickOfflineAudioFolder(promise: Promise) {
+    val activity = reactCtx.currentActivity
+    if (activity == null) {
+      promise.reject("NO_ACTIVITY", "App UI is not active.")
+      return
+    }
+    pendingFolderPickerPromise = promise
+    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+    }
+    try {
+      activity.startActivityForResult(intent, REQ_PICK_AUDIO_FOLDER)
+    } catch (err: Exception) {
+      pendingFolderPickerPromise = null
+      promise.reject("FOLDER_ERR", err.localizedMessage ?: "Unable to open folder picker.")
+    }
+  }
+
+  @ReactMethod
+  fun loadSavedOfflineFolder(promise: Promise) {
+    val saved = prefs.getString(PREF_OFFLINE_FOLDER_URI, "") ?: ""
+    if (saved.isBlank()) {
+      val res = Arguments.createMap()
+      res.putString("folderUri", "")
+      res.putArray("tracks", Arguments.createArray())
+      promise.resolve(res)
+      return
+    }
+    Thread({
+      try {
+        val arr = scanAudioTreeUri(Uri.parse(saved))
+        val res = Arguments.createMap()
+        res.putString("folderUri", saved)
+        res.putArray("tracks", arr)
+        promise.resolve(res)
+      } catch (_: Exception) {
+        val res = Arguments.createMap()
+        res.putString("folderUri", "")
+        res.putArray("tracks", Arguments.createArray())
+        promise.resolve(res)
+      }
+    }, "WaveJamFolderReload").start()
   }
 
   @ReactMethod

@@ -16,11 +16,18 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { CircularSpectrum } from './src/components/CircularSpectrum';
 import {
   BackIcon,
+  FolderMusicIcon,
   MicIcon,
   MusicNoteIcon,
+  PauseIcon,
   PhoneAudioIcon,
+  PlayIcon,
   PrismLogoIcon,
   QrIcon,
+  RepeatIcon,
+  ShuffleIcon,
+  SkipNextIcon,
+  SkipPrevIcon,
   SpeakerIcon,
 } from './src/components/Icons';
 import { QrCodeSvg } from './src/components/QrCodeSvg';
@@ -103,6 +110,28 @@ function fmtDuration(sec: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+export type RepeatMode = 'all' | 'one' | 'off';
+
+export function pickNextOfflineIndex(
+  listLen: number,
+  curIdx: number,
+  shuffle: boolean,
+  repeat: RepeatMode,
+  fromAutoEnd: boolean,
+): number | null {
+  if (listLen <= 0) return null;
+  const safeCur = Math.max(0, Math.min(curIdx, listLen - 1));
+  if (fromAutoEnd && repeat === 'one') return safeCur;
+  if (shuffle && listLen > 1) {
+    let randIdx = Math.floor(Math.random() * listLen);
+    if (randIdx === safeCur) randIdx = (safeCur + 1) % listLen;
+    return randIdx;
+  }
+  if (safeCur + 1 < listLen) return safeCur + 1;
+  if (repeat === 'all' || !fromAutoEnd) return 0;
+  return null;
+}
+
 export default function App() {
   return (
     <SafeAreaProvider>
@@ -163,6 +192,9 @@ function WaveJamApp() {
   const [nearbyRooms, setNearbyRooms] = useState<OfflineNearbyRoom[]>([]);
   const [offlinePlaylist, setOfflinePlaylist] = useState<OfflineFileItem[]>([]);
   const [offlineTrackIdx, setOfflineTrackIdx] = useState(0);
+  const [shuffleEnabled, setShuffleEnabled] = useState(false);
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>('all');
+  const [songPickerModalOpen, setSongPickerModalOpen] = useState(false);
   const [fileProgress, setFileProgress] = useState({
     title: '',
     positionSec: 0,
@@ -220,6 +252,8 @@ function WaveJamApp() {
   const netModeRef = useRef<NetworkMode>('online');
   const offlinePlaylistRef = useRef<OfflineFileItem[]>([]);
   const offlineTrackIdxRef = useRef(0);
+  const shuffleRef = useRef(false);
+  const repeatModeRef = useRef<RepeatMode>('all');
   const hostCodecRef = useRef('auto');
   const hostFileSpeakerRef = useRef(true);
   const pendingConnectActionRef = useRef<
@@ -245,6 +279,12 @@ function WaveJamApp() {
   useEffect(() => {
     offlineTrackIdxRef.current = offlineTrackIdx;
   }, [offlineTrackIdx]);
+  useEffect(() => {
+    shuffleRef.current = shuffleEnabled;
+  }, [shuffleEnabled]);
+  useEffect(() => {
+    repeatModeRef.current = repeatMode;
+  }, [repeatMode]);
   useEffect(() => {
     hostCodecRef.current = hostCodec;
   }, [hostCodec]);
@@ -466,10 +506,17 @@ function WaveJamApp() {
         });
         if (p.ended) {
           const list = offlinePlaylistRef.current;
-          if (list.length > 1) {
-            const nextIdx = (offlineTrackIdxRef.current + 1) % list.length;
+          const nextIdx = pickNextOfflineIndex(
+            list.length,
+            offlineTrackIdxRef.current,
+            shuffleRef.current,
+            repeatModeRef.current,
+            true,
+          );
+          if (nextIdx !== null && list[nextIdx]) {
             const nextTrack = list[nextIdx];
             setOfflineTrackIdx(nextIdx);
+            setFileProgress((prev) => ({ ...prev, title: nextTrack.name, positionSec: 0, playing: true }));
             WaveJamNative.startOfflineFileStream(
               nextTrack.uri,
               nextTrack.name,
@@ -478,6 +525,7 @@ function WaveJamApp() {
             ).catch(() => {});
           } else {
             WaveJamNative.stopCapture();
+            showToast('Finished playing playlist', 'info');
           }
         }
       }),
@@ -611,6 +659,22 @@ function WaveJamApp() {
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [netMode, room, role, offlineHostIp]);
+
+  useEffect(() => {
+    if (netMode !== 'offline' || !room || role !== 'host' || offlinePlaylist.length > 0) return;
+    let active = true;
+    WaveJamNative.loadSavedOfflineFolder()
+      .then((res) => {
+        if (!active || !res?.tracks?.length || offlinePlaylistRef.current.length > 0) return;
+        setOfflinePlaylist(res.tracks);
+        setOfflineTrackIdx(0);
+        setFileProgress((prev) => ({ ...prev, title: res.tracks[0].name }));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [netMode, room, role, offlinePlaylist.length]);
 
   const switchAppMode = async (mode: NetworkMode) => {
     if (mode === netMode) return;
@@ -811,6 +875,130 @@ function WaveJamApp() {
         showToast(err?.message || 'Unable to pick audio files.');
       }
     }
+  };
+
+  const handlePickOfflineFolder = async () => {
+    setBanner(null);
+    try {
+      const picked = await WaveJamNative.pickOfflineAudioFolder();
+      if (!picked.length) return;
+      setOfflinePlaylist(picked);
+      showToast(`Loaded ${picked.length} song${picked.length === 1 ? '' : 's'} from folder`, 'info');
+      await playOfflineTrackAt(0, picked);
+    } catch (err: any) {
+      if (err?.code !== 'CANCELLED') {
+        showToast(err?.message || 'Unable to open audio folder.');
+      }
+    }
+  };
+
+  const handleToggleOfflinePlay = () => {
+    if (!capturing || captureSource !== 'file') {
+      const safeIdx = offlineTrackIdx < offlinePlaylist.length ? offlineTrackIdx : 0;
+      playOfflineTrackAt(safeIdx);
+      return;
+    }
+    const nextPaused = fileProgress.playing;
+    WaveJamNative.setOfflineFilePaused(nextPaused);
+    setFileProgress((p) => ({ ...p, playing: !nextPaused }));
+  };
+
+  const handleNextOfflineTrack = () => {
+    const list = offlinePlaylistRef.current;
+    if (!list.length) return;
+    const nextIdx = pickNextOfflineIndex(
+      list.length,
+      offlineTrackIdxRef.current,
+      shuffleRef.current,
+      repeatModeRef.current,
+      false,
+    );
+    if (nextIdx !== null) {
+      playOfflineTrackAt(nextIdx, list);
+    }
+  };
+
+  const handlePrevOfflineTrack = () => {
+    const list = offlinePlaylistRef.current;
+    if (!list.length) return;
+    const curIdx = Math.min(offlineTrackIdxRef.current, list.length - 1);
+    if (shuffleRef.current && list.length > 1) {
+      let randIdx = Math.floor(Math.random() * list.length);
+      if (randIdx === curIdx) randIdx = (curIdx - 1 + list.length) % list.length;
+      playOfflineTrackAt(randIdx, list);
+      return;
+    }
+    playOfflineTrackAt((curIdx - 1 + list.length) % list.length, list);
+  };
+
+  const handleCycleRepeatMode = () => {
+    setRepeatMode((cur) => {
+      const next: RepeatMode = cur === 'all' ? 'one' : cur === 'one' ? 'off' : 'all';
+      return next;
+    });
+  };
+
+  const renderAudioPlayerTransport = (compact: boolean) => {
+    const isFilePlaying = capturing && captureSource === 'file' && fileProgress.playing;
+    const iconSize = compact ? 15 : 18;
+    const btnStyle = compact ? styles.miniTransportBtn : styles.playerCtrlBtn;
+    const activeBtnStyle = compact ? styles.miniTransportBtnActive : styles.playerCtrlBtnActive;
+    const playStyle = compact ? styles.miniPlayBtn : styles.playerPlayBtn;
+    const repeatActive = repeatMode !== 'off';
+
+    return (
+      <View style={compact ? styles.miniTransportRow : styles.playerTransportRow}>
+        <Pressable
+          style={[btnStyle, shuffleEnabled && activeBtnStyle]}
+          onPress={() => setShuffleEnabled((s) => !s)}
+          accessibilityLabel="Shuffle"
+        >
+          <ShuffleIcon size={iconSize} color={shuffleEnabled ? '#ffffff' : COLORS.ink} />
+        </Pressable>
+
+        <Pressable
+          style={[btnStyle, offlinePlaylist.length === 0 && { opacity: 0.4 }]}
+          disabled={offlinePlaylist.length === 0}
+          onPress={handlePrevOfflineTrack}
+          accessibilityLabel="Previous Song"
+        >
+          <SkipPrevIcon size={compact ? 17 : 20} color={COLORS.ink} />
+        </Pressable>
+
+        <Pressable
+          style={playStyle}
+          onPress={handleToggleOfflinePlay}
+          accessibilityLabel={isFilePlaying ? 'Pause' : 'Play'}
+        >
+          {isFilePlaying ? (
+            <PauseIcon size={compact ? 16 : 20} color="#ffffff" />
+          ) : (
+            <PlayIcon size={compact ? 16 : 20} color="#ffffff" />
+          )}
+        </Pressable>
+
+        <Pressable
+          style={[btnStyle, offlinePlaylist.length === 0 && { opacity: 0.4 }]}
+          disabled={offlinePlaylist.length === 0}
+          onPress={handleNextOfflineTrack}
+          accessibilityLabel="Next Song"
+        >
+          <SkipNextIcon size={compact ? 17 : 20} color={COLORS.ink} />
+        </Pressable>
+
+        <Pressable
+          style={[btnStyle, repeatActive && activeBtnStyle]}
+          onPress={handleCycleRepeatMode}
+          accessibilityLabel="Repeat Mode"
+        >
+          <RepeatIcon
+            size={iconSize}
+            color={repeatActive ? '#ffffff' : COLORS.muted}
+            one={repeatMode === 'one'}
+          />
+        </Pressable>
+      </View>
+    );
   };
 
   const handleStartSystemAudio = async () => {
@@ -1588,11 +1776,11 @@ function WaveJamApp() {
                         { backgroundColor: '#d9e3ff' },
                         capturing && captureSource === 'file' && styles.captureTileActive,
                       ]}
-                      onPress={handlePickOfflineSongs}
+                      onPress={() => setSongPickerModalOpen(true)}
                     >
                       <MusicNoteIcon size={22} color="#121212" />
                       <Text style={styles.tileTitle}>Offline Songs</Text>
-                      <Text style={styles.tileSub}>MP3 • M4A • WAV • Playlist</Text>
+                      <Text style={styles.tileSub}>Folder • Playlist • Auto-Play</Text>
                     </Pressable>
                   )}
 
@@ -1667,11 +1855,22 @@ function WaveJamApp() {
                 )}
 
                 {netMode === 'offline' && (offlinePlaylist.length > 0 || (capturing && captureSource === 'file')) && (
-                  <View style={styles.subBox}>
-                    <View style={styles.sliderHead}>
-                      <Text style={[styles.sliderLabel, { flex: 1 }]} numberOfLines={1}>
-                        {fileProgress.title || offlinePlaylist[offlineTrackIdx]?.name || 'Offline Song'}
-                      </Text>
+                  <View style={styles.playerCard}>
+                    <View style={styles.playerHeader}>
+                      <View style={styles.playerArtBadge}>
+                        <MusicNoteIcon size={20} color="#ffffff" />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.playerTrackTitle} numberOfLines={1}>
+                          {fileProgress.title || offlinePlaylist[offlineTrackIdx]?.name || 'Offline Song'}
+                        </Text>
+                        <Text style={styles.mutedXs} numberOfLines={1}>
+                          Track {offlinePlaylist.length > 0 ? Math.min(offlineTrackIdx + 1, offlinePlaylist.length) : 1} of{' '}
+                          {Math.max(1, offlinePlaylist.length)} •{' '}
+                          {repeatMode === 'one' ? 'Repeat 1' : repeatMode === 'all' ? 'Repeat All' : 'No Repeat'}
+                          {shuffleEnabled ? ' • Shuffle' : ''}
+                        </Text>
+                      </View>
                       <Text style={styles.monoXs}>
                         {fmtDuration(fileProgress.positionSec)} / {fmtDuration(fileProgress.durationSec)}
                       </Text>
@@ -1686,46 +1885,11 @@ function WaveJamApp() {
                       onChangeComplete={(sec) => WaveJamNative.seekOfflineFile(sec)}
                     />
 
-                    <View style={styles.fileTransportRow}>
-                      {offlinePlaylist.length > 1 && (
-                        <Pressable
-                          style={styles.chipBtn}
-                          onPress={() => playOfflineTrackAt((offlineTrackIdx - 1 + offlinePlaylist.length) % offlinePlaylist.length)}
-                        >
-                          <Text style={styles.chipText}>⏮ Prev</Text>
-                        </Pressable>
-                      )}
-                      {(() => {
-                        const isFileActive = capturing && captureSource === 'file';
-                        const isFilePlaying = isFileActive && fileProgress.playing;
-                        return (
-                          <Pressable
-                            style={styles.btnDarkSm}
-                            onPress={() => {
-                              if (!isFileActive) {
-                                const safeIdx = offlineTrackIdx < offlinePlaylist.length ? offlineTrackIdx : 0;
-                                playOfflineTrackAt(safeIdx);
-                                return;
-                              }
-                              const nextPaused = fileProgress.playing;
-                              WaveJamNative.setOfflineFilePaused(nextPaused);
-                              setFileProgress((p) => ({ ...p, playing: !nextPaused }));
-                            }}
-                          >
-                            <Text style={styles.btnDarkText}>{isFilePlaying ? '❚❚ Pause' : '▶ Play'}</Text>
-                          </Pressable>
-                        );
-                      })()}
-                      {offlinePlaylist.length > 1 && (
-                        <Pressable
-                          style={styles.chipBtn}
-                          onPress={() => playOfflineTrackAt((offlineTrackIdx + 1) % offlinePlaylist.length)}
-                        >
-                          <Text style={styles.chipText}>Next ⏭</Text>
-                        </Pressable>
-                      )}
+                    {renderAudioPlayerTransport(false)}
+
+                    <View style={styles.playerUtilRow}>
                       <Pressable
-                        style={[styles.chipBtn, hostFileSpeaker && styles.chipBtnActive]}
+                        style={[styles.chipBtn, hostFileSpeaker && styles.chipBtnActive, { marginRight: 0 }]}
                         onPress={() => {
                           const next = !hostFileSpeaker;
                           setHostFileSpeaker(next);
@@ -1736,8 +1900,18 @@ function WaveJamApp() {
                           {hostFileSpeaker ? 'Host Speaker: ON' : 'Host Speaker: Muted'}
                         </Text>
                       </Pressable>
-                      <Pressable style={styles.chipBtn} onPress={handlePickOfflineSongs}>
-                        <Text style={styles.chipText}>+ Pick Songs</Text>
+                      <Pressable
+                        style={[styles.chipBtn, styles.playerFolderPill, { marginRight: 0 }]}
+                        onPress={handlePickOfflineFolder}
+                      >
+                        <FolderMusicIcon size={14} color={COLORS.ink} />
+                        <Text style={styles.chipText}>Folder</Text>
+                      </Pressable>
+                      <Pressable
+                        style={[styles.chipBtn, { marginRight: 0 }]}
+                        onPress={handlePickOfflineSongs}
+                      >
+                        <Text style={styles.chipText}>+ Files</Text>
                       </Pressable>
                     </View>
 
@@ -1847,7 +2021,7 @@ function WaveJamApp() {
                   </View>
                   <TouchSlider
                     value={roomLatency}
-                    min={60}
+                    min={netMode === 'offline' ? 40 : 60}
                     max={1000}
                     step={20}
                     onChange={(v) => {
@@ -2259,6 +2433,9 @@ function WaveJamApp() {
             pointerEvents={miniDockVisible ? 'auto' : 'none'}
             style={[
               styles.miniDock,
+              role === 'host' && netMode === 'offline' && (offlinePlaylist.length > 0 || (capturing && captureSource === 'file'))
+                ? styles.miniDockExpanded
+                : null,
               {
                 bottom: Math.max(14, insets.bottom + 8),
                 opacity: miniDockAnim,
@@ -2266,89 +2443,200 @@ function WaveJamApp() {
               },
             ]}
           >
-            <Pressable
-              style={styles.miniDockLeft}
-              onPress={() => scrollRef.current?.scrollTo({ y: 0, animated: true })}
-            >
-              <CircularSpectrum
-                size={44}
-                bins={levels.bins}
-                peak={levels.peak}
-                active={role === 'host' ? capturing && !captureMuted : streamActive && audioUnlocked && !playerMuted}
-                mode={vizMode}
-                mini
-              />
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.miniDockTitle} numberOfLines={1}>
-                  {streamActive ? (room.streamConfig.nowPlaying || 'LIVE DEVICE AUDIO').toUpperCase() : room.title}
-                </Text>
-                <Text style={styles.mutedXs} numberOfLines={1}>
-                  {role === 'host'
-                    ? !capturing
-                      ? 'Ready to capture • Tap to scroll up'
-                      : captureMuted
-                        ? 'Broadcast muted • Tap ▶ to resume'
-                        : `Live (${captureSource}) • ${roomLatency}ms`
-                    : playerMuted
-                      ? 'Muted • Tap ▶ to resume'
-                      : readoutText}
-                </Text>
-              </View>
-            </Pressable>
+            {role === 'host' && netMode === 'offline' && (offlinePlaylist.length > 0 || (capturing && captureSource === 'file')) ? (
+              <>
+                <View style={styles.miniDockTopRow}>
+                  <Pressable
+                    style={styles.miniDockLeft}
+                    onPress={() => scrollRef.current?.scrollTo({ y: 0, animated: true })}
+                  >
+                    <CircularSpectrum
+                      size={42}
+                      bins={levels.bins}
+                      peak={levels.peak}
+                      active={capturing && !captureMuted && (captureSource !== 'file' || fileProgress.playing)}
+                      mode={vizMode}
+                      mini
+                    />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.miniDockTitle} numberOfLines={1}>
+                        {capturing && captureSource !== 'file'
+                          ? (room.streamConfig.nowPlaying || 'LIVE AUDIO').toUpperCase()
+                          : fileProgress.title || offlinePlaylist[offlineTrackIdx]?.name || 'Offline Songs'}
+                      </Text>
+                      <Text style={styles.mutedXs} numberOfLines={1}>
+                        {capturing && captureSource !== 'file'
+                          ? `Live (${captureSource}) • Tap ▶ for Songs`
+                          : `Track ${offlinePlaylist.length > 0 ? Math.min(offlineTrackIdx + 1, offlinePlaylist.length) : 1}/${Math.max(1, offlinePlaylist.length)} • ${fmtDuration(fileProgress.positionSec)} / ${fmtDuration(fileProgress.durationSec)}`}
+                      </Text>
+                    </View>
+                  </Pressable>
+                  <Pressable
+                    style={[
+                      styles.miniIconBtn,
+                      (capturing && captureSource !== 'file' ? captureMuted : !hostFileSpeaker) && styles.mutedIconBg,
+                    ]}
+                    onPress={() => {
+                      if (capturing && captureSource !== 'file') {
+                        const next = !captureMuted;
+                        setCaptureMuted(next);
+                        WaveJamNative.setCaptureMuted(next);
+                      } else {
+                        const next = !hostFileSpeaker;
+                        setHostFileSpeaker(next);
+                        WaveJamNative.setHostFileMonitor(next);
+                      }
+                    }}
+                  >
+                    <SpeakerIcon
+                      size={18}
+                      color={
+                        (capturing && captureSource !== 'file' ? captureMuted : !hostFileSpeaker)
+                          ? COLORS.danger
+                          : COLORS.ink
+                      }
+                      muted={capturing && captureSource !== 'file' ? captureMuted : !hostFileSpeaker}
+                    />
+                  </Pressable>
+                </View>
+                {renderAudioPlayerTransport(true)}
+              </>
+            ) : (
+              <>
+                <Pressable
+                  style={styles.miniDockLeft}
+                  onPress={() => scrollRef.current?.scrollTo({ y: 0, animated: true })}
+                >
+                  <CircularSpectrum
+                    size={44}
+                    bins={levels.bins}
+                    peak={levels.peak}
+                    active={role === 'host' ? capturing && !captureMuted : streamActive && audioUnlocked && !playerMuted}
+                    mode={vizMode}
+                    mini
+                  />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.miniDockTitle} numberOfLines={1}>
+                      {streamActive ? (room.streamConfig.nowPlaying || 'LIVE DEVICE AUDIO').toUpperCase() : room.title}
+                    </Text>
+                    <Text style={styles.mutedXs} numberOfLines={1}>
+                      {role === 'host'
+                        ? !capturing
+                          ? 'Ready to capture • Tap to scroll up'
+                          : captureMuted
+                            ? 'Broadcast muted • Tap ▶ to resume'
+                            : `Live (${captureSource}) • ${roomLatency}ms`
+                        : playerMuted
+                          ? 'Muted • Tap ▶ to resume'
+                          : readoutText}
+                    </Text>
+                  </View>
+                </Pressable>
 
-            <View style={styles.miniDockRight}>
-              {role === 'host' ? (
-                <>
-                  <Pressable
-                    style={[styles.miniIconBtn, captureMuted && styles.mutedIconBg]}
-                    onPress={() => {
-                      if (!capturing) {
-                        handleStartSystemAudio();
-                        return;
-                      }
-                      const next = !captureMuted;
-                      setCaptureMuted(next);
-                      WaveJamNative.setCaptureMuted(next);
-                    }}
-                  >
-                    <SpeakerIcon size={18} color={captureMuted ? COLORS.danger : COLORS.ink} muted={captureMuted} />
-                  </Pressable>
-                  <Pressable
-                    style={styles.miniPlayBtn}
-                    onPress={() => {
-                      if (!capturing) {
-                        handleStartSystemAudio();
-                        return;
-                      }
-                      const next = !captureMuted;
-                      setCaptureMuted(next);
-                      WaveJamNative.setCaptureMuted(next);
-                    }}
-                  >
-                    <Text style={{ color: '#fff', fontSize: 15, fontWeight: '700' }}>
-                      {capturing && !captureMuted ? '❚❚' : '▶'}
-                    </Text>
-                  </Pressable>
-                </>
-              ) : (
-                <>
-                  <Pressable
-                    style={[styles.miniIconBtn, playerMuted && styles.mutedIconBg]}
-                    onPress={togglePlayPause}
-                  >
-                    <SpeakerIcon size={18} color={playerMuted ? COLORS.danger : COLORS.ink} muted={playerMuted} />
-                  </Pressable>
-                  <Pressable style={styles.miniPlayBtn} onPress={togglePlayPause}>
-                    <Text style={{ color: '#fff', fontSize: 15, fontWeight: '700' }}>
-                      {audioUnlocked && !playerMuted ? '❚❚' : '▶'}
-                    </Text>
-                  </Pressable>
-                </>
-              )}
-            </View>
+                <View style={styles.miniDockRight}>
+                  {role === 'host' ? (
+                    <>
+                      <Pressable
+                        style={[styles.miniIconBtn, captureMuted && styles.mutedIconBg]}
+                        onPress={() => {
+                          if (!capturing) {
+                            handleStartSystemAudio();
+                            return;
+                          }
+                          const next = !captureMuted;
+                          setCaptureMuted(next);
+                          WaveJamNative.setCaptureMuted(next);
+                        }}
+                      >
+                        <SpeakerIcon size={18} color={captureMuted ? COLORS.danger : COLORS.ink} muted={captureMuted} />
+                      </Pressable>
+                      <Pressable
+                        style={styles.miniPlayBtn}
+                        onPress={() => {
+                          if (!capturing) {
+                            handleStartSystemAudio();
+                            return;
+                          }
+                          const next = !captureMuted;
+                          setCaptureMuted(next);
+                          WaveJamNative.setCaptureMuted(next);
+                        }}
+                      >
+                        {capturing && !captureMuted ? (
+                          <PauseIcon size={16} color="#ffffff" />
+                        ) : (
+                          <PlayIcon size={16} color="#ffffff" />
+                        )}
+                      </Pressable>
+                    </>
+                  ) : (
+                    <>
+                      <Pressable
+                        style={[styles.miniIconBtn, playerMuted && styles.mutedIconBg]}
+                        onPress={togglePlayPause}
+                      >
+                        <SpeakerIcon size={18} color={playerMuted ? COLORS.danger : COLORS.ink} muted={playerMuted} />
+                      </Pressable>
+                      <Pressable style={styles.miniPlayBtn} onPress={togglePlayPause}>
+                        {audioUnlocked && !playerMuted ? (
+                          <PauseIcon size={16} color="#ffffff" />
+                        ) : (
+                          <PlayIcon size={16} color="#ffffff" />
+                        )}
+                      </Pressable>
+                    </>
+                  )}
+                </View>
+              </>
+            )}
           </Animated.View>
         </View>
       )}
+
+      {/* Offline Song Picker Choice Modal (Folder vs Individual Files) */}
+      <Modal
+        visible={songPickerModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSongPickerModalOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.sectionHead}>
+              <Text style={styles.cardSubTitle}>Offline Songs</Text>
+              <Pressable style={styles.circleIconBtnSm} onPress={() => setSongPickerModalOpen(false)}>
+                <Text style={{ color: COLORS.ink, fontWeight: '700' }}>✕</Text>
+              </Pressable>
+            </View>
+            <Pressable
+              style={[styles.nearbyRow, { backgroundColor: '#eef2ff' }]}
+              onPress={() => {
+                setSongPickerModalOpen(false);
+                handlePickOfflineFolder();
+              }}
+            >
+              <FolderMusicIcon size={22} color={COLORS.ink} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sliderLabel}>Select Music Folder</Text>
+                <Text style={styles.mutedXs}>Auto-loads every song in the folder &amp; plays automatically</Text>
+              </View>
+            </Pressable>
+            <Pressable
+              style={styles.nearbyRow}
+              onPress={() => {
+                setSongPickerModalOpen(false);
+                handlePickOfflineSongs();
+              }}
+            >
+              <MusicNoteIcon size={22} color={COLORS.ink} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sliderLabel}>Select Audio File(s)</Text>
+                <Text style={styles.mutedXs}>Pick specific MP3 / M4A / WAV files from storage</Text>
+              </View>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
 
       {/* QR Invite Modal (Online Anywhere only) */}
       <Modal
@@ -2947,6 +3235,110 @@ const styles = StyleSheet.create({
   ipCardBtnActive: {
     backgroundColor: COLORS.ink,
     borderColor: COLORS.ink,
+  },
+  miniDockExpanded: {
+    borderRadius: 24,
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    gap: 8,
+  },
+  miniDockTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  miniTransportRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    paddingTop: 4,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(17,17,17,0.08)',
+  },
+  miniTransportBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  miniTransportBtnActive: {
+    backgroundColor: COLORS.ink,
+  },
+  playerCard: {
+    marginTop: 8,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: '#f3f2ed',
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+    gap: 10,
+  },
+  playerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  playerArtBadge: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: COLORS.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  playerTrackTitle: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: COLORS.ink,
+  },
+  playerTransportRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-evenly',
+    paddingVertical: 4,
+  },
+  playerCtrlBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+  },
+  playerCtrlBtnActive: {
+    backgroundColor: COLORS.ink,
+    borderColor: COLORS.ink,
+  },
+  playerPlayBtn: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: COLORS.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  playerUtilRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+  },
+  playerFolderPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
   },
   fileTransportRow: {
     flexDirection: 'row',

@@ -116,6 +116,9 @@ class WaveJamCoordinator(
           msg.put("bufferMs", if (player.isEnabled()) player.latestBufferedMs else JSONObject.NULL)
           msg.put("trimMs", player.deviceTrimMs.toInt())
           msg.put("status", if (player.isEnabled()) player.latestStatus else "awaiting-tap")
+          if (!isOnlineMode && player.isEnabled()) {
+            msg.put("cushionMs", player.latestAutoCushionMs)
+          }
         } else {
           msg.put("status", if (isCapturing) "broadcasting" else "ready")
         }
@@ -137,6 +140,9 @@ class WaveJamCoordinator(
 
   fun connect(serverUrl: String) {
     val wsUrl = toWebSocketUrl(serverUrl)
+    val offlineSocket = wsUrl.startsWith("ws://", ignoreCase = true)
+    isOnlineMode = !offlineSocket
+    player.offlineDirectSync = offlineSocket
     currentServerUrl = wsUrl
     shouldReconnect = true
     backoffMs = 1600L
@@ -294,11 +300,18 @@ class WaveJamCoordinator(
         if (msg.has("hostToken")) hostToken = msg.optString("hostToken", "")
         val room = msg.optJSONObject("room")
         if (room != null) {
+          val offlineFlag = room.optBoolean("offline", currentServerUrl.startsWith("ws://", ignoreCase = true))
+          isOnlineMode = !offlineFlag
+          player.offlineDirectSync = offlineFlag
           roomCode = room.optString("code")
           roomTitle = room.optString("title")
           targetLatencyMs = room.optInt("targetLatencyMs", 120)
           player.targetLatencyMs = targetLatencyMs.toDouble()
           player.masterVolume = room.optDouble("masterVolume", 1.0).toFloat()
+          val sc = room.optJSONObject("streamConfig")
+          if (sc != null) {
+            player.offlineSourceType = sc.optString("sourceType", "system")
+          }
         }
         emitEvent("wj:room", mapOf("json" to rawText))
         if (role != "host" && player.isEnabled()) {
@@ -311,11 +324,18 @@ class WaveJamCoordinator(
       "room:state" -> {
         val room = msg.optJSONObject("room")
         if (room != null) {
+          val offlineFlag = room.optBoolean("offline", currentServerUrl.startsWith("ws://", ignoreCase = true))
+          isOnlineMode = !offlineFlag
+          player.offlineDirectSync = offlineFlag
           roomCode = room.optString("code")
           roomTitle = room.optString("title")
           targetLatencyMs = room.optInt("targetLatencyMs", 120)
           player.targetLatencyMs = targetLatencyMs.toDouble()
           player.masterVolume = room.optDouble("masterVolume", 1.0).toFloat()
+          val sc = room.optJSONObject("streamConfig")
+          if (sc != null) {
+            player.offlineSourceType = sc.optString("sourceType", player.offlineSourceType)
+          }
         }
         emitEvent("wj:room", mapOf("json" to rawText))
       }
@@ -344,6 +364,11 @@ class WaveJamCoordinator(
       "host:stream-config" -> {
         targetLatencyMs = msg.optInt("targetLatencyMs", targetLatencyMs)
         player.targetLatencyMs = targetLatencyMs.toDouble()
+        val offlineFlag = msg.optBoolean("offline", currentServerUrl.startsWith("ws://", ignoreCase = true))
+        isOnlineMode = !offlineFlag
+        player.offlineDirectSync = offlineFlag
+        val sc = msg.optJSONObject("streamConfig")
+        player.offlineSourceType = sc?.optString("sourceType") ?: msg.optString("sourceType", player.offlineSourceType)
         emitEvent("wj:room", mapOf("json" to rawText))
       }
       "room:target-latency" -> {
@@ -394,6 +419,7 @@ class WaveJamCoordinator(
 
   fun setCodec(codecSelection: String, isOnline: Boolean = false) {
     isOnlineMode = isOnline
+    player.offlineDirectSync = !isOnline
     selectedCodec = codecSelection
     val nextEffective = resolveInitialCodec(codecSelection, isOnline)
     if (nextEffective != effectiveCodec) {
@@ -457,6 +483,8 @@ class WaveJamCoordinator(
     captureMuted = false
     captureSourceType = sourceType
     captureNowPlaying = title
+    player.offlineDirectSync = !isOnlineMode
+    player.offlineSourceType = sourceType
     if (sourceType == "file") {
       if (hostFileMonitor && !player.isEnabled()) {
         player.targetLatencyMs = targetLatencyMs.toDouble()

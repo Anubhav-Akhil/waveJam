@@ -80,3 +80,72 @@ export function MusicNoteIcon({ size = 22, color = '#121212' }: IconProps) {
     </Svg>
   );
 }
+
+export function FolderMusicIcon({ size = 20, color = '#121212' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" />
+      <Circle cx="11" cy="14" r="2" />
+      <Path d="M13 14V10l3-1" />
+    </Svg>
+  );
+}
+
+export function ShuffleIcon({ size = 18, color = '#121212' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M16 3h5v5" />
+      <Path d="M4 20L21 3" />
+      <Path d="M21 16v5h-5" />
+      <Path d="M15 15l6 6" />
+      <Path d="M4 4l5 5" />
+    </Svg>
+  );
+}
+
+export function RepeatIcon({ size = 18, color = '#121212', one = false }: IconProps & { one?: boolean }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M17 1l4 4-4 4" />
+      <Path d="M3 11V9a4 4 0 0 1 4-4h14" />
+      <Path d="M7 23l-4-4 4-4" />
+      <Path d="M21 13v2a4 4 0 0 1-4 4H3" />
+      {one && <Path d="M11 10l1.5-1v6" />}
+    </Svg>
+  );
+}
+
+export function SkipPrevIcon({ size = 19, color = '#121212' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill={color}>
+      <Polygon points="19 20 9 12 19 4 19 20" />
+      <Rect x="5" y="4" width="2.5" height="16" rx="1" />
+    </Svg>
+  );
+}
+
+export function SkipNextIcon({ size = 19, color = '#121212' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill={color}>
+      <Polygon points="5 4 15 12 5 20 5 4" />
+      <Rect x="16.5" y="4" width="2.5" height="16" rx="1" />
+    </Svg>
+  );
+}
+
+export function PlayIcon({ size = 18, color = '#ffffff' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill={color}>
+      <Polygon points="6 4 20 12 6 20 6 4" />
+    </Svg>
+  );
+}
+
+export function PauseIcon({ size = 18, color = '#ffffff' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill={color}>
+      <Rect x="6" y="4" width="4" height="16" rx="1" />
+      <Rect x="14" y="4" width="4" height="16" rx="1" />
+    </Svg>
+  );
+}

@@ -215,6 +215,16 @@ export const WaveJamNative = {
     return NativeBridge.pickOfflineAudioFiles();
   },
 
+  async pickOfflineAudioFolder(): Promise<OfflineFileItem[]> {
+    if (!NativeBridge) throw new Error('Native Android folder picker unavailable');
+    return NativeBridge.pickOfflineAudioFolder();
+  },
+
+  async loadSavedOfflineFolder(): Promise<{ folderUri: string; tracks: OfflineFileItem[] }> {
+    if (!NativeBridge?.loadSavedOfflineFolder) return { folderUri: '', tracks: [] };
+    return NativeBridge.loadSavedOfflineFolder();
+  },
+
   async startOfflineFileStream(
     uri: string,
     title: string,

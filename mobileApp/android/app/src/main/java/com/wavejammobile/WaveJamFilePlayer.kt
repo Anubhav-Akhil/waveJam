@@ -86,7 +86,9 @@ class WaveJamFilePlayer(
       onStarted(durationSec)
 
       val targetRate = 48000
-      val chunkFrames = 960 // 20ms @ 48kHz
+      val chunkFrames = 480 // 10ms @ 48kHz for snappy offline Hotspot sync & immediate Host/Receiver alignment
+      val chunkDurMs = 10.0
+      val chunkDurNs = 10_000_000L
       val outInterleaved = ShortArray(chunkFrames * 2)
       var fillFrames = 0
 
@@ -99,8 +101,6 @@ class WaveJamFilePlayer(
       var outputDone = false
       var currentPosUs = 0L
 
-      val cInit = WaveJamCoordinator.shared
-      val targetLeadMs = max(25.0, (cInit?.targetLatencyMs ?: 80) * 0.25)
       var startMonoNs = System.nanoTime()
       var emittedChunks = 0L
       var originServerMs: Double? = null
@@ -108,7 +108,7 @@ class WaveJamFilePlayer(
       var lastLevelsWall = 0L
 
       fun paceAndSendChunk(silentChunk: Boolean) {
-        val targetNs = startMonoNs + emittedChunks * 20_000_000L
+        val targetNs = startMonoNs + emittedChunks * chunkDurNs
         val nowNs = System.nanoTime()
         val waitNs = targetNs - nowNs
         if (waitNs > 1_500_000L) {
@@ -122,22 +122,22 @@ class WaveJamFilePlayer(
           }
         } else if (waitNs < -120_000_000L) {
           // Re-align wall pacing cleanly if CPU stalled >120ms so chunks never flood burst
-          startMonoNs = System.nanoTime() - emittedChunks * 20_000_000L
+          startMonoNs = System.nanoTime() - emittedChunks * chunkDurNs
           originServerMs = null
         }
 
         val c = WaveJamCoordinator.shared
         val clockNowMs = (System.nanoTime() / 1_000_000.0) + (c?.clockSync?.offsetMs ?: 0.0)
-        val curOrigin = originServerMs ?: (clockNowMs - emittedChunks * 20.0 - 20.0).also { originServerMs = it }
-        val expectedCaptureMs = curOrigin + emittedChunks * 20.0
-        val driftMs = (clockNowMs - 20.0) - expectedCaptureMs
+        val curOrigin = originServerMs ?: (clockNowMs - emittedChunks * chunkDurMs).also { originServerMs = it }
+        val expectedCaptureMs = curOrigin + emittedChunks * chunkDurMs
+        val driftMs = clockNowMs - expectedCaptureMs
         val adjOrigin = if (kotlin.math.abs(driftMs) > 90.0) {
-          (clockNowMs - 20.0) - emittedChunks * 20.0
+          clockNowMs - emittedChunks * chunkDurMs
         } else {
           curOrigin + driftMs * 0.02
         }
         originServerMs = adjOrigin
-        val captureServerMs = adjOrigin + emittedChunks * 20.0
+        val captureServerMs = adjOrigin + emittedChunks * chunkDurMs
         val nowWall = System.currentTimeMillis()
         val emitLvl = nowWall - lastLevelsWall >= 45L
         if (emitLvl) lastLevelsWall = nowWall

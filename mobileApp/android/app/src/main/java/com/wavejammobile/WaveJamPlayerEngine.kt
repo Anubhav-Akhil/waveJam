@@ -70,6 +70,9 @@ class WaveJamPlayerEngine(
   @Volatile var latestStatus: String = "waiting"
   @Volatile var latestSyncErrorMs: Double = 0.0
   @Volatile var latestBufferedMs: Double = 0.0
+  @Volatile var latestAutoCushionMs: Double = 0.0
+  @Volatile var offlineDirectSync: Boolean = false
+  @Volatile var offlineSourceType: String = "system"
 
   // Continuous playback buffer state (owned by audioThread)
   private var currPacket: JamProtocol.DecodedPacket? = null
@@ -737,16 +740,32 @@ class WaveJamPlayerEngine(
 
     // Match room targetLatencyMs cleanly against website receivers; keep minFeasibleOffsetMs tight (+8ms)
     // and only add temporary autoCushionMs if packets physically arrive behind desiredCaptureMs.
-    val requestedOffsetMs = max(60.0, targetLatencyMs + deviceTrimMs)
-    val minFeasibleOffsetMs = hwDelayMs + 8.0
+    val isOfflineDirect = offlineDirectSync
+    val isOfflineLive = isOfflineDirect && (offlineSourceType == "system" || offlineSourceType == "mic")
+    val isOfflineFile = isOfflineDirect && offlineSourceType == "file"
+    val maxAutoCushion = if (isOfflineDirect) 48.0 else 160.0
+    val requestedOffsetMs = when {
+      isOfflineLive -> {
+        val base = if (targetLatencyMs <= 80.0) min(targetLatencyMs, 42.0) else targetLatencyMs
+        max(24.0, base + deviceTrimMs)
+      }
+      isOfflineFile -> max(75.0, targetLatencyMs + deviceTrimMs)
+      else -> max(60.0, targetLatencyMs + deviceTrimMs)
+    }
+    val minFeasibleOffsetMs = hwDelayMs + (if (isOfflineLive) 4.0 else 8.0)
     var effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
-    var desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - 6.0)
+    var desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 4.0 else 6.0))
+    latestAutoCushionMs = autoCushionMs
 
-    // On startup / underrun, require healthy hysteresis (~20ms buffered) without inflating target offset
+    // On startup / underrun, require healthy hysteresis (~20ms buffered; 10ms in offline LAN) without inflating target offset
     if (wasUnderrun || currPacket == null) {
       val bufferedMs = computeBufferedMs()
       latestBufferedMs = bufferedMs
-      val minResumeMs = min(45.0, 20.0 + autoCushionMs * 0.15)
+      val minResumeMs = if (isOfflineLive) {
+        min(28.0, 10.0 + autoCushionMs * 0.15)
+      } else {
+        min(45.0, 20.0 + autoCushionMs * 0.15)
+      }
       if (bufferedMs < minResumeMs) {
         fillDecayingSilence(outL, outR, 0)
         latestStatus = "buffering"
@@ -757,12 +776,15 @@ class WaveJamPlayerEngine(
       val tail = queue.peekLast()
       val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else Double.NEGATIVE_INFINITY
       val headroomMs = tailEndMs - desiredCaptureMs
-      if (tail != null && headroomMs < 4.0 && autoCushionMs < 160.0) {
+      val bumpThreshold = if (isOfflineDirect) -2.0 else 4.0
+      if (tail != null && headroomMs < bumpThreshold && autoCushionMs < maxAutoCushion) {
         // Packets physically arrive behind room target on this link: borrow minimum cushion and decay back when stable
-        val bump = (10.0 - headroomMs).coerceIn(6.0, 45.0)
-        autoCushionMs = min(160.0, autoCushionMs + bump)
+        val maxStep = if (isOfflineDirect) 16.0 else 45.0
+        val bump = (8.0 - headroomMs).coerceIn(4.0, maxStep)
+        autoCushionMs = min(maxAutoCushion, autoCushionMs + bump)
+        latestAutoCushionMs = autoCushionMs
         effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
-        desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - 6.0)
+        desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 4.0 else 6.0))
       }
 
       // Drop stale packets ONLY while newer packets exist in queue — never wipe queue empty!
@@ -848,8 +870,9 @@ class WaveJamPlayerEngine(
         }
       } else {
         lateStreaks++
-        if (lateStreaks >= 24 && autoCushionMs < 160.0) {
-          autoCushionMs = min(160.0, autoCushionMs + 12.0)
+        if (lateStreaks >= 24 && autoCushionMs < maxAutoCushion) {
+          autoCushionMs = min(maxAutoCushion, autoCushionMs + (if (isOfflineDirect) 8.0 else 12.0))
+          latestAutoCushionMs = autoCushionMs
           lateStreaks = 0
         }
         filteredErrorMs = rawErrorMs.coerceAtMost(22.0)
@@ -883,9 +906,11 @@ class WaveJamPlayerEngine(
       if (autoCushionMs > 0.0) {
         val tail = queue.peekLast()
         val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else playedServerTimeMs
-        // Smoothly pull any temporary local cushion back to 0ms (~2.4ms/s, strictly inaudible <0.25% rate shift)
-        if (tailEndMs - desiredCaptureMs > 12.0) {
-          autoCushionMs = max(0.0, autoCushionMs - 0.012)
+        val recoveryThreshold = if (isOfflineDirect) 6.0 else 12.0
+        val decayStep = if (isOfflineDirect) 0.05 else 0.012
+        if (tailEndMs - desiredCaptureMs > recoveryThreshold) {
+          autoCushionMs = max(0.0, autoCushionMs - decayStep)
+          latestAutoCushionMs = autoCushionMs
         }
       }
     }
@@ -927,8 +952,9 @@ class WaveJamPlayerEngine(
           fadeSamplesRemaining = fadeTotalSamples
           latestStatus = "buffering"
           val nowWallMs = System.currentTimeMillis()
-          if (lastUnderrunAtMs > 0L && (nowWallMs - lastUnderrunAtMs) <= 3000L && autoCushionMs < 160.0) {
-            autoCushionMs = min(160.0, autoCushionMs + 12.0)
+          if (lastUnderrunAtMs > 0L && (nowWallMs - lastUnderrunAtMs) <= 3000L && autoCushionMs < maxAutoCushion) {
+            autoCushionMs = min(maxAutoCushion, autoCushionMs + (if (isOfflineDirect) 8.0 else 12.0))
+            latestAutoCushionMs = autoCushionMs
           }
           lastUnderrunAtMs = nowWallMs
           return

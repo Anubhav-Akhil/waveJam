@@ -19,6 +19,7 @@ import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -60,6 +61,7 @@ class WaveJamCaptureService : Service() {
   private var projectionCallback: MediaProjection.Callback? = null
   private var audioRecord: AudioRecord? = null
   private var wakeLock: PowerManager.WakeLock? = null
+  private var wifiLock: WifiManager.WifiLock? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -267,8 +269,9 @@ class WaveJamCaptureService : Service() {
       .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
       .build()
 
+    val isOffline = WaveJamCoordinator.shared?.isOnlineMode == false
     val minBytes = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-      .coerceAtLeast(960 * 4 * 4)
+      .coerceAtLeast(if (isOffline) 480 * 4 * 3 else 960 * 4 * 4)
 
     val record = AudioRecord.Builder()
       .setAudioFormat(format)
@@ -370,8 +373,19 @@ class WaveJamCaptureService : Service() {
     alreadyRecording: Boolean = false,
   ) {
     acquireWakeLock()
+    acquireCaptureWifiLock()
     audioRecord = record
     capturing.set(true)
+
+    val coord = WaveJamCoordinator.shared
+    val generationInit = coord?.nextCaptureGeneration() ?: 1
+    coord?.onCaptureStarted(sourceType, title, sampleRate)
+
+    val isOfflineLive = coord?.isOnlineMode == false
+    val chunkFrames = if (isOfflineLive) 480 else 960 // 10ms over LAN/Hotspot for tight Host speaker sync; 20ms Online
+    val readBuf = ShortArray(chunkFrames * channels)
+    val stereoInterleaved = ShortArray(chunkFrames * 2)
+
     if (!alreadyRecording) {
       try {
         record.startRecording()
@@ -383,15 +397,6 @@ class WaveJamCaptureService : Service() {
         return
       }
     }
-
-    val coord = WaveJamCoordinator.shared
-    val generationInit = coord?.nextCaptureGeneration() ?: 1
-    coord?.onCaptureStarted(sourceType, title, sampleRate)
-
-    val isOfflineSystem = sourceType == "system" && (coord?.isOnlineMode == false)
-    val chunkFrames = if (isOfflineSystem) 480 else 960 // 10ms in Offline System mode for tight Host speaker sync; 20ms otherwise
-    val readBuf = ShortArray(chunkFrames * channels)
-    val stereoInterleaved = ShortArray(chunkFrames * 2)
 
     captureThread = Thread({
       android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -441,13 +446,13 @@ class WaveJamCaptureService : Service() {
           val tsMonoMs = recTs.nanoTime / 1_000_000.0
           val frameDiffMs = ((totalSrcFrames - recTs.framePosition) * 1000.0) / sampleRate
           val candMonoMs = tsMonoMs + frameDiffMs
-          if (abs(candMonoMs - (monoNowMs - chunkDurMs)) < 250.0) {
+          if (abs(candMonoMs - (monoNowMs - chunkDurMs)) < 180.0) {
             candMonoMs + c.clockSync.offsetMs
           } else {
-            clockNowMs - chunkDurMs - 18.0
+            clockNowMs - chunkDurMs - (if (c.isOnlineMode) 18.0 else 10.0)
           }
         } else {
-          clockNowMs - chunkDurMs - 18.0
+          clockNowMs - chunkDurMs - (if (c.isOnlineMode) 18.0 else 10.0)
         }
 
         var baseOrigin = originServerMs
@@ -464,8 +469,7 @@ class WaveJamCaptureService : Service() {
           baseOrigin + driftMs * 0.015
         }
         originServerMs = baseOrigin
-        val hostSpeakerLeadMs = if (sourceType == "system" && !c.isOnlineMode) 12.0 else 0.0
-        val chunkCaptureServerMs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate - hostSpeakerLeadMs
+        val chunkCaptureServerMs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate
         totalSrcFrames += framesRead
 
         val profile = JamProtocol.getProfile(c.effectiveCodec)
@@ -557,6 +561,7 @@ class WaveJamCaptureService : Service() {
 
     stopCaptureInternal(notifyEngine = false)
     acquireWakeLock()
+    acquireCaptureWifiLock()
 
     val coord = WaveJamCoordinator.shared
     if (coord == null) {
@@ -668,6 +673,7 @@ class WaveJamCaptureService : Service() {
     } catch (_: Exception) {
     }
     releaseWakeLock()
+    releaseCaptureWifiLock()
     if (notifyEngine && wasCapturing) {
       WaveJamCoordinator.shared?.onCaptureStopped("Broadcast capture stopped")
     }
@@ -690,5 +696,31 @@ class WaveJamCaptureService : Service() {
     } catch (_: Exception) {
     }
     wakeLock = null
+  }
+
+  private fun acquireCaptureWifiLock() {
+    if (wifiLock != null) return
+    try {
+      val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+      val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+      } else {
+        @Suppress("DEPRECATION")
+        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+      }
+      wifiLock = wm.createWifiLock(mode, "WaveJam::CaptureWifiLock")?.apply {
+        setReferenceCounted(false)
+        acquire()
+      }
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun releaseCaptureWifiLock() {
+    try {
+      wifiLock?.let { if (it.isHeld) it.release() }
+    } catch (_: Exception) {
+    }
+    wifiLock = null
   }
 }
