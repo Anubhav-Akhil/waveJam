@@ -18,7 +18,9 @@ object WaveJamAAudioBridge {
 
   fun isSupported(): Boolean = libraryLoaded && android.os.Build.VERSION.SDK_INT >= 27
 
-  @JvmStatic external fun nativeOpen(preferredSampleRate: Int): Int
+  @JvmStatic external fun nativeOpen(preferredSampleRate: Int, ultraLowLatency: Boolean): Int
+
+  fun nativeOpen(preferredSampleRate: Int): Int = nativeOpen(preferredSampleRate, false)
 
   @JvmStatic external fun nativeWrite(pcm: ShortArray, frameCount: Int): Boolean
 

@@ -195,6 +195,8 @@ class WaveJamCoordinator(
     ws?.cancel()
     emitEvent("wj:connection", mapOf("status" to "connecting", "text" to "Connecting…"))
 
+    val isLocalHostSocket = wsUrl.startsWith("ws://127.0.0.1", ignoreCase = true) ||
+      wsUrl.startsWith("ws://localhost", ignoreCase = true)
     val req = Request.Builder().url(wsUrl).build()
     val activeClient = selectSocketClient(wsUrl)
     ws = activeClient.newWebSocket(req, object : WebSocketListener() {
@@ -202,7 +204,11 @@ class WaveJamCoordinator(
         if (webSocket !== ws) return
         backoffMs = 1600L
         emitEvent("wj:connection", mapOf("status" to "connected", "text" to "Connected"))
-        clockSync.start()
+        if (isLocalHostSocket) {
+          clockSync.lockLocalHost()
+        } else {
+          clockSync.start()
+        }
         handler.removeCallbacks(statsRunnable)
         handler.postDelayed(statsRunnable, 2000L)
       }
@@ -258,6 +264,10 @@ class WaveJamCoordinator(
   }
 
   fun sendBinaryPacket(bytes: ByteArray) {
+    if (!isOnlineMode && role == "host" && localServer.isRunning()) {
+      localServer.broadcastBinaryFromHost(roomCode, bytes)
+      return
+    }
     val socket = ws ?: return
     if (socket.queueSize() > 48 * 1024L) {
       maybeAdaptQuality("poor", "adpcm-ultra")

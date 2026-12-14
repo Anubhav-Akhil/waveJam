@@ -120,6 +120,13 @@ export const LATENCY_OPTIONS = [
   { ms: 700, label: '700ms Slow Network' },
 ] as const;
 
+export const OFFLINE_LATENCY_OPTIONS = [
+  { ms: 40, label: '40ms Zero-Lag Hotspot' },
+  { ms: 60, label: '60ms Tight Wi-Fi' },
+  { ms: 80, label: '80ms Balanced Wi-Fi' },
+  { ms: 120, label: '120ms Safe Wi-Fi' },
+] as const;
+
 export const EQ_PRESETS = {
   flat: { label: 'Flat', bass: 0, mid: 0, treble: 0 },
   bass: { label: 'Bass', bass: 6.5, mid: -1, treble: 1.5 },

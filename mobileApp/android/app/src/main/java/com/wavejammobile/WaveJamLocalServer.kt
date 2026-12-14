@@ -556,7 +556,7 @@ class WaveJamLocalServer(
     val hasCustomName = msg.optString("name").trim().isNotEmpty()
     val defaultTitle = if (hasCustomName) "$hostName's Jam" else "Offline Jam $code"
     val title = sanitizeText(msg.optString("roomTitle"), 48, defaultTitle)
-    val targetLat = msg.optInt("targetLatencyMs", 80).coerceIn(60, 2000)
+    val targetLat = msg.optInt("targetLatencyMs", 60).coerceIn(30, 2000)
     val masterVol = msg.optDouble("masterVolume", 1.0).coerceIn(0.0, 2.0)
     val codec = msg.optString("codec", "adpcm").ifEmpty { "adpcm" }
     val hostToken = UUID.randomUUID().toString().replace("-", "").take(24)
@@ -746,7 +746,7 @@ class WaveJamLocalServer(
       nowPlaying = sanitizeText(msg.optString("nowPlaying"), 96, "Offline Audio")
     }
     if (msg.has("targetLatencyMs")) {
-      val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(40, 2000)
+      val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(30, 2000)
       room.baseTargetLatencyMs = lat
       room.targetLatencyMs = lat
       room.lastLatencyAdjustAt = System.currentTimeMillis()
@@ -777,7 +777,7 @@ class WaveJamLocalServer(
 
   private fun updateTargetLatency(conn: ClientConn, msg: JSONObject) {
     val room = getHostRoom(conn) ?: return
-    val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(40, 2000)
+    val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(30, 2000)
     room.baseTargetLatencyMs = lat
     room.targetLatencyMs = lat
     room.lastLatencyAdjustAt = System.currentTimeMillis()
@@ -822,6 +822,9 @@ class WaveJamLocalServer(
   }
 
   private fun syncSharedRoomLatency(room: OfflineRoom, now: Long) {
+    // Only synchronized file playback monitors through Receiver pipeline on Host;
+    // system/mic Host output stays at fixed hardware latency, so auto-lifting target would push Receivers late.
+    if (room.streamConfig.sourceType != "file") return
     val baseMs = room.baseTargetLatencyMs
     var maxNeeded = 0.0
     var activeCount = 0
@@ -835,8 +838,8 @@ class WaveJamLocalServer(
     }
     if (activeCount == 0) return
 
-    val desiredLift = if (maxNeeded >= 8.0) min(50, (ceil(maxNeeded / 10.0) * 10.0).toInt()) else 0
-    val desiredTarget = (baseMs + desiredLift).coerceIn(40, 2000)
+    val desiredLift = if (maxNeeded >= 8.0) min(40, (ceil(maxNeeded / 10.0) * 10.0).toInt()) else 0
+    val desiredTarget = (baseMs + desiredLift).coerceIn(30, 2000)
     val cur = room.targetLatencyMs
     val since = now - room.lastLatencyAdjustAt
     var nextTarget = cur
@@ -923,6 +926,16 @@ class WaveJamLocalServer(
     for (memberId in room.members) {
       clients[memberId]?.enqueueText(txt)
     }
+  }
+
+  fun broadcastBinaryFromHost(roomCode: String?, payload: ByteArray): Boolean {
+    val room = if (!roomCode.isNullOrEmpty()) rooms[roomCode] else rooms.values.firstOrNull()
+    room ?: return false
+    for (memberId in room.members) {
+      if (memberId == room.hostId) continue
+      clients[memberId]?.enqueueBinary(payload)
+    }
+    return true
   }
 
   private fun sanitizeRoomCode(raw: String?): String =

@@ -223,7 +223,7 @@ void closeLocked() {
 extern "C" {
 
 JNIEXPORT jint JNICALL
-Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*clazz*/, jint preferredSampleRate) {
+Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*clazz*/, jint preferredSampleRate, jboolean ultraLowLatency) {
   std::lock_guard<std::mutex> guard(gState.lock);
   if (!gState.lib.ensureLoaded()) {
     return -1;
@@ -257,14 +257,18 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   const int32_t actualRate = gState.lib.getSampleRate(s);
   const int32_t burst = std::max<int32_t>(64, gState.lib.getFramesPerBurst(s));
   const int32_t cap = gState.lib.getBufferCapacityInFrames(s);
-  const int32_t targetHal = std::min(cap, std::max(burst * 2, actualRate / 80));
+  const int32_t targetHal = ultraLowLatency
+    ? std::min(cap, std::max(burst * 2, actualRate / 160))
+    : std::min(cap, std::max(burst * 2, actualRate / 80));
   gState.lib.setBufferSizeInFrames(s, targetHal);
 
   gState.stream = s;
   gState.sampleRate = actualRate > 0 ? actualRate : rate;
   gState.burstFrames = burst;
   gState.halBufferFrames = std::max(1, gState.lib.getBufferSizeInFrames(s));
-  gState.targetLeadFrames = std::max(burst * 2, gState.sampleRate / 90); // ~11ms SPSC ring headroom
+  gState.targetLeadFrames = ultraLowLatency
+    ? std::max(burst * 2, gState.sampleRate / 200) // ~5ms tight offline LAN ring
+    : std::max(burst * 2, gState.sampleRate / 90); // ~11ms SPSC ring headroom for Online Anywhere
   gState.smoothedHalMs = (static_cast<double>(gState.halBufferFrames) * 1000.0) / gState.sampleRate;
   gState.writeIdx.store(0, std::memory_order_relaxed);
   gState.readIdx.store(0, std::memory_order_relaxed);

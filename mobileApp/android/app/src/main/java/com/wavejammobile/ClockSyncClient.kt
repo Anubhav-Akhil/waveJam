@@ -29,6 +29,8 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     private set
   @Volatile var initialized: Boolean = false
     private set
+  @Volatile var localHostMode: Boolean = false
+    private set
 
   private val burstRunnables = ArrayList<Runnable>()
 
@@ -46,8 +48,22 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
 
   fun nowServerMs(): Double = monoMs() + offsetMs
 
+  fun lockLocalHost() {
+    stop()
+    localHostMode = true
+    offsetMs = 0.0
+    rttMs = 0.5
+    bestRttMs = 0.5
+    jitterMs = 0.0
+    initialized = true
+  }
+
   fun start() {
     stop()
+    if (localHostMode) {
+      lockLocalHost()
+      return
+    }
     running = true
     samples.clear()
     initialized = false
@@ -65,6 +81,7 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
 
   fun stop() {
     running = false
+    localHostMode = false
     handler.removeCallbacks(loopRunnable)
     for (r in burstRunnables) {
       handler.removeCallbacks(r)

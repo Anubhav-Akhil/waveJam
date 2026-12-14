@@ -49,6 +49,7 @@ import {
   LobbyTab,
   NetworkMode,
   OFFLINE_CODEC_OPTIONS,
+  OFFLINE_LATENCY_OPTIONS,
   OfflineFileItem,
   OfflineIpInfo,
   OfflineNearbyRoom,
@@ -739,7 +740,7 @@ function WaveJamApp() {
       setConnText('Offline Ready');
       setRttMs(null);
       setHostCodec('adpcm');
-      setHostLatency(60);
+      setHostLatency(40);
       await refreshOfflineIps();
       WaveJamNative.startOfflineDiscovery();
     } else {
@@ -1772,7 +1773,7 @@ function WaveJamApp() {
 
                 <Text style={styles.fieldLabel}>Sync Buffer</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
-                  {LATENCY_OPTIONS.map((l) => (
+                  {(netMode === 'offline' ? OFFLINE_LATENCY_OPTIONS : LATENCY_OPTIONS).map((l) => (
                     <Pressable
                       key={l.ms}
                       onPress={() => setHostLatency(l.ms)}
@@ -2173,9 +2174,9 @@ function WaveJamApp() {
                   </View>
                   <TouchSlider
                     value={roomLatency}
-                    min={netMode === 'offline' ? 40 : 60}
+                    min={netMode === 'offline' ? 30 : 60}
                     max={1000}
-                    step={20}
+                    step={netMode === 'offline' ? 10 : 20}
                     onChange={(v) => {
                       const ms = Math.round(v);
                       setRoomLatency(ms);
