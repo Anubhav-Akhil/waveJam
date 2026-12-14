@@ -10,7 +10,10 @@ import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
@@ -26,7 +29,13 @@ import com.facebook.react.modules.core.PermissionListener
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContextBaseJavaModule(reactCtx) {
   companion object {
@@ -34,15 +43,31 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
     const val REQ_AUDIO_PERMISSIONS = 8042
     const val REQ_PICK_AUDIO_FILES = 8043
     const val REQ_PICK_AUDIO_FOLDER = 8044
+    const val REQ_INSTALL_UNKNOWN_APPS = 8045
     const val PREF_OFFLINE_FOLDER_URI = "wavejam_offline_folder_uri"
+    private const val DEFAULT_RELEASE_MANIFEST_URL =
+      "https://github.com/Anubhav-Akhil/waveJam/releases/latest/download/waveJam-release.json"
+    private const val DEFAULT_APK_DOWNLOAD_URL =
+      "https://github.com/Anubhav-Akhil/waveJam/releases/latest/download/waveJam-android.apk"
   }
 
   private var pendingProjectionPromise: Promise? = null
   private var pendingMicPromise: Promise? = null
   private var pendingFilePickerPromise: Promise? = null
   private var pendingFolderPickerPromise: Promise? = null
+  private var pendingInstallApkUri: Uri? = null
+  private var pendingInstallFilePath: String = ""
   private var pendingSysCodec: String = "adpcm"
   private var pendingSysOnline: Boolean = true
+  private val downloadingUpdate = AtomicBoolean(false)
+  private val updateHttpClient by lazy {
+    OkHttpClient.Builder()
+      .followRedirects(true)
+      .followSslRedirects(true)
+      .connectTimeout(15, TimeUnit.SECONDS)
+      .readTimeout(90, TimeUnit.SECONDS)
+      .build()
+  }
 
   private val prefs by lazy {
     reactCtx.getSharedPreferences("wavejam_prefs", Context.MODE_PRIVATE)
@@ -137,6 +162,37 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
             promise?.reject("FOLDER_ERR", err.localizedMessage ?: "Unable to read audio folder.")
           }
         }, "WaveJamFolderScan").start()
+      } else if (requestCode == REQ_INSTALL_UNKNOWN_APPS) {
+        val apkUri = pendingInstallApkUri
+        val apkPath = pendingInstallFilePath
+        pendingInstallApkUri = null
+        pendingInstallFilePath = ""
+        if (apkUri != null) {
+          if (canInstallPackagesCompat()) {
+            try {
+              openApkInstallerIntent(apkUri)
+              emitToJs("wj:update-progress", mapOf(
+                "phase" to "installing",
+                "progress" to 100,
+                "filePath" to apkPath,
+              ))
+            } catch (err: Exception) {
+              emitToJs("wj:update-progress", mapOf(
+                "phase" to "error",
+                "progress" to 100,
+                "filePath" to apkPath,
+                "message" to (err.localizedMessage ?: "Unable to launch package installer."),
+              ))
+            }
+          } else {
+            emitToJs("wj:update-progress", mapOf(
+              "phase" to "permission_denied",
+              "progress" to 100,
+              "filePath" to apkPath,
+              "message" to "Allow 'Install unknown apps' for waveJam to complete installation.",
+            ))
+          }
+        }
       }
     }
   }
@@ -619,6 +675,317 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   @ReactMethod
   fun setHostFileMonitor(enabled: Boolean) {
     coordinator.setHostFileMonitorEnabled(enabled)
+  }
+
+  // --- In-App Update Checker, Downloader & Self-Installer ---
+
+  private fun getInstalledVersionPair(): Pair<Long, String> {
+    return try {
+      val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        reactCtx.packageManager.getPackageInfo(reactCtx.packageName, PackageManager.PackageInfoFlags.of(0))
+      } else {
+        @Suppress("DEPRECATION")
+        reactCtx.packageManager.getPackageInfo(reactCtx.packageName, 0)
+      }
+      val code = PackageInfoCompat.getLongVersionCode(info)
+      val name = info.versionName ?: "1.0"
+      code to name
+    } catch (_: Exception) {
+      1L to "1.0"
+    }
+  }
+
+  private fun canInstallPackagesCompat(): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      try {
+        reactCtx.packageManager.canRequestPackageInstalls()
+      } catch (_: Exception) {
+        true
+      }
+    } else {
+      true
+    }
+  }
+
+  private fun fetchReleaseJson(url: String): JSONObject? {
+    return try {
+      val req = Request.Builder()
+        .url(url)
+        .header("Accept", "application/json")
+        .header("User-Agent", "waveJam-Android")
+        .build()
+      updateHttpClient.newCall(req).execute().use { resp ->
+        if (!resp.isSuccessful) return null
+        val raw = resp.body?.string() ?: return null
+        JSONObject(raw)
+      }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  private fun openApkInstallerIntent(apkUri: Uri) {
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+      setDataAndType(apkUri, "application/vnd.android.package-archive")
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    reactCtx.startActivity(intent)
+  }
+
+  private fun installApkUriOrRequestPermission(apkUri: Uri, filePath: String): String {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !canInstallPackagesCompat()) {
+      pendingInstallApkUri = apkUri
+      pendingInstallFilePath = filePath
+      emitToJs("wj:update-progress", mapOf(
+        "phase" to "needs_permission",
+        "progress" to 100,
+        "filePath" to filePath,
+        "message" to "Enable 'Allow from this source' for waveJam, then return to install.",
+      ))
+      val settingsIntent = Intent(
+        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+        Uri.parse("package:${reactCtx.packageName}")
+      )
+      val activity = reactCtx.currentActivity
+      if (activity != null) {
+        activity.startActivityForResult(settingsIntent, REQ_INSTALL_UNKNOWN_APPS)
+      } else {
+        settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        reactCtx.startActivity(settingsIntent)
+      }
+      return "needs_permission"
+    }
+    openApkInstallerIntent(apkUri)
+    emitToJs("wj:update-progress", mapOf(
+      "phase" to "installing",
+      "progress" to 100,
+      "filePath" to filePath,
+    ))
+    return "installing"
+  }
+
+  @ReactMethod
+  fun getAppVersionInfo(promise: Promise) {
+    val (code, name) = getInstalledVersionPair()
+    val map = Arguments.createMap()
+    map.putInt("versionCode", code.toInt())
+    map.putString("versionName", name)
+    map.putString("packageName", reactCtx.packageName)
+    map.putBoolean("canInstall", canInstallPackagesCompat())
+    promise.resolve(map)
+  }
+
+  @ReactMethod
+  fun checkAppUpdate(serverUrl: String, forceRefresh: Boolean, promise: Promise) {
+    Thread({
+      val (curCode, curName) = getInstalledVersionPair()
+      val cleanServer = serverUrl.trim().trimEnd('/')
+      var bestJson: JSONObject? = null
+      var bestBase = ""
+
+      val isUsableHttp = cleanServer.startsWith("https://", ignoreCase = true) ||
+        (cleanServer.startsWith("http://", ignoreCase = true) && !cleanServer.contains("127.0.0.1"))
+
+      if (isUsableHttp) {
+        val qs = if (forceRefresh) "?refresh=1" else ""
+        val serverJson = fetchReleaseJson("$cleanServer/api/app/latest$qs")
+        if (serverJson != null && serverJson.optLong("versionCode", 0L) > 0L) {
+          bestJson = serverJson
+          bestBase = cleanServer
+        }
+      }
+
+      val needGitHubCheck = bestJson == null || forceRefresh || bestJson.optString("source") == "fallback"
+      if (needGitHubCheck) {
+        val ghUrl = if (forceRefresh) {
+          "$DEFAULT_RELEASE_MANIFEST_URL?t=${System.currentTimeMillis()}"
+        } else {
+          DEFAULT_RELEASE_MANIFEST_URL
+        }
+        val ghJson = fetchReleaseJson(ghUrl)
+        if (ghJson != null) {
+          val ghCode = ghJson.optLong("versionCode", 0L)
+          val prevCode = bestJson?.optLong("versionCode", 0L) ?: 0L
+          if (ghCode > prevCode) {
+            bestJson = ghJson
+            bestBase = ""
+          }
+        }
+      }
+
+      if (bestJson == null) {
+        promise.reject("UPDATE_CHECK_FAILED", "Unable to reach waveJam update server right now.")
+        return@Thread
+      }
+
+      val latestCode = bestJson.optLong("versionCode", curCode)
+      val latestName = bestJson.optString("versionName", curName).ifBlank { curName }
+      var rawDl = bestJson.optString("downloadUrl", "").trim()
+      if (rawDl.isBlank() && bestJson.has("downloadPath") && bestBase.isNotEmpty()) {
+        rawDl = "$bestBase${bestJson.optString("downloadPath")}"
+      }
+      if (!rawDl.startsWith("http://", ignoreCase = true) && !rawDl.startsWith("https://", ignoreCase = true)) {
+        rawDl = DEFAULT_APK_DOWNLOAD_URL
+      }
+
+      val res = Arguments.createMap()
+      res.putBoolean("ok", true)
+      res.putBoolean("hasUpdate", latestCode > curCode)
+      res.putInt("currentVersionCode", curCode.toInt())
+      res.putString("currentVersionName", curName)
+      res.putInt("latestVersionCode", latestCode.toInt())
+      res.putString("latestVersionName", latestName)
+      res.putString("downloadUrl", rawDl)
+      if (bestJson.has("sizeBytes") && !bestJson.isNull("sizeBytes")) {
+        res.putDouble("sizeBytes", bestJson.optDouble("sizeBytes"))
+      } else {
+        res.putNull("sizeBytes")
+      }
+      res.putString("notes", bestJson.optString("notes", "Performance & sync improvements"))
+      if (bestJson.has("publishedAt") && !bestJson.isNull("publishedAt")) {
+        res.putString("publishedAt", bestJson.optString("publishedAt"))
+      } else {
+        res.putNull("publishedAt")
+      }
+      res.putBoolean("canInstall", canInstallPackagesCompat())
+      promise.resolve(res)
+    }, "WaveJamUpdateCheck").start()
+  }
+
+  @ReactMethod
+  fun downloadAndInstallUpdate(downloadUrl: String, versionName: String, promise: Promise) {
+    val cleanUrl = downloadUrl.trim()
+    if (!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://", ignoreCase = true)) {
+      promise.reject("INVALID_URL", "Invalid APK update download URL.")
+      return
+    }
+    if (!downloadingUpdate.compareAndSet(false, true)) {
+      promise.reject("ALREADY_DOWNLOADING", "An update download is already in progress.")
+      return
+    }
+
+    Thread({
+      try {
+        val updatesDir = File(reactCtx.cacheDir, "updates").apply { mkdirs() }
+        updatesDir.listFiles()?.forEach { old ->
+          if (old.isFile && old.name.endsWith(".apk")) {
+            try { old.delete() } catch (_: Exception) {}
+          }
+        }
+
+        val safeVer = versionName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "latest" }
+        val apkFile = File(updatesDir, "waveJam-update-$safeVer.apk")
+
+        emitToJs("wj:update-progress", mapOf(
+          "phase" to "downloading",
+          "progress" to 0,
+          "downloadedBytes" to 0.0,
+          "totalBytes" to 0.0,
+        ))
+
+        val req = Request.Builder()
+          .url(cleanUrl)
+          .header("User-Agent", "waveJam-Android")
+          .build()
+
+        updateHttpClient.newCall(req).execute().use { resp ->
+          if (!resp.isSuccessful) {
+            throw IllegalStateException("Download failed (HTTP ${resp.code})")
+          }
+          val body = resp.body ?: throw IllegalStateException("Empty update response")
+          val totalBytes = body.contentLength()
+          val buf = ByteArray(16 * 1024)
+          var downloaded = 0L
+          var lastEmitAt = 0L
+          var lastPct = -1
+
+          body.byteStream().use { input ->
+            FileOutputStream(apkFile).use { output ->
+              while (true) {
+                val n = input.read(buf)
+                if (n == -1) break
+                output.write(buf, 0, n)
+                downloaded += n
+                val pct = if (totalBytes > 0L) ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99) else 0
+                val now = System.currentTimeMillis()
+                if (now - lastEmitAt >= 90L || pct - lastPct >= 2) {
+                  lastEmitAt = now
+                  lastPct = pct
+                  emitToJs("wj:update-progress", mapOf(
+                    "phase" to "downloading",
+                    "progress" to pct,
+                    "downloadedBytes" to downloaded.toDouble(),
+                    "totalBytes" to if (totalBytes > 0L) totalBytes.toDouble() else 0.0,
+                  ))
+                }
+              }
+              output.flush()
+            }
+          }
+        }
+
+        emitToJs("wj:update-progress", mapOf(
+          "phase" to "verifying",
+          "progress" to 100,
+          "filePath" to apkFile.absolutePath,
+        ))
+
+        if (!apkFile.exists() || apkFile.length() < 65536L) {
+          throw IllegalStateException("Downloaded APK appears incomplete.")
+        }
+        val header = ByteArray(2)
+        apkFile.inputStream().use { ins ->
+          if (ins.read(header) != 2 || header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()) {
+            throw IllegalStateException("Downloaded file is not a valid Android APK package.")
+          }
+        }
+
+        val apkUri = FileProvider.getUriForFile(
+          reactCtx,
+          "${reactCtx.packageName}.fileprovider",
+          apkFile
+        )
+        val status = installApkUriOrRequestPermission(apkUri, apkFile.absolutePath)
+        val res = Arguments.createMap()
+        res.putString("status", status)
+        res.putString("filePath", apkFile.absolutePath)
+        promise.resolve(res)
+      } catch (err: Exception) {
+        val msg = err.localizedMessage ?: "Failed to download app update."
+        emitToJs("wj:update-progress", mapOf(
+          "phase" to "error",
+          "progress" to 0,
+          "message" to msg,
+        ))
+        promise.reject("UPDATE_DOWNLOAD_ERR", msg)
+      } finally {
+        downloadingUpdate.set(false)
+      }
+    }, "WaveJamApkDownloader").start()
+  }
+
+  @ReactMethod
+  fun installDownloadedUpdate(filePath: String, promise: Promise) {
+    try {
+      val file = File(filePath)
+      val updatesDir = File(reactCtx.cacheDir, "updates").canonicalFile
+      if (!file.exists() || !file.canonicalPath.startsWith(updatesDir.canonicalPath)) {
+        promise.reject("APK_MISSING", "Downloaded update file was not found. Please download again.")
+        return
+      }
+      val apkUri = FileProvider.getUriForFile(
+        reactCtx,
+        "${reactCtx.packageName}.fileprovider",
+        file
+      )
+      val status = installApkUriOrRequestPermission(apkUri, file.absolutePath)
+      val res = Arguments.createMap()
+      res.putString("status", status)
+      res.putString("filePath", file.absolutePath)
+      promise.resolve(res)
+    } catch (err: Exception) {
+      promise.reject("INSTALL_ERR", err.localizedMessage ?: "Unable to open APK installer.")
+    }
   }
 
   private fun ensurePermissions(activity: Activity, onDone: (Boolean) -> Unit) {

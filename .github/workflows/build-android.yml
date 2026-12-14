@@ -8,6 +8,9 @@ on:
       - 'mobileApp/**'
       - '.github/workflows/build-android.yml'
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -36,6 +39,17 @@ jobs:
         working-directory: mobileApp
         run: npm ci
 
+      - name: Compute release version
+        id: version
+        run: |
+          BASE_CODE=$(node -e "console.log(JSON.parse(require('fs').readFileSync('mobileApp/version.json','utf8')).versionCode || 19)")
+          RUN_NUM=${{ github.run_number }}
+          VER_CODE=$(( RUN_NUM > BASE_CODE ? RUN_NUM : BASE_CODE ))
+          VER_NAME="1.0.${VER_CODE}"
+          echo "code=${VER_CODE}" >> "$GITHUB_OUTPUT"
+          echo "name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "WaveJam release version: ${VER_NAME} (${VER_CODE})"
+
       - name: Typecheck and run mobile tests
         working-directory: mobileApp
         run: npx tsc --noEmit && npm test
@@ -44,7 +58,45 @@ jobs:
         working-directory: mobileApp/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease -PreactNativeArchitectures=armeabi-v7a,arm64-v8a --no-daemon
+          ./gradlew assembleRelease -PreactNativeArchitectures=armeabi-v7a,arm64-v8a -PwavejamVersionCode=${{ steps.version.outputs.code }} -PwavejamVersionName=${{ steps.version.outputs.name }} --no-daemon
+
+      - name: Prepare APK and release metadata
+        id: pkg
+        run: |
+          mkdir -p release-dist
+          cp mobileApp/android/app/build/outputs/apk/release/app-release.apk release-dist/waveJam-android.apk
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          APK_SIZE=$(stat -c%s release-dist/waveJam-android.apk)
+          VER_CODE=${{ steps.version.outputs.code }} \
+          VER_NAME=${{ steps.version.outputs.name }} \
+          APK_SIZE="$APK_SIZE" \
+          REPO="${{ github.repository }}" \
+          COMMIT_MSG="$COMMIT_MSG" \
+          node -e '
+            const fs = require("fs");
+            const data = {
+              versionCode: Number(process.env.VER_CODE),
+              versionName: process.env.VER_NAME,
+              tagName: "v" + process.env.VER_NAME,
+              assetName: "waveJam-android.apk",
+              downloadUrl: "https://github.com/" + process.env.REPO + "/releases/latest/download/waveJam-android.apk",
+              sizeBytes: Number(process.env.APK_SIZE),
+              publishedAt: new Date().toISOString(),
+              notes: process.env.COMMIT_MSG || "WaveJam Android performance and sync update."
+            };
+            fs.writeFileSync("release-dist/waveJam-release.json", JSON.stringify(data, null, 2));
+          '
+
+      - name: Publish GitHub Release with APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ steps.version.outputs.name }}"
+          TITLE="waveJam Android v${{ steps.version.outputs.name }}"
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          NOTES=$(printf "### waveJam v%s (Build %s)\n\n%s\n\n- Install directly inside the waveJam app or download \`waveJam-android.apk\` from waveJam web homepage." "${{ steps.version.outputs.name }}" "${{ steps.version.outputs.code }}" "${COMMIT_MSG}")
+          gh release delete "$TAG" --yes 2>/dev/null || true
+          gh release create "$TAG" release-dist/waveJam-android.apk release-dist/waveJam-release.json --title "$TITLE" --notes "$NOTES" --latest
 
       - name: Upload WaveJam Android APK
         uses: actions/upload-artifact@v7

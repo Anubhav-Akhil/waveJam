@@ -10,9 +10,10 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 
-import App, { pickNextOfflineIndex } from '../App';
+import App, { formatBytesMb, pickNextOfflineIndex } from '../App';
 import { CircularSpectrum } from '../src/components/CircularSpectrum';
 import {
+  DownloadIcon,
   FolderMusicIcon,
   PauseIcon,
   PlayIcon,
@@ -20,6 +21,7 @@ import {
   ShuffleIcon,
   SkipNextIcon,
   SkipPrevIcon,
+  UpdateArrowIcon,
 } from '../src/components/Icons';
 import { QrCodeSvg } from '../src/components/QrCodeSvg';
 import { TouchSlider } from '../src/components/TouchSlider';
@@ -58,6 +60,8 @@ test('renders CircularSpectrum (bars & wave) and QrCodeSvg cleanly', async () =>
           <SkipNextIcon />
           <PlayIcon />
           <PauseIcon />
+          <DownloadIcon />
+          <UpdateArrowIcon />
         </>
       ),
     ];
@@ -143,6 +147,15 @@ test('App switches cleanly between Online Anywhere and Offline Hotspot / Wi-Fi i
   expect(onlineBroadcastDump).toContain('Start Online Jam Room');
   expect(onlineBroadcastDump).toContain('Custom Code (Optional)');
   expect(onlineBroadcastDump).toContain('ADPCM 398k (Smooth Wi-Fi)');
+
+  // Home tab displays App Updates section cleanly
+  await ReactTestRenderer.act(async () => {
+    findPressableByText('Home').props.onPress();
+  });
+  const homeDump = JSON.stringify(tree!.toJSON());
+  expect(homeDump).toContain('App Updates');
+  expect(homeDump).toContain('Check');
+  expect(formatBytesMb(42 * 1024 * 1024)).toBe('42.0 MB');
 
   await ReactTestRenderer.act(async () => {
     tree?.unmount();

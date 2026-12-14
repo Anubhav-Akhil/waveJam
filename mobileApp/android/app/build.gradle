@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
@@ -87,8 +89,10 @@ android {
         applicationId "com.wavejammobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        def verFile = file('../../version.json')
+        def verMeta = verFile.exists() ? new JsonSlurper().parse(verFile) : [versionCode: 19, versionName: '1.0.19']
+        versionCode(project.hasProperty('wavejamVersionCode') ? project.property('wavejamVersionCode').toString().toInteger() : (verMeta.versionCode as Integer))
+        versionName(project.hasProperty('wavejamVersionName') ? project.property('wavejamVersionName').toString() : (verMeta.versionName as String))
     }
     signingConfigs {
         debug {

@@ -70,6 +70,29 @@ export interface ChatEntry {
   text: string;
 }
 
+export interface AppUpdateInfo {
+  ok: boolean;
+  hasUpdate: boolean;
+  currentVersionCode: number;
+  currentVersionName: string;
+  latestVersionCode: number;
+  latestVersionName: string;
+  downloadUrl: string;
+  sizeBytes: number | null;
+  notes: string;
+  publishedAt: string | null;
+  canInstall: boolean;
+}
+
+export interface UpdateProgressEvent {
+  phase: 'downloading' | 'verifying' | 'installing' | 'needs_permission' | 'permission_denied' | 'error';
+  progress: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  filePath?: string;
+  message?: string;
+}
+
 export const CODEC_OPTIONS = [
   { id: 'adpcm', label: 'ADPCM 398k (Smooth Wi-Fi)' },
   { id: 'auto', label: 'Smart Auto (77k–398k)' },

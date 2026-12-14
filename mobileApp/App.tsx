@@ -16,6 +16,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { CircularSpectrum } from './src/components/CircularSpectrum';
 import {
   BackIcon,
+  DownloadIcon,
   FolderMusicIcon,
   MicIcon,
   MusicNoteIcon,
@@ -29,6 +30,7 @@ import {
   SkipNextIcon,
   SkipPrevIcon,
   SpeakerIcon,
+  UpdateArrowIcon,
 } from './src/components/Icons';
 import { QrCodeSvg } from './src/components/QrCodeSvg';
 import { TouchSlider } from './src/components/TouchSlider';
@@ -38,6 +40,7 @@ import {
   WaveJamNative,
 } from './src/native/WaveJamNative';
 import {
+  AppUpdateInfo,
   ChatEntry,
   CODEC_OPTIONS,
   COLORS,
@@ -51,6 +54,7 @@ import {
   OfflineNearbyRoom,
   QUICK_EMOJIS,
   RoomState,
+  UpdateProgressEvent,
   VizMode,
 } from './src/types/jam';
 
@@ -108,6 +112,11 @@ function fmtDuration(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00';
   const s = Math.floor(sec);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export function formatBytesMb(bytes: number | null | undefined): string {
+  if (!Number.isFinite(bytes as number) || !bytes || bytes <= 0) return '';
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export type RepeatMode = 'all' | 'one' | 'off';
@@ -218,6 +227,15 @@ function WaveJamApp() {
     bufferMs: 0,
   });
 
+  // App Self-Update state
+  const [appVersionInfo, setAppVersionInfo] = useState({ versionCode: 19, versionName: '1.0.19' });
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateState, setUpdateState] = useState<UpdateProgressEvent | null>(null);
+  const [downloadedApkPath, setDownloadedApkPath] = useState('');
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
   // Visualizer & Vibes
   const [vizMode, setVizMode] = useState<VizMode>('bars');
   const [levels, setLevels] = useState<{ peak: number; bins: number[] }>({
@@ -249,6 +267,7 @@ function WaveJamApp() {
     name: string;
     hostToken?: string;
   } | null>(null);
+  const roomRef = useRef<RoomState | null>(null);
   const netModeRef = useRef<NetworkMode>('online');
   const offlinePlaylistRef = useRef<OfflineFileItem[]>([]);
   const offlineTrackIdxRef = useRef(0);
@@ -256,6 +275,7 @@ function WaveJamApp() {
   const repeatModeRef = useRef<RepeatMode>('all');
   const hostCodecRef = useRef('auto');
   const hostFileSpeakerRef = useRef(true);
+  const serverUrlRef = useRef(DEFAULT_SERVER_URL);
   const pendingConnectActionRef = useRef<
     | {
         kind: 'create';
@@ -270,6 +290,12 @@ function WaveJamApp() {
     | null
   >(null);
 
+  useEffect(() => {
+    roomRef.current = room;
+  }, [room]);
+  useEffect(() => {
+    serverUrlRef.current = serverUrl;
+  }, [serverUrl]);
   useEffect(() => {
     netModeRef.current = netMode;
   }, [netMode]);
@@ -326,6 +352,21 @@ function WaveJamApp() {
       }
       if (WaveJamNative.isAvailable) {
         WaveJamNative.connect(cleanUrl);
+        WaveJamNative.getAppVersionInfo()
+          .then((ver) => {
+            if (!mounted) return;
+            setAppVersionInfo({ versionCode: ver.versionCode, versionName: ver.versionName });
+          })
+          .catch(() => {});
+        WaveJamNative.checkAppUpdate(cleanUrl, false)
+          .then((info) => {
+            if (!mounted || !info) return;
+            setUpdateInfo(info);
+            if (info.hasUpdate && !roomRef.current) {
+              setUpdateModalOpen(true);
+            }
+          })
+          .catch(() => {});
       } else {
         setConnStatus('disconnected');
         setConnText('Android Native Required');
@@ -576,6 +617,15 @@ function WaveJamApp() {
           ]);
         }
       }),
+      WaveJamNative.addListener('wj:update-progress', (p: UpdateProgressEvent) => {
+        setUpdateState(p);
+        if (p.filePath) {
+          setDownloadedApkPath(p.filePath);
+        }
+        if (p.phase === 'error' && p.message) {
+          setUpdateError(p.message);
+        }
+      }),
     ];
 
     return () => {
@@ -699,6 +749,53 @@ function WaveJamApp() {
       setHostCodec('auto');
       setHostLatency(260);
       WaveJamNative.connect(serverUrl);
+    }
+  };
+
+  const handleCheckForUpdates = async (openModal = true) => {
+    if (openModal) setUpdateModalOpen(true);
+    setUpdateChecking(true);
+    setUpdateError(null);
+    try {
+      const ver = await WaveJamNative.getAppVersionInfo();
+      setAppVersionInfo({ versionCode: ver.versionCode, versionName: ver.versionName });
+      const info = await WaveJamNative.checkAppUpdate(serverUrlRef.current, true);
+      if (info) {
+        setUpdateInfo(info);
+      } else {
+        setUpdateError('Update check is only available in the installed Android app.');
+      }
+    } catch (err: any) {
+      setUpdateError(err?.message || 'Unable to check for updates right now.');
+    } finally {
+      setUpdateChecking(false);
+    }
+  };
+
+  const handleDownloadAndInstallUpdate = async () => {
+    if (!updateInfo) return;
+    setUpdateError(null);
+    setUpdateState({ phase: 'downloading', progress: 0, downloadedBytes: 0, totalBytes: updateInfo.sizeBytes || 0 });
+    try {
+      const res = await WaveJamNative.downloadAndInstallUpdate(
+        updateInfo.downloadUrl,
+        updateInfo.latestVersionName,
+      );
+      if (res?.filePath) {
+        setDownloadedApkPath(res.filePath);
+      }
+    } catch (err: any) {
+      setUpdateError(err?.message || 'Unable to download app update.');
+    }
+  };
+
+  const handleInstallDownloadedApk = async () => {
+    if (!downloadedApkPath) return;
+    setUpdateError(null);
+    try {
+      await WaveJamNative.installDownloadedUpdate(downloadedApkPath);
+    } catch (err: any) {
+      setUpdateError(err?.message || 'Unable to launch Android installer.');
     }
   };
 
@@ -1149,6 +1246,17 @@ function WaveJamApp() {
               <Text style={styles.monoXs}>{rttMs}ms</Text>
             </View>
           )}
+
+          {updateInfo?.hasUpdate && (
+            <Pressable
+              style={styles.updateHeaderPill}
+              onPress={() => setUpdateModalOpen(true)}
+              accessibilityLabel="App update available"
+            >
+              <UpdateArrowIcon size={14} color="#ffffff" />
+              <Text style={styles.updateHeaderPillText}>v{updateInfo.latestVersionName}</Text>
+            </Pressable>
+          )}
         </View>
       </View>
 
@@ -1211,6 +1319,21 @@ function WaveJamApp() {
               </View>
             </>
           )}
+
+          <View style={styles.serverUpdateRow}>
+            <Text style={styles.mutedXs}>
+              App v{appVersionInfo.versionName} •{' '}
+              {updateInfo?.hasUpdate ? `Update v${updateInfo.latestVersionName} ready` : 'Up to date'}
+            </Text>
+            <Pressable
+              style={[styles.chipBtn, updateInfo?.hasUpdate && styles.chipBtnActive, { marginRight: 0 }]}
+              onPress={() => handleCheckForUpdates(true)}
+            >
+              <Text style={[styles.chipText, updateInfo?.hasUpdate && styles.chipTextActive]}>
+                {updateInfo?.hasUpdate ? 'Update Available' : 'Check Updates'}
+              </Text>
+            </Pressable>
+          </View>
         </View>
       )}
 
@@ -1292,6 +1415,35 @@ function WaveJamApp() {
                     }}
                   >
                     <Text style={styles.btnSecondaryText}>Join Room</Text>
+                  </Pressable>
+                </View>
+              </View>
+
+              {/* In-App Version & Auto-Update Card */}
+              <View style={styles.card}>
+                <View style={styles.sectionHead}>
+                  <View style={{ flex: 1, flexShrink: 1, gap: 2 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <Text style={styles.cardSubTitle}>App Updates</Text>
+                      <View style={[styles.pill, updateInfo?.hasUpdate ? styles.pillGreen : styles.pillMuted]}>
+                        <Text style={styles.pillText}>
+                          {updateInfo?.hasUpdate ? `v${updateInfo.latestVersionName} New` : `v${appVersionInfo.versionName}`}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={styles.mutedXs}>
+                      {updateInfo?.hasUpdate
+                        ? 'A new waveJam version is ready to download and install inside the app.'
+                        : 'Download & install future waveJam updates directly inside the app.'}
+                    </Text>
+                  </View>
+                  <Pressable
+                    style={[updateInfo?.hasUpdate ? styles.btnDarkSm : styles.chipBtn, { flexShrink: 0, marginRight: 0 }]}
+                    onPress={() => handleCheckForUpdates(true)}
+                  >
+                    <Text style={updateInfo?.hasUpdate ? styles.btnDarkText : styles.chipText}>
+                      {updateChecking ? 'Checking…' : updateInfo?.hasUpdate ? 'Update' : 'Check'}
+                    </Text>
                   </Pressable>
                 </View>
               </View>
@@ -2735,6 +2887,172 @@ function WaveJamApp() {
           </View>
         </View>
       </Modal>
+      {/* In-App Software Update Modal */}
+      <Modal
+        visible={updateModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (updateState?.phase !== 'downloading' && updateState?.phase !== 'verifying') {
+            setUpdateModalOpen(false);
+          }
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.sectionHead}>
+              <View style={[styles.badgeDark, !updateInfo?.hasUpdate && { backgroundColor: COLORS.surfaceMuted }]}>
+                <Text style={[styles.badgeDarkText, !updateInfo?.hasUpdate && { color: COLORS.ink }]}>
+                  {updateInfo?.hasUpdate ? 'UPDATE AVAILABLE' : 'APP STATUS'}
+                </Text>
+              </View>
+              {updateState?.phase !== 'downloading' && updateState?.phase !== 'verifying' && (
+                <Pressable style={styles.circleIconBtnSm} onPress={() => setUpdateModalOpen(false)}>
+                  <Text style={{ color: COLORS.ink, fontWeight: '700' }}>✕</Text>
+                </Pressable>
+              )}
+            </View>
+
+            <View style={styles.updateHeroRow}>
+              <View style={styles.updateAppIcon}>
+                <PrismLogoIcon size={22} color="#ffffff" />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.cardSubTitle} numberOfLines={1}>
+                  waveJam {updateInfo?.latestVersionName ? `v${updateInfo.latestVersionName}` : `v${appVersionInfo.versionName}`}
+                </Text>
+                <Text style={styles.mutedXs}>
+                  Installed: v{appVersionInfo.versionName} (Build {appVersionInfo.versionCode})
+                  {updateInfo?.sizeBytes ? ` • ${formatBytesMb(updateInfo.sizeBytes)}` : ''}
+                </Text>
+              </View>
+            </View>
+
+            {updateInfo?.hasUpdate && (
+              <View style={styles.updateVersionStrip}>
+                <Text style={styles.monoXs}>v{updateInfo.currentVersionName}</Text>
+                <Text style={styles.mutedXs}>→</Text>
+                <Text style={[styles.monoXs, { fontWeight: '700', color: COLORS.green }]}>
+                  v{updateInfo.latestVersionName} (Build {updateInfo.latestVersionCode})
+                </Text>
+              </View>
+            )}
+
+            <View style={styles.updateNotesBox}>
+              <Text style={[styles.fieldLabel, { marginTop: 0 }]}>
+                {updateInfo?.hasUpdate ? "What's New" : 'Version Details'}
+              </Text>
+              <Text style={styles.mutedSm}>
+                {updateChecking
+                  ? 'Checking latest waveJam release…'
+                  : updateInfo?.hasUpdate
+                    ? updateInfo.notes || 'Includes latest audio sync improvements and features.'
+                    : `You are running the latest waveJam release (v${appVersionInfo.versionName}).`}
+              </Text>
+            </View>
+
+            {updateState && (
+              <View style={styles.updateProgressWrap}>
+                <View style={styles.sliderHead}>
+                  <Text style={styles.mutedXs}>
+                    {updateState.phase === 'downloading'
+                      ? `Downloading APK… ${updateState.progress}%`
+                      : updateState.phase === 'verifying'
+                        ? 'Verifying package…'
+                        : updateState.phase === 'needs_permission'
+                          ? "Enable 'Allow from this source' in Android Settings"
+                          : updateState.phase === 'permission_denied'
+                            ? 'Install permission needed — tap Install below'
+                            : updateState.phase === 'installing'
+                              ? 'Launching Android installer…'
+                              : updateState.message || 'Update status'}
+                  </Text>
+                  {Boolean(updateState.totalBytes) && updateState.phase === 'downloading' && (
+                    <Text style={styles.monoXs}>
+                      {formatBytesMb(updateState.downloadedBytes)} / {formatBytesMb(updateState.totalBytes)}
+                    </Text>
+                  )}
+                </View>
+                <View style={styles.updateProgressTrack}>
+                  <View
+                    style={[
+                      styles.updateProgressFill,
+                      { width: `${Math.max(4, Math.min(100, updateState.progress || 0))}%` },
+                    ]}
+                  />
+                </View>
+              </View>
+            )}
+
+            {updateError && (
+              <Text style={[styles.mutedSm, { color: COLORS.danger }]}>{updateError}</Text>
+            )}
+
+            <View style={[styles.rowGap, { marginTop: 4 }]}>
+              {updateState?.phase === 'downloading' || updateState?.phase === 'verifying' ? (
+                <View style={[styles.btnPrimary, { flex: 1, opacity: 0.7 }]}>
+                  <Text style={styles.btnPrimaryText}>
+                    {updateState.phase === 'verifying'
+                      ? 'Preparing Installer…'
+                      : `Downloading ${updateState.progress}%`}
+                  </Text>
+                </View>
+              ) : downloadedApkPath ? (
+                <>
+                  <Pressable
+                    style={[styles.btnSecondary, { flex: 1 }]}
+                    onPress={() => setUpdateModalOpen(false)}
+                  >
+                    <Text style={styles.btnSecondaryText}>Close</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.btnPrimary, { flex: 1.5, flexDirection: 'row', gap: 8 }]}
+                    onPress={handleInstallDownloadedApk}
+                  >
+                    <DownloadIcon size={17} color="#ffffff" />
+                    <Text style={styles.btnPrimaryText}>Install Now</Text>
+                  </Pressable>
+                </>
+              ) : updateInfo?.hasUpdate ? (
+                <>
+                  <Pressable
+                    style={[styles.btnSecondary, { flex: 1 }]}
+                    onPress={() => setUpdateModalOpen(false)}
+                  >
+                    <Text style={styles.btnSecondaryText}>Later</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.btnPrimary, { flex: 1.6, flexDirection: 'row', gap: 8 }]}
+                    onPress={handleDownloadAndInstallUpdate}
+                  >
+                    <DownloadIcon size={17} color="#ffffff" />
+                    <Text style={styles.btnPrimaryText}>Download &amp; Install</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <>
+                  <Pressable
+                    style={[styles.btnSecondary, { flex: 1 }]}
+                    onPress={() => setUpdateModalOpen(false)}
+                  >
+                    <Text style={styles.btnSecondaryText}>Close</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.btnPrimary, { flex: 1.3 }]}
+                    disabled={updateChecking}
+                    onPress={() => handleCheckForUpdates(false)}
+                  >
+                    <Text style={styles.btnPrimaryText}>
+                      {updateChecking ? 'Checking…' : 'Check Again'}
+                    </Text>
+                  </Pressable>
+                </>
+              )}
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       {/* Global Screen Reaction Overlay matching browser floatUpGlobal */}
       <View pointerEvents="none" style={styles.globalReactionOverlay}>
         {globalBursts.map((b) => (
@@ -2796,6 +3114,77 @@ const styles = StyleSheet.create({
   pillMuted: { backgroundColor: COLORS.surface },
   pillText: { fontSize: 12, fontWeight: '600', color: COLORS.ink },
   dot: { width: 7, height: 7, borderRadius: 4 },
+  updateHeaderPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: COLORS.ink,
+  },
+  updateHeaderPillText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#ffffff',
+  },
+  serverUpdateRow: {
+    marginTop: 6,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  updateHeroRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  updateAppIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 13,
+    backgroundColor: '#141416',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  updateVersionStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  updateNotesBox: {
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 4,
+  },
+  updateProgressWrap: {
+    gap: 6,
+  },
+  updateProgressTrack: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#e2e0d8',
+    overflow: 'hidden',
+  },
+  updateProgressFill: {
+    height: '100%',
+    borderRadius: 4,
+    backgroundColor: COLORS.ink,
+  },
   serverBar: {
     marginHorizontal: 14,
     marginBottom: 8,

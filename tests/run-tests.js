@@ -1483,4 +1483,35 @@ await test('Server shares active browser cushion via room:target-latency so Andr
   }
 });
 
+await test('Server exposes /api/app/latest, /download/waveJam.apk redirect, and homepage APK download controls', async () => {
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+
+  try {
+    const apiRes = await fetch(`http://127.0.0.1:${addr.port}/api/app/latest`);
+    assert.equal(apiRes.status, 200);
+    const data = await apiRes.json();
+    assert.equal(data.ok, true);
+    assert.ok(Number.isFinite(data.versionCode) && data.versionCode >= 19);
+    assert.ok(typeof data.versionName === 'string' && data.versionName.length > 0);
+    assert.equal(data.downloadPath, '/download/waveJam.apk');
+    assert.ok(String(data.downloadUrl).includes('waveJam'));
+
+    const dlRes = await fetch(`http://127.0.0.1:${addr.port}/download/waveJam.apk`, { redirect: 'manual' });
+    assert.ok(dlRes.status === 302 || dlRes.status === 200);
+    if (dlRes.status === 302) {
+      assert.ok(String(dlRes.headers.get('location') || '').includes('waveJam'));
+    }
+
+    const html = fs.readFileSync(path.resolve('public/index.html'), 'utf8');
+    assert.match(html, /id="homeDownloadHeroBtn"/);
+    assert.match(html, /id="homeDownloadApkBtn"/);
+    assert.match(html, /id="homeAppVersionBadge"/);
+    assert.match(html, /id="joinDownloadApkBtn"/);
+    assert.match(html, /href="\/download\/waveJam\.apk"/);
+  } finally {
+    await srv.close();
+  }
+});
+
 console.log(`\nSummary: ${passed} tests passed.\n`);

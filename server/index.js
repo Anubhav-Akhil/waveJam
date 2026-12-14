@@ -12,6 +12,14 @@ import { attachWebSocketServer } from './ws.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
+const MOBILE_VERSION_FILE = path.resolve(__dirname, '../mobileApp/version.json');
+const LOCAL_APK_FILE = path.resolve(PUBLIC_DIR, 'downloads/waveJam-android.apk');
+const DEFAULT_RELEASE_MANIFEST_URL =
+  process.env.WAVEJAM_RELEASE_MANIFEST_URL ||
+  'https://github.com/Anubhav-Akhil/waveJam/releases/latest/download/waveJam-release.json';
+const DEFAULT_APK_DOWNLOAD_URL =
+  process.env.WAVEJAM_APK_DOWNLOAD_URL ||
+  'https://github.com/Anubhav-Akhil/waveJam/releases/latest/download/waveJam-android.apk';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -21,8 +29,83 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.apk': 'application/vnd.android.package-archive',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
+
+function readLocalAppVersionFallback() {
+  try {
+    if (fs.existsSync(MOBILE_VERSION_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(MOBILE_VERSION_FILE, 'utf8'));
+      const code = Number(parsed?.versionCode);
+      const name = String(parsed?.versionName || '').trim();
+      if (Number.isFinite(code) && code > 0 && name) {
+        return {
+          versionCode: code,
+          versionName: name,
+          notes: String(parsed?.notes || '').trim(),
+        };
+      }
+    }
+  } catch {
+    // ignore invalid local version file
+  }
+  return {
+    versionCode: 19,
+    versionName: '1.0.19',
+    notes: 'WaveJam Android app with Offline Hotspot & Online Anywhere audio sync.',
+  };
+}
+
+let cachedAppRelease = null;
+let cachedAppReleaseAt = 0;
+
+async function getLatestAppRelease({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && cachedAppRelease && now - cachedAppReleaseAt < 5 * 60 * 1000) {
+    return cachedAppRelease;
+  }
+  const fallback = readLocalAppVersionFallback();
+  let nextRelease = {
+    versionCode: fallback.versionCode,
+    versionName: fallback.versionName,
+    downloadUrl: DEFAULT_APK_DOWNLOAD_URL,
+    sizeBytes: null,
+    publishedAt: null,
+    notes: fallback.notes,
+    source: 'fallback',
+  };
+
+  try {
+    const res = await fetch(DEFAULT_RELEASE_MANIFEST_URL, {
+      redirect: 'follow',
+      headers: { Accept: 'application/json', 'User-Agent': 'waveJam-Server' },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      const remoteCode = Number(json?.versionCode);
+      const remoteName = String(json?.versionName || '').trim();
+      if (Number.isFinite(remoteCode) && remoteCode > 0 && remoteName) {
+        nextRelease = {
+          versionCode: remoteCode,
+          versionName: remoteName,
+          downloadUrl: String(json?.downloadUrl || DEFAULT_APK_DOWNLOAD_URL),
+          sizeBytes: Number.isFinite(Number(json?.sizeBytes)) ? Number(json.sizeBytes) : null,
+          publishedAt: json?.publishedAt ? String(json.publishedAt) : null,
+          notes: String(json?.notes || fallback.notes),
+          source: 'github-release',
+        };
+      }
+    }
+  } catch {
+    // Keep fallback metadata cleanly when offline or pre-release
+  }
+
+  cachedAppRelease = nextRelease;
+  cachedAppReleaseAt = now;
+  return nextRelease;
+}
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
@@ -164,6 +247,45 @@ export function createWaveJamServer({ port = Number(process.env.PORT) || 3000, s
 
     if (reqUrl.pathname === '/api/health') {
       sendJson(res, 200, { ok: true, ...roomManager.getSummary() });
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/app/latest') {
+      const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
+      const rel = await getLatestAppRelease({ forceRefresh });
+      sendJson(res, 200, {
+        ok: true,
+        available: true,
+        versionCode: rel.versionCode,
+        versionName: rel.versionName,
+        downloadPath: '/download/waveJam.apk',
+        downloadUrl: rel.downloadUrl,
+        sizeBytes: rel.sizeBytes,
+        publishedAt: rel.publishedAt,
+        notes: rel.notes,
+        source: rel.source,
+      });
+      return;
+    }
+
+    if (reqUrl.pathname === '/download/waveJam.apk') {
+      if (fs.existsSync(LOCAL_APK_FILE)) {
+        const st = fs.statSync(LOCAL_APK_FILE);
+        res.writeHead(200, {
+          'Content-Type': MIME_TYPES['.apk'],
+          'Content-Length': st.size,
+          'Content-Disposition': 'attachment; filename="waveJam-android.apk"',
+          'Cache-Control': 'no-store',
+        });
+        fs.createReadStream(LOCAL_APK_FILE).pipe(res);
+        return;
+      }
+      const rel = await getLatestAppRelease();
+      res.writeHead(302, {
+        Location: rel.downloadUrl || DEFAULT_APK_DOWNLOAD_URL,
+        'Cache-Control': 'no-store',
+      });
+      res.end();
       return;
     }
 

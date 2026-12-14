@@ -1,5 +1,5 @@
 import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
-import { OfflineFileItem, OfflineIpInfo } from '../types/jam';
+import { AppUpdateInfo, OfflineFileItem, OfflineIpInfo } from '../types/jam';
 
 const NativeBridge = NativeModules.WaveJamNative;
 const emitter = NativeBridge ? new NativeEventEmitter(NativeBridge) : null;
@@ -245,5 +245,44 @@ export const WaveJamNative = {
 
   setHostFileMonitor(enabled: boolean) {
     NativeBridge?.setHostFileMonitor(enabled);
+  },
+
+  async getAppVersionInfo(): Promise<{
+    versionCode: number;
+    versionName: string;
+    packageName: string;
+    canInstall: boolean;
+  }> {
+    if (!NativeBridge?.getAppVersionInfo) {
+      return {
+        versionCode: 19,
+        versionName: '1.0.19',
+        packageName: 'com.wavejammobile',
+        canInstall: true,
+      };
+    }
+    return NativeBridge.getAppVersionInfo();
+  },
+
+  async checkAppUpdate(serverUrl: string, forceRefresh = false): Promise<AppUpdateInfo | null> {
+    if (!NativeBridge?.checkAppUpdate) return null;
+    return NativeBridge.checkAppUpdate(serverUrl, forceRefresh);
+  },
+
+  async downloadAndInstallUpdate(
+    downloadUrl: string,
+    versionName: string,
+  ): Promise<{ status: string; filePath: string }> {
+    if (!NativeBridge?.downloadAndInstallUpdate) {
+      throw new Error('In-app APK updater requires native Android build');
+    }
+    return NativeBridge.downloadAndInstallUpdate(downloadUrl, versionName);
+  },
+
+  async installDownloadedUpdate(filePath: string): Promise<{ status: string; filePath: string }> {
+    if (!NativeBridge?.installDownloadedUpdate) {
+      throw new Error('In-app APK installer requires native Android build');
+    }
+    return NativeBridge.installDownloadedUpdate(filePath);
   },
 };

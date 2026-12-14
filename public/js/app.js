@@ -1176,6 +1176,39 @@ function fmtTime(sec) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+async function fetchAppReleaseInfo() {
+  try {
+    const res = await fetch(`${getServerBase()}/api/app/latest`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data?.ok) return;
+    const verLabel = data.versionName ? `v${data.versionName}` : 'Latest';
+    const homeVer = $('homeAppVersionBadge');
+    const joinVer = $('joinAppVersionBadge');
+    const sizeMeta = $('homeAppSizeMeta');
+    const notesEl = $('homeAppNotes');
+    const homeBtn = $('homeDownloadApkBtn');
+    const heroBtn = $('homeDownloadHeroBtn');
+    const joinBtn = $('joinDownloadApkBtn');
+
+    if (homeVer) homeVer.textContent = `${verLabel} • Latest`;
+    if (joinVer) joinVer.textContent = verLabel;
+    if (sizeMeta && Number.isFinite(Number(data.sizeBytes)) && data.sizeBytes > 0) {
+      const mb = (Number(data.sizeBytes) / (1024 * 1024)).toFixed(1);
+      sizeMeta.textContent = `APK • ${mb} MB`;
+    }
+    if (notesEl && data.notes) {
+      notesEl.textContent = `Latest release notes: ${String(data.notes)}`;
+    }
+    const href = data.downloadPath || '/download/waveJam.apk';
+    if (homeBtn) homeBtn.setAttribute('href', href);
+    if (heroBtn) heroBtn.setAttribute('href', href);
+    if (joinBtn) joinBtn.setAttribute('href', href);
+  } catch {
+    // keep default download fallback cleanly
+  }
+}
+
 // QR, Network Discovery & Two-Option Mode (Same Wi-Fi vs Online Anywhere)
 async function fetchOnlineStatus() {
   try {
@@ -2106,6 +2139,7 @@ $('modalCopyBtn').addEventListener('click', (e) => copyShareLink(e.currentTarget
   $('chatLog').innerHTML = '<div class="chat-empty">Say hello to everyone in the jam!</div>';
   connectWebSocket();
   fetchOnlineStatus();
+  fetchAppReleaseInfo();
 
   // Keep mobile browsers connected & AudioContext alive across screen locks / Wi-Fi shifts
   const wakeResume = () => {

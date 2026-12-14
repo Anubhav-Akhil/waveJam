@@ -638,6 +638,100 @@ body.theme-receiver .mobile-lobby-bar {
   line-height: 1.5;
 }
 
+.app-dl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-decoration: none;
+}
+
+.app-download-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(240px, 0.85fr);
+  gap: 20px;
+  align-items: center;
+  padding: 24px 28px;
+  margin-top: 16px;
+}
+
+.app-download-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.app-download-info h3 {
+  margin: 0 0 8px;
+  font-size: 1.4rem;
+  font-weight: 300;
+  letter-spacing: -0.02em;
+}
+
+.app-download-info h3 strong { font-weight: 700; }
+
+.app-download-info p {
+  margin: 0 0 12px;
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.app-feature-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.app-download-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.app-dl-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  text-decoration: none;
+  width: 100%;
+}
+
+.join-app-banner {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.join-app-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.join-app-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 0.9rem;
+}
+
 .lobby-two-col {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(260px, 0.9fr);
@@ -2031,6 +2125,7 @@ body.theme-receiver .receiver-mini-dock {
 @media (max-width: 960px) {
   .lobby-grid,
   .landing-hero-card,
+  .app-download-card,
   .room-layout { grid-template-columns: 1fr; }
   .lobby-two-col { grid-template-columns: minmax(0, 1.18fr) minmax(220px, 0.88fr); }
   .roster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -2067,7 +2162,8 @@ body.theme-receiver .receiver-mini-dock {
       max(12px, env(safe-area-inset-left));
   }
   .card { padding: 16px; border-radius: 18px; }
-  .landing-hero-card { padding: 18px; }
+  .landing-hero-card,
+  .app-download-card { padding: 18px; }
   .arvo-card-shelf { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .arvo-mix-card { aspect-ratio: auto; min-height: 132px; padding: 12px; }
   .arvo-art-disc { width: 48px; height: 48px; font-size: 1.25rem; }

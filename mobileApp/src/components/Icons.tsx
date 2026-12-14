@@ -149,3 +149,23 @@ export function PauseIcon({ size = 18, color = '#ffffff' }: IconProps) {
     </Svg>
   );
 }
+
+export function DownloadIcon({ size = 18, color = '#121212' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <Path d="M7 10l5 5 5-5" />
+      <Line x1="12" y1="15" x2="12" y2="3" />
+    </Svg>
+  );
+}
+
+export function UpdateArrowIcon({ size = 15, color = '#ffffff' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">
+      <Circle cx="12" cy="12" r="9" />
+      <Path d="M12 16V8" />
+      <Path d="M8.5 11.5L12 8l3.5 3.5" />
+    </Svg>
+  );
+}
