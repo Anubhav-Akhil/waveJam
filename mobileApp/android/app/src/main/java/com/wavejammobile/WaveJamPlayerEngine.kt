@@ -753,21 +753,21 @@ class WaveJamPlayerEngine(
       else -> 160.0
     }
     val requestedOffsetMs = when {
-      isOfflineLive -> max(20.0, targetLatencyMs + deviceTrimMs)
+      isOfflineLive -> max(16.0, targetLatencyMs + deviceTrimMs)
       isOfflineFile -> max(75.0, targetLatencyMs + deviceTrimMs)
       else -> max(60.0, targetLatencyMs + deviceTrimMs)
     }
-    val minFeasibleOffsetMs = hwDelayMs + (if (isOfflineLive) 2.0 else 8.0)
+    val minFeasibleOffsetMs = hwDelayMs + (if (isOfflineLive) 1.5 else 8.0)
     var effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
-    var desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 2.0 else 6.0))
+    var desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 1.5 else 6.0))
     latestAutoCushionMs = autoCushionMs
 
-    // Require healthy buffered hysteresis (~25% of target, min 10ms) after underrun so playback never crackles on resume
+    // Require healthy buffered hysteresis (~25% of target, min 8.5ms) after underrun so playback never crackles on resume
     if (wasUnderrun || currPacket == null) {
       val bufferedMs = computeBufferedMs()
       latestBufferedMs = bufferedMs
       val minResumeMs = if (isOfflineLive) {
-        if (wasUnderrun) min(28.0, max(10.0, requestedOffsetMs * 0.25) + autoCushionMs * 0.2) else 4.0
+        if (wasUnderrun) min(28.0, max(8.5, requestedOffsetMs * 0.25) + autoCushionMs * 0.2) else 4.0
       } else {
         min(45.0, 20.0 + autoCushionMs * 0.15)
       }
@@ -797,7 +797,7 @@ class WaveJamPlayerEngine(
         autoCushionMs = min(maxAutoCushion, autoCushionMs + bump)
         latestAutoCushionMs = autoCushionMs
         effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
-        desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 2.0 else 6.0))
+        desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 1.5 else 6.0))
       }
 
       // Drop stale packets ONLY while newer packets exist in queue — never wipe queue empty!
