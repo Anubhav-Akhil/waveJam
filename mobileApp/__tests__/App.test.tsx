@@ -25,7 +25,7 @@ import {
 } from '../src/components/Icons';
 import { QrCodeSvg } from '../src/components/QrCodeSvg';
 import { TouchSlider } from '../src/components/TouchSlider';
-import { normalizeServerUrl, parseScannedQrPayload } from '../src/native/WaveJamNative';
+import { normalizeServerUrl, parseScannedQrPayload, WaveJamNative } from '../src/native/WaveJamNative';
 
 jest.setTimeout(15000);
 
@@ -160,4 +160,74 @@ test('App switches cleanly between Online Anywhere and Offline Hotspot / Wi-Fi i
   await ReactTestRenderer.act(async () => {
     tree?.unmount();
   });
+});
+
+test('App surfaces available update in header and prominently at top of Home without overflow', async () => {
+  const prevAvailable = WaveJamNative.isAvailable;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const origConnect = WaveJamNative.connect;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 20,
+    versionName: '1.0.20',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue({
+    ok: true,
+    hasUpdate: true,
+    currentVersionCode: 20,
+    currentVersionName: '1.0.20',
+    latestVersionCode: 21,
+    latestVersionName: '1.0.21',
+    downloadUrl: 'https://github.com/Anubhav-Akhil/waveJam/releases/latest/download/waveJam-android.apk',
+    sizeBytes: 31075421,
+    notes: 'Header overflow & Home update visibility fix',
+    publishedAt: '2026-12-14T17:00:00Z',
+    canInstall: true,
+  });
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+
+    const dump = JSON.stringify(tree!.toJSON());
+    expect(dump).toContain('v1.0.21');
+    expect(dump).toContain('UPDATE AVAILABLE');
+
+    // Dismiss auto modal via "Later" and switch to "Home" tab to inspect Home App Updates card
+    const pressByText = (text: string) => {
+      const labelNode = tree!.root.findAll((n) => n.props?.children === text)[0];
+      let cur: any = labelNode;
+      while (cur && typeof cur.props?.onPress !== 'function') cur = cur.parent;
+      return cur;
+    };
+    await ReactTestRenderer.act(async () => {
+      pressByText('Later').props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      pressByText('Home').props.onPress();
+    });
+
+    const homeDump = JSON.stringify(tree!.toJSON());
+    expect(homeDump).toContain('App Updates');
+    expect(homeDump).toContain('v1.0.21 New');
+    expect(homeDump.indexOf('App Updates')).toBeLessThan(homeDump.indexOf('MOBILE ANDROID STUDIO'));
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
+    WaveJamNative.connect = origConnect;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
 });

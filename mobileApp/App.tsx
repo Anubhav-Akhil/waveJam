@@ -1,6 +1,7 @@
 import React, { ComponentRef, useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  AppState,
   BackHandler,
   Modal,
   Platform,
@@ -277,6 +278,10 @@ function WaveJamApp() {
   const hostCodecRef = useRef('auto');
   const hostFileSpeakerRef = useRef(true);
   const serverUrlRef = useRef(DEFAULT_SERVER_URL);
+  const updateInfoRef = useRef<AppUpdateInfo | null>(null);
+  const updateCheckInFlightRef = useRef(false);
+  const lastUpdateAttemptRef = useRef(0);
+  const autoPromptedVersionRef = useRef(0);
   const pendingConnectActionRef = useRef<
     | {
         kind: 'create';
@@ -318,9 +323,39 @@ function WaveJamApp() {
   useEffect(() => {
     hostFileSpeakerRef.current = hostFileSpeaker;
   }, [hostFileSpeaker]);
+  useEffect(() => {
+    updateInfoRef.current = updateInfo;
+  }, [updateInfo]);
 
   const showToast = (text: string, kind: 'error' | 'info' = 'error') => {
     setBanner({ text, kind });
+  };
+
+  const runSilentUpdateCheck = async (targetUrl: string, force = false) => {
+    if (!WaveJamNative.isAvailable || updateCheckInFlightRef.current) return;
+    updateCheckInFlightRef.current = true;
+    lastUpdateAttemptRef.current = Date.now();
+    if (!updateInfoRef.current) setUpdateChecking(true);
+    try {
+      const info = await WaveJamNative.checkAppUpdate(targetUrl, force);
+      if (!info) return;
+      setUpdateInfo(info);
+      updateInfoRef.current = info;
+      setUpdateError(null);
+      if (
+        info.hasUpdate &&
+        !roomRef.current &&
+        autoPromptedVersionRef.current < info.latestVersionCode
+      ) {
+        autoPromptedVersionRef.current = info.latestVersionCode;
+        setUpdateModalOpen(true);
+      }
+    } catch {
+      // Transient launch network failure is retried automatically when online or returning to foreground
+    } finally {
+      updateCheckInFlightRef.current = false;
+      setUpdateChecking(false);
+    }
   };
 
   useEffect(() => {
@@ -359,15 +394,7 @@ function WaveJamApp() {
             setAppVersionInfo({ versionCode: ver.versionCode, versionName: ver.versionName });
           })
           .catch(() => {});
-        WaveJamNative.checkAppUpdate(cleanUrl, false)
-          .then((info) => {
-            if (!mounted || !info) return;
-            setUpdateInfo(info);
-            if (info.hasUpdate && !roomRef.current) {
-              setUpdateModalOpen(true);
-            }
-          })
-          .catch(() => {});
+        runSilentUpdateCheck(cleanUrl, false);
       } else {
         setConnStatus('disconnected');
         setConnText('Android Native Required');
@@ -639,6 +666,28 @@ function WaveJamApp() {
   }, []);
 
   useEffect(() => {
+    if (!WaveJamNative.isAvailable) return;
+    if (
+      !updateInfoRef.current &&
+      Date.now() - lastUpdateAttemptRef.current > 4000 &&
+      ((netMode === 'online' && connStatus === 'connected') || lobbyTab === 'home')
+    ) {
+      runSilentUpdateCheck(serverUrlRef.current, false);
+    }
+  }, [connStatus, netMode, lobbyTab]);
+
+  useEffect(() => {
+    if (!WaveJamNative.isAvailable || !AppState?.addEventListener) return;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') return;
+      if (!updateInfoRef.current || Date.now() - lastUpdateAttemptRef.current > 5 * 60_000) {
+        runSilentUpdateCheck(serverUrlRef.current, false);
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
       if (qrModalOpen) {
         setQrModalOpen(false);
@@ -763,6 +812,13 @@ function WaveJamApp() {
       const info = await WaveJamNative.checkAppUpdate(serverUrlRef.current, true);
       if (info) {
         setUpdateInfo(info);
+        updateInfoRef.current = info;
+        if (info.hasUpdate) {
+          autoPromptedVersionRef.current = Math.max(
+            autoPromptedVersionRef.current,
+            info.latestVersionCode,
+          );
+        }
       } else {
         setUpdateError('Update check is only available in the installed Android app.');
       }
@@ -1206,9 +1262,9 @@ function WaveJamApp() {
       <View style={styles.topbar}>
         <View style={styles.brand}>
           <View style={styles.brandBadge}>
-            <PrismLogoIcon size={18} color="#ffffff" />
+            <PrismLogoIcon size={17} color="#ffffff" />
           </View>
-          <Text style={styles.brandText}>
+          <Text style={styles.brandText} numberOfLines={1}>
             <Text style={styles.fwLight}>wave</Text>
             <Text style={styles.fwBold}>Jam</Text>
           </Text>
@@ -1219,6 +1275,8 @@ function WaveJamApp() {
             onPress={() => setShowServerConfig((v) => !v)}
             style={[
               styles.pill,
+              styles.pillHeaderCompact,
+              { maxWidth: 132, flexShrink: 1 },
               connStatus === 'connected'
                 ? styles.pillGreen
                 : connStatus === 'connecting'
@@ -1239,12 +1297,16 @@ function WaveJamApp() {
                 },
               ]}
             />
-            <Text style={styles.pillText}>{connText}</Text>
+            <Text style={[styles.pillText, { flexShrink: 1 }]} numberOfLines={1} ellipsizeMode="tail">
+              {connText}
+            </Text>
           </Pressable>
 
           {rttMs !== null && (
-            <View style={[styles.pill, styles.pillMuted]}>
-              <Text style={styles.monoXs}>{rttMs}ms</Text>
+            <View style={[styles.pill, styles.pillHeaderCompact, styles.pillMuted, { flexShrink: 0 }]}>
+              <Text style={styles.monoXs} numberOfLines={1}>
+                {rttMs}ms
+              </Text>
             </View>
           )}
 
@@ -1254,8 +1316,10 @@ function WaveJamApp() {
               onPress={() => setUpdateModalOpen(true)}
               accessibilityLabel="App update available"
             >
-              <UpdateArrowIcon size={14} color="#ffffff" />
-              <Text style={styles.updateHeaderPillText}>v{updateInfo.latestVersionName}</Text>
+              <UpdateArrowIcon size={13} color="#ffffff" />
+              <Text style={styles.updateHeaderPillText} numberOfLines={1}>
+                v{updateInfo.latestVersionName}
+              </Text>
             </Pressable>
           )}
         </View>
@@ -1322,12 +1386,16 @@ function WaveJamApp() {
           )}
 
           <View style={styles.serverUpdateRow}>
-            <Text style={styles.mutedXs}>
+            <Text style={[styles.mutedXs, { flex: 1, minWidth: 135, flexShrink: 1 }]}>
               App v{appVersionInfo.versionName} •{' '}
               {updateInfo?.hasUpdate ? `Update v${updateInfo.latestVersionName} ready` : 'Up to date'}
             </Text>
             <Pressable
-              style={[styles.chipBtn, updateInfo?.hasUpdate && styles.chipBtnActive, { marginRight: 0 }]}
+              style={[
+                styles.chipBtn,
+                updateInfo?.hasUpdate && styles.chipBtnActive,
+                { flexShrink: 0, marginRight: 0 },
+              ]}
               onPress={() => handleCheckForUpdates(true)}
             >
               <Text style={[styles.chipText, updateInfo?.hasUpdate && styles.chipTextActive]}>
@@ -1375,81 +1443,101 @@ function WaveJamApp() {
             ))}
           </View>
 
-          {lobbyTab === 'home' && (
-            <View style={styles.stack}>
-              <View style={styles.heroBlock}>
-                <Text style={styles.heroTitle}>
-                  <Text style={styles.fwBold}>Elevate </Text>Every{'\n'}Moment With{' '}
-                  <Text style={styles.fwBold}>Music</Text>
-                </Text>
-                <Text style={styles.heroSub}>
-                  Capture Spotify, YouTube Music, offline songs, or mic on Android and play tightly synced Online Anywhere or Offline on Hotspot.
-                </Text>
-              </View>
-
-              <View style={styles.card}>
-                <View style={styles.badgeOutline}>
-                  <Text style={styles.badgeOutlineText}>MOBILE ANDROID STUDIO</Text>
-                </View>
-                <Text style={styles.cardTitle}>Stream online anywhere or offline via Hotspot</Text>
-                <Text style={styles.mutedText}>
-                  Built with native AudioTrack sub-millisecond clock lock. Choose Online Anywhere or Offline Hotspot / Wi-Fi inside Broadcast and Join Room.
-                </Text>
-                <View style={styles.rowGap}>
-                  <Pressable
-                    style={[styles.btnPrimary, { flex: 1 }]}
-                    onPress={() => {
-                      setLobbyTab('broadcast');
-                      if (netMode === 'offline') refreshOfflineIps();
-                    }}
-                  >
-                    <Text style={styles.btnPrimaryText}>Broadcast</Text>
-                  </Pressable>
-                  <Pressable
-                    style={[styles.btnSecondary, { flex: 1 }]}
-                    onPress={() => {
-                      setLobbyTab('join');
-                      if (netMode === 'offline') {
-                        refreshOfflineIps();
-                        WaveJamNative.startOfflineDiscovery();
-                      }
-                    }}
-                  >
-                    <Text style={styles.btnSecondaryText}>Join Room</Text>
-                  </Pressable>
-                </View>
-              </View>
-
-              {/* In-App Version & Auto-Update Card */}
-              <View style={styles.card}>
+          {lobbyTab === 'home' && (() => {
+            const appUpdatesCard = (
+              <View style={[styles.card, updateInfo?.hasUpdate && styles.updateReadyCard]}>
                 <View style={styles.sectionHead}>
-                  <View style={{ flex: 1, flexShrink: 1, gap: 2 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <Text style={styles.cardSubTitle}>App Updates</Text>
-                      <View style={[styles.pill, updateInfo?.hasUpdate ? styles.pillGreen : styles.pillMuted]}>
-                        <Text style={styles.pillText}>
+                  <View style={{ flex: 1, minWidth: 0, flexShrink: 1, gap: 3 }}>
+                    <View style={styles.updateCardTitleRow}>
+                      <Text style={[styles.cardSubTitle, { flexShrink: 1 }]} numberOfLines={1}>
+                        App Updates
+                      </Text>
+                      <View
+                        style={[
+                          styles.pill,
+                          styles.pillHeaderCompact,
+                          { flexShrink: 0 },
+                          updateInfo?.hasUpdate ? styles.pillGreen : styles.pillMuted,
+                        ]}
+                      >
+                        <Text style={styles.pillText} numberOfLines={1}>
                           {updateInfo?.hasUpdate ? `v${updateInfo.latestVersionName} New` : `v${appVersionInfo.versionName}`}
                         </Text>
                       </View>
                     </View>
                     <Text style={styles.mutedXs}>
-                      {updateInfo?.hasUpdate
-                        ? 'A new waveJam version is ready to download and install inside the app.'
-                        : 'Download & install future waveJam updates directly inside the app.'}
+                      {updateChecking
+                        ? 'Checking for the latest waveJam release…'
+                        : updateInfo?.hasUpdate
+                          ? 'A new waveJam version is ready to download and install inside the app.'
+                          : updateInfo
+                            ? 'You are running the latest installed version.'
+                            : 'Download & install future waveJam updates directly inside the app.'}
                     </Text>
                   </View>
                   <Pressable
                     style={[updateInfo?.hasUpdate ? styles.btnDarkSm : styles.chipBtn, { flexShrink: 0, marginRight: 0 }]}
                     onPress={() => handleCheckForUpdates(true)}
                   >
-                    <Text style={updateInfo?.hasUpdate ? styles.btnDarkText : styles.chipText}>
+                    <Text style={updateInfo?.hasUpdate ? styles.btnDarkText : styles.chipText} numberOfLines={1}>
                       {updateChecking ? 'Checking…' : updateInfo?.hasUpdate ? 'Update' : 'Check'}
                     </Text>
                   </Pressable>
                 </View>
               </View>
-            </View>
-          )}
+            );
+
+            return (
+              <View style={styles.stack}>
+                <View style={styles.heroBlock}>
+                  <Text style={styles.heroTitle}>
+                    <Text style={styles.fwBold}>Elevate </Text>Every{'\n'}Moment With{' '}
+                    <Text style={styles.fwBold}>Music</Text>
+                  </Text>
+                  <Text style={styles.heroSub}>
+                    Capture Spotify, YouTube Music, offline songs, or mic on Android and play tightly synced Online Anywhere or Offline on Hotspot.
+                  </Text>
+                </View>
+
+                {updateInfo?.hasUpdate && appUpdatesCard}
+
+                <View style={styles.card}>
+                  <View style={styles.badgeOutline}>
+                    <Text style={styles.badgeOutlineText}>MOBILE ANDROID STUDIO</Text>
+                  </View>
+                  <Text style={styles.cardTitle}>Stream online anywhere or offline via Hotspot</Text>
+                  <Text style={styles.mutedText}>
+                    Built with native AudioTrack sub-millisecond clock lock. Choose Online Anywhere or Offline Hotspot / Wi-Fi inside Broadcast and Join Room.
+                  </Text>
+                  <View style={styles.rowGap}>
+                    <Pressable
+                      style={[styles.btnPrimary, { flex: 1 }]}
+                      onPress={() => {
+                        setLobbyTab('broadcast');
+                        if (netMode === 'offline') refreshOfflineIps();
+                      }}
+                    >
+                      <Text style={styles.btnPrimaryText}>Broadcast</Text>
+                    </Pressable>
+                    <Pressable
+                      style={[styles.btnSecondary, { flex: 1 }]}
+                      onPress={() => {
+                        setLobbyTab('join');
+                        if (netMode === 'offline') {
+                          refreshOfflineIps();
+                          WaveJamNative.startOfflineDiscovery();
+                        }
+                      }}
+                    >
+                      <Text style={styles.btnSecondaryText}>Join Room</Text>
+                    </Pressable>
+                  </View>
+                </View>
+
+                {!updateInfo?.hasUpdate && appUpdatesCard}
+              </View>
+            );
+          })()}
 
           {lobbyTab === 'join' && (
             <View style={styles.stack}>
@@ -2900,15 +2988,25 @@ function WaveJamApp() {
         }}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, { maxHeight: '90%' }]}>
+            <ScrollView bounces={false} showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
             <View style={styles.sectionHead}>
-              <View style={[styles.badgeDark, !updateInfo?.hasUpdate && { backgroundColor: COLORS.surfaceMuted }]}>
-                <Text style={[styles.badgeDarkText, !updateInfo?.hasUpdate && { color: COLORS.ink }]}>
+              <View
+                style={[
+                  styles.badgeDark,
+                  { flexShrink: 1, maxWidth: '82%' },
+                  !updateInfo?.hasUpdate && { backgroundColor: COLORS.surfaceMuted },
+                ]}
+              >
+                <Text
+                  style={[styles.badgeDarkText, !updateInfo?.hasUpdate && { color: COLORS.ink }]}
+                  numberOfLines={1}
+                >
                   {updateInfo?.hasUpdate ? 'UPDATE AVAILABLE' : 'APP STATUS'}
                 </Text>
               </View>
               {updateState?.phase !== 'downloading' && updateState?.phase !== 'verifying' && (
-                <Pressable style={styles.circleIconBtnSm} onPress={() => setUpdateModalOpen(false)}>
+                <Pressable style={[styles.circleIconBtnSm, { flexShrink: 0 }]} onPress={() => setUpdateModalOpen(false)}>
                   <Text style={{ color: COLORS.ink, fontWeight: '700' }}>✕</Text>
                 </Pressable>
               )}
@@ -2922,7 +3020,7 @@ function WaveJamApp() {
                 <Text style={styles.cardSubTitle} numberOfLines={1}>
                   waveJam {updateInfo?.latestVersionName ? `v${updateInfo.latestVersionName}` : `v${appVersionInfo.versionName}`}
                 </Text>
-                <Text style={styles.mutedXs}>
+                <Text style={[styles.mutedXs, { flexShrink: 1 }]}>
                   Installed: v{appVersionInfo.versionName} (Build {appVersionInfo.versionCode})
                   {updateInfo?.sizeBytes ? ` • ${formatBytesMb(updateInfo.sizeBytes)}` : ''}
                 </Text>
@@ -3050,6 +3148,7 @@ function WaveJamApp() {
                 </>
               )}
             </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -3073,32 +3172,39 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
+    gap: 8,
+    paddingHorizontal: 14,
     paddingVertical: 10,
   },
   brand: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
+    flexShrink: 0,
   },
   brandBadge: {
-    width: 30,
-    height: 30,
-    borderRadius: 9,
+    width: 28,
+    height: 28,
+    borderRadius: 8,
     backgroundColor: '#141416',
     alignItems: 'center',
     justifyContent: 'center',
   },
   brandText: {
-    fontSize: 20,
+    fontSize: 18.5,
     color: COLORS.ink,
   },
   fwLight: { fontWeight: '300' },
   fwBold: { fontWeight: '700' },
   topPills: {
+    flex: 1,
+    minWidth: 0,
+    flexShrink: 1,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'flex-end',
+    gap: 5,
   },
   pill: {
     flexDirection: 'row',
@@ -3110,6 +3216,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
   },
+  pillHeaderCompact: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    gap: 5,
+  },
   pillGreen: { backgroundColor: 'rgba(20,122,67,0.12)', borderColor: 'rgba(20,122,67,0.3)' },
   pillAmber: { backgroundColor: 'rgba(168,100,0,0.12)', borderColor: 'rgba(168,100,0,0.3)' },
   pillMuted: { backgroundColor: COLORS.surface },
@@ -3118,16 +3229,29 @@ const styles = StyleSheet.create({
   updateHeaderPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
     borderRadius: 999,
     backgroundColor: COLORS.ink,
+    flexShrink: 0,
+    maxWidth: 112,
   },
   updateHeaderPillText: {
     fontSize: 11.5,
     fontWeight: '700',
     color: '#ffffff',
+  },
+  updateCardTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    minWidth: 0,
+  },
+  updateReadyCard: {
+    borderColor: 'rgba(20,122,67,0.38)',
+    borderWidth: 1.5,
   },
   serverUpdateRow: {
     marginTop: 6,
@@ -3135,9 +3259,10 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: COLORS.border,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 8,
   },
   updateHeroRow: {
     flexDirection: 'row',
@@ -3213,8 +3338,8 @@ const styles = StyleSheet.create({
   bannerInfo: { backgroundColor: '#e9f2fe', borderWidth: 1, borderColor: '#b9d6fd' },
   bannerText: { flex: 1, color: COLORS.ink, fontSize: 13, fontWeight: '500' },
   bannerClose: { color: COLORS.ink, fontWeight: '700', fontSize: 15 },
-  scrollPad: { paddingHorizontal: 14, paddingTop: 4, gap: 14 },
-  stack: { gap: 14 },
+  scrollPad: { paddingHorizontal: 14, paddingTop: 4, gap: 12 },
+  stack: { gap: 12 },
   stackSm: { gap: 10 },
   switcher: {
     flexDirection: 'row',
@@ -3235,16 +3360,16 @@ const styles = StyleSheet.create({
   },
   switchText: { fontSize: 13, fontWeight: '600', color: COLORS.muted },
   switchTextActive: { color: '#ffffff' },
-  heroBlock: { paddingVertical: 10, alignItems: 'center' },
-  heroTitle: { fontSize: 30, textAlign: 'center', color: COLORS.ink, lineHeight: 36 },
-  heroSub: { marginTop: 8, textAlign: 'center', color: COLORS.muted, fontSize: 14, lineHeight: 20 },
+  heroBlock: { paddingVertical: 4, alignItems: 'center' },
+  heroTitle: { fontSize: 27, textAlign: 'center', color: COLORS.ink, lineHeight: 33 },
+  heroSub: { marginTop: 6, textAlign: 'center', color: COLORS.muted, fontSize: 13.5, lineHeight: 19 },
   card: {
     backgroundColor: COLORS.surface,
     borderRadius: 22,
-    padding: 16,
+    padding: 15,
     borderWidth: 1,
     borderColor: COLORS.border,
-    gap: 10,
+    gap: 9,
   },
   cardTitle: { fontSize: 20, fontWeight: '700', color: COLORS.ink },
   cardSubTitle: { fontSize: 16, fontWeight: '700', color: COLORS.ink },

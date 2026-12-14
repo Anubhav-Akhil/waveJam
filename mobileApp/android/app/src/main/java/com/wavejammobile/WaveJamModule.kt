@@ -47,6 +47,8 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
     const val PREF_OFFLINE_FOLDER_URI = "wavejam_offline_folder_uri"
     private const val DEFAULT_RELEASE_MANIFEST_URL =
       "https://github.com/Anubhav-Akhil/waveJam/releases/latest/download/waveJam-release.json"
+    private const val DEFAULT_GITHUB_API_RELEASE_URL =
+      "https://api.github.com/repos/Anubhav-Akhil/waveJam/releases/latest"
     private const val DEFAULT_APK_DOWNLOAD_URL =
       "https://github.com/Anubhav-Akhil/waveJam/releases/latest/download/waveJam-android.apk"
   }
@@ -60,6 +62,15 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   private var pendingSysCodec: String = "adpcm"
   private var pendingSysOnline: Boolean = true
   private val downloadingUpdate = AtomicBoolean(false)
+  private val manifestHttpClient by lazy {
+    OkHttpClient.Builder()
+      .followRedirects(true)
+      .followSslRedirects(true)
+      .retryOnConnectionFailure(true)
+      .connectTimeout(8, TimeUnit.SECONDS)
+      .readTimeout(10, TimeUnit.SECONDS)
+      .build()
+  }
   private val updateHttpClient by lazy {
     OkHttpClient.Builder()
       .followRedirects(true)
@@ -712,15 +723,49 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
       val req = Request.Builder()
         .url(url)
         .header("Accept", "application/json")
+        .header("Cache-Control", "no-cache")
         .header("User-Agent", "waveJam-Android")
         .build()
-      updateHttpClient.newCall(req).execute().use { resp ->
+      manifestHttpClient.newCall(req).execute().use { resp ->
         if (!resp.isSuccessful) return null
         val raw = resp.body?.string() ?: return null
         JSONObject(raw)
       }
     } catch (_: Exception) {
       null
+    }
+  }
+
+  private fun fetchGitHubApiReleaseFallback(): JSONObject? {
+    val apiObj = fetchReleaseJson(DEFAULT_GITHUB_API_RELEASE_URL) ?: return null
+    val tag = apiObj.optString("tag_name", "").trim()
+    val cleanVer = tag.removePrefix("v").removePrefix("V")
+    val match = Regex("(\\d+)\\s*$").find(cleanVer) ?: return null
+    val verCode = match.groupValues[1].toLongOrNull() ?: return null
+    var dlUrl = DEFAULT_APK_DOWNLOAD_URL
+    var apkSize: Long? = null
+    val assets = apiObj.optJSONArray("assets")
+    if (assets != null) {
+      for (i in 0 until assets.length()) {
+        val asset = assets.optJSONObject(i) ?: continue
+        val aName = asset.optString("name", "")
+        if (aName.endsWith(".apk", ignoreCase = true)) {
+          val u = asset.optString("browser_download_url", "").trim()
+          if (u.startsWith("https://", ignoreCase = true)) dlUrl = u
+          val sz = asset.optLong("size", 0L)
+          if (sz > 0L) apkSize = sz
+          break
+        }
+      }
+    }
+    return JSONObject().apply {
+      put("versionCode", verCode)
+      put("versionName", cleanVer.ifBlank { "1.0.$verCode" })
+      put("downloadUrl", dlUrl)
+      if (apkSize != null) put("sizeBytes", apkSize)
+      put("notes", apiObj.optString("body", "").ifBlank { apiObj.optString("name", "Performance & sync improvements") })
+      put("publishedAt", apiObj.optString("published_at", ""))
+      put("source", "github-api")
     }
   }
 
@@ -778,77 +823,96 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   @ReactMethod
   fun checkAppUpdate(serverUrl: String, forceRefresh: Boolean, promise: Promise) {
     Thread({
-      val (curCode, curName) = getInstalledVersionPair()
-      val cleanServer = serverUrl.trim().trimEnd('/')
-      var bestJson: JSONObject? = null
-      var bestBase = ""
+      try {
+        val (curCode, curName) = getInstalledVersionPair()
+        val cleanServer = serverUrl.trim().trimEnd('/')
+        val isUsableHttp = cleanServer.startsWith("https://", ignoreCase = true) ||
+          (cleanServer.startsWith("http://", ignoreCase = true) && !cleanServer.contains("127.0.0.1"))
 
-      val isUsableHttp = cleanServer.startsWith("https://", ignoreCase = true) ||
-        (cleanServer.startsWith("http://", ignoreCase = true) && !cleanServer.contains("127.0.0.1"))
+        @Volatile var serverJson: JSONObject? = null
+        @Volatile var ghJson: JSONObject? = null
 
-      if (isUsableHttp) {
-        val qs = if (forceRefresh) "?refresh=1" else ""
-        val serverJson = fetchReleaseJson("$cleanServer/api/app/latest$qs")
-        if (serverJson != null && serverJson.optLong("versionCode", 0L) > 0L) {
-          bestJson = serverJson
-          bestBase = cleanServer
-        }
-      }
+        val serverThread = if (isUsableHttp) {
+          Thread({
+            val qs = "?refresh=1"
+            val parsed = fetchReleaseJson("$cleanServer/api/app/latest$qs")
+            if (parsed != null && parsed.optLong("versionCode", 0L) > 0L) {
+              serverJson = parsed
+            }
+          }, "WaveJamUpdateSrv").apply { start() }
+        } else null
 
-      val needGitHubCheck = bestJson == null || forceRefresh || bestJson.optString("source") == "fallback"
-      if (needGitHubCheck) {
-        val ghUrl = if (forceRefresh) {
-          "$DEFAULT_RELEASE_MANIFEST_URL?t=${System.currentTimeMillis()}"
-        } else {
-          DEFAULT_RELEASE_MANIFEST_URL
-        }
-        val ghJson = fetchReleaseJson(ghUrl)
-        if (ghJson != null) {
-          val ghCode = ghJson.optLong("versionCode", 0L)
-          val prevCode = bestJson?.optLong("versionCode", 0L) ?: 0L
-          if (ghCode > prevCode) {
-            bestJson = ghJson
-            bestBase = ""
+        val ghThread = Thread({
+          val ghUrl = if (forceRefresh) {
+            "$DEFAULT_RELEASE_MANIFEST_URL?t=${System.currentTimeMillis()}"
+          } else {
+            DEFAULT_RELEASE_MANIFEST_URL
           }
+          val parsed = fetchReleaseJson(ghUrl)
+          if (parsed != null && parsed.optLong("versionCode", 0L) > 0L) {
+            ghJson = parsed
+          }
+        }, "WaveJamUpdateGh").apply { start() }
+
+        ghThread.join(11000L)
+        serverThread?.join(if (ghJson != null) 1500L else 11000L)
+
+        var bestJson: JSONObject? = null
+        var bestBase = ""
+        val sObj = serverJson
+        val gObj = ghJson
+        if (sObj != null && (gObj == null || sObj.optLong("versionCode", 0L) > gObj.optLong("versionCode", 0L))) {
+          bestJson = sObj
+          bestBase = cleanServer
+        } else if (gObj != null) {
+          bestJson = gObj
+          bestBase = ""
         }
-      }
 
-      if (bestJson == null) {
-        promise.reject("UPDATE_CHECK_FAILED", "Unable to reach waveJam update server right now.")
-        return@Thread
-      }
+        if (bestJson == null) {
+          bestJson = fetchGitHubApiReleaseFallback()
+          bestBase = ""
+        }
 
-      val latestCode = bestJson.optLong("versionCode", curCode)
-      val latestName = bestJson.optString("versionName", curName).ifBlank { curName }
-      var rawDl = bestJson.optString("downloadUrl", "").trim()
-      if (rawDl.isBlank() && bestJson.has("downloadPath") && bestBase.isNotEmpty()) {
-        rawDl = "$bestBase${bestJson.optString("downloadPath")}"
-      }
-      if (!rawDl.startsWith("http://", ignoreCase = true) && !rawDl.startsWith("https://", ignoreCase = true)) {
-        rawDl = DEFAULT_APK_DOWNLOAD_URL
-      }
+        if (bestJson == null) {
+          promise.reject("UPDATE_CHECK_FAILED", "Unable to reach waveJam update server right now.")
+          return@Thread
+        }
 
-      val res = Arguments.createMap()
-      res.putBoolean("ok", true)
-      res.putBoolean("hasUpdate", latestCode > curCode)
-      res.putInt("currentVersionCode", curCode.toInt())
-      res.putString("currentVersionName", curName)
-      res.putInt("latestVersionCode", latestCode.toInt())
-      res.putString("latestVersionName", latestName)
-      res.putString("downloadUrl", rawDl)
-      if (bestJson.has("sizeBytes") && !bestJson.isNull("sizeBytes")) {
-        res.putDouble("sizeBytes", bestJson.optDouble("sizeBytes"))
-      } else {
-        res.putNull("sizeBytes")
+        val latestCode = bestJson.optLong("versionCode", curCode)
+        val latestName = bestJson.optString("versionName", curName).ifBlank { curName }
+        var rawDl = bestJson.optString("downloadUrl", "").trim()
+        if (rawDl.isBlank() && bestJson.has("downloadPath") && bestBase.isNotEmpty()) {
+          rawDl = "$bestBase${bestJson.optString("downloadPath")}"
+        }
+        if (!rawDl.startsWith("http://", ignoreCase = true) && !rawDl.startsWith("https://", ignoreCase = true)) {
+          rawDl = DEFAULT_APK_DOWNLOAD_URL
+        }
+
+        val res = Arguments.createMap()
+        res.putBoolean("ok", true)
+        res.putBoolean("hasUpdate", latestCode > curCode)
+        res.putInt("currentVersionCode", curCode.toInt())
+        res.putString("currentVersionName", curName)
+        res.putInt("latestVersionCode", latestCode.toInt())
+        res.putString("latestVersionName", latestName)
+        res.putString("downloadUrl", rawDl)
+        if (bestJson.has("sizeBytes") && !bestJson.isNull("sizeBytes")) {
+          res.putDouble("sizeBytes", bestJson.optDouble("sizeBytes"))
+        } else {
+          res.putNull("sizeBytes")
+        }
+        res.putString("notes", bestJson.optString("notes", "Performance & sync improvements"))
+        if (bestJson.has("publishedAt") && !bestJson.isNull("publishedAt")) {
+          res.putString("publishedAt", bestJson.optString("publishedAt"))
+        } else {
+          res.putNull("publishedAt")
+        }
+        res.putBoolean("canInstall", canInstallPackagesCompat())
+        promise.resolve(res)
+      } catch (err: Exception) {
+        promise.reject("UPDATE_CHECK_FAILED", err.localizedMessage ?: "Unable to check waveJam updates.")
       }
-      res.putString("notes", bestJson.optString("notes", "Performance & sync improvements"))
-      if (bestJson.has("publishedAt") && !bestJson.isNull("publishedAt")) {
-        res.putString("publishedAt", bestJson.optString("publishedAt"))
-      } else {
-        res.putNull("publishedAt")
-      }
-      res.putBoolean("canInstall", canInstallPackagesCompat())
-      promise.resolve(res)
     }, "WaveJamUpdateCheck").start()
   }
 
