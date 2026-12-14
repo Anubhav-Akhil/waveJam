@@ -121,10 +121,10 @@ export const LATENCY_OPTIONS = [
 ] as const;
 
 export const OFFLINE_LATENCY_OPTIONS = [
-  { ms: 90, label: '90ms Tight Hotspot' },
-  { ms: 100, label: '100ms Instant Sync (Default)' },
-  { ms: 120, label: '120ms Smooth Wi-Fi' },
-  { ms: 160, label: '160ms Extra-Safe Wi-Fi' },
+  { ms: 28, label: '28ms Ultra-Low (Near Speaker)' },
+  { ms: 40, label: '40ms Sync Default' },
+  { ms: 60, label: '60ms Smooth Wi-Fi' },
+  { ms: 90, label: '90ms Extra-Safe Hotspot' },
 ] as const;
 
 export const EQ_PRESETS = {

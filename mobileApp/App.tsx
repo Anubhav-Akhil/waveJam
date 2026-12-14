@@ -796,7 +796,7 @@ function WaveJamApp() {
       setConnText('Offline Ready');
       setRttMs(null);
       setHostCodec('adpcm');
-      setHostLatency(100);
+      setHostLatency(40);
       await refreshOfflineIps();
       WaveJamNative.startOfflineDiscovery();
     } else {
@@ -2279,7 +2279,7 @@ function WaveJamApp() {
                   </View>
                   <TouchSlider
                     value={roomLatency}
-                    min={netMode === 'offline' ? 40 : 60}
+                    min={netMode === 'offline' ? 24 : 60}
                     max={1000}
                     step={netMode === 'offline' ? 5 : 20}
                     onChange={(v) => {

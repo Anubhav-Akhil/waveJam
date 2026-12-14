@@ -93,6 +93,17 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     sendPingFn(monoMs())
   }
 
+  fun recalibrateBurst() {
+    if (!running || localHostMode) return
+    for (i in 0 until 6) {
+      val r = Runnable {
+        if (running && !localHostMode) ping()
+      }
+      burstRunnables.add(r)
+      handler.postDelayed(r, i * 45L)
+    }
+  }
+
   @Synchronized
   fun handlePong(clientSendMs: Double, serverRecvMs: Double, serverSendMs: Double) {
     val clientRecvMs = monoMs()
@@ -129,8 +140,8 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
       jitterMs = max(0.0, maxR - minR)
     }
 
-    // Reject asymmetric queue-spike packets once baseline offset is established
-    if (initialized && samples.size >= 6 && rtt > bestRtt * 2.5 + 35.0) {
+    // Reject asymmetric Wi-Fi power-save spikes once baseline offset is established
+    if (initialized && samples.size >= 6 && rtt > bestRtt * 1.8 + 15.0) {
       return
     }
 

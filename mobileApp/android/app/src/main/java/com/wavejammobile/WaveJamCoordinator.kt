@@ -2,6 +2,7 @@ package com.wavejammobile
 
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -78,6 +79,7 @@ class WaveJamCoordinator(
   private var lastPoorNetworkAt = 0L
   private var lastAdaptAt = 0L
   private var lastRttEmitAt = 0L
+  private var offlineWifiLock: WifiManager.WifiLock? = null
 
   val clockSync: ClockSyncClient = ClockSyncClient { clientSendMs ->
     val msg = JSONObject()
@@ -140,11 +142,38 @@ class WaveJamCoordinator(
     shared = this
   }
 
+  private fun acquireOfflineWifiLock() {
+    if (offlineWifiLock != null) return
+    try {
+      val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+      val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+      } else {
+        @Suppress("DEPRECATION")
+        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+      }
+      offlineWifiLock = wm.createWifiLock(mode, "WaveJam::OfflineClockWifiLock")?.apply {
+        setReferenceCounted(false)
+        acquire()
+      }
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun releaseOfflineWifiLock() {
+    try {
+      offlineWifiLock?.let { if (it.isHeld) it.release() }
+    } catch (_: Exception) {
+    }
+    offlineWifiLock = null
+  }
+
   fun connect(serverUrl: String) {
     val wsUrl = toWebSocketUrl(serverUrl)
     val offlineSocket = wsUrl.startsWith("ws://", ignoreCase = true)
     isOnlineMode = !offlineSocket
     player.offlineDirectSync = offlineSocket
+    if (offlineSocket) acquireOfflineWifiLock() else releaseOfflineWifiLock()
     currentServerUrl = wsUrl
     shouldReconnect = true
     backoffMs = 1600L
@@ -158,6 +187,7 @@ class WaveJamCoordinator(
     clockSync.stop()
     player.disable()
     stopCaptureService()
+    releaseOfflineWifiLock()
     ws?.close(1000, "Client disconnected")
     ws = null
     clientId = null
@@ -381,6 +411,9 @@ class WaveJamCoordinator(
         player.offlineDirectSync = offlineFlag
         val sc = msg.optJSONObject("streamConfig")
         player.offlineSourceType = sc?.optString("sourceType") ?: msg.optString("sourceType", player.offlineSourceType)
+        if (offlineFlag && role != "host") {
+          clockSync.recalibrateBurst()
+        }
         emitEvent("wj:room", mapOf("json" to rawText))
       }
       "room:target-latency" -> {
