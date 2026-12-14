@@ -107,6 +107,7 @@ struct AAudioEngineState {
   int32_t burstFrames = 192;
   int32_t halBufferFrames = 384;
   int32_t targetLeadFrames = 480;
+  bool ultraLow = false;
 
   std::atomic<bool> active{false};
   std::atomic<bool> failed{false};
@@ -286,16 +287,17 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   const int32_t burst = std::max<int32_t>(64, gState.lib.getFramesPerBurst(s));
   const int32_t cap = gState.lib.getBufferCapacityInFrames(s);
   const int32_t targetHal = ultraLowLatency
-    ? std::min(cap, std::max<int32_t>(burst * 2, actualRate / 180))
+    ? std::min(cap, std::max<int32_t>(burst * 2, actualRate / 210))
     : std::min(cap, std::max(burst * 2, actualRate / 80));
   gState.lib.setBufferSizeInFrames(s, targetHal);
 
   gState.stream = s;
+  gState.ultraLow = (ultraLowLatency == JNI_TRUE);
   gState.sampleRate = actualRate > 0 ? actualRate : rate;
   gState.burstFrames = burst;
   gState.halBufferFrames = std::max(1, gState.lib.getBufferSizeInFrames(s));
   gState.targetLeadFrames = ultraLowLatency
-    ? std::max<int32_t>(burst * 2, 288) // ~6ms glitch-free SPSC margin with EXCLUSIVE MMAP
+    ? std::max<int32_t>(burst * 2, 264) // ~5.5ms minimal glitch-free SPSC ring with 0.5ms wakeup
     : std::max(burst * 2, gState.sampleRate / 90); // ~11ms SPSC ring headroom for Online Anywhere
   gState.smoothedHalMs = (static_cast<double>(gState.halBufferFrames) * 1000.0) / gState.sampleRate;
   gState.writeIdx.store(0, std::memory_order_relaxed);
@@ -381,8 +383,8 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeGetDelayMs(JNIEnv* /*env*/, jcl
   } else {
     const int64_t read = gState.lib.getFramesRead(s);
     if (written >= read) {
-      const double est = (static_cast<double>(written - read) * 1000.0) / gState.sampleRate + 8.0;
-      if (est >= 4.0 && est <= 450.0) {
+      const double est = (static_cast<double>(written - read) * 1000.0) / gState.sampleRate + (gState.ultraLow ? 4.0 : 8.0);
+      if (est >= 2.0 && est <= 450.0) {
         gState.smoothedHalMs = gState.smoothedHalMs * 0.85 + est * 0.15;
       }
     }
