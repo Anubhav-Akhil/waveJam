@@ -90,13 +90,15 @@ class WaveJamCoordinator(
     appContext = appContext,
     clockSync = clockSync,
     onStats = { status, errMs, bufMs ->
-      emitEvent("wj:telemetry", mapOf(
-        "status" to status,
-        "syncErrorMs" to errMs,
-        "bufferMs" to bufMs,
-        "rttMs" to (clockSync.rttMs ?: -1.0),
-        "jitterMs" to clockSync.jitterMs,
-      ))
+      handler.post {
+        emitEvent("wj:telemetry", mapOf(
+          "status" to status,
+          "syncErrorMs" to errMs,
+          "bufferMs" to bufMs,
+          "rttMs" to (clockSync.rttMs ?: -1.0),
+          "jitterMs" to clockSync.jitterMs,
+        ))
+      }
     },
     onLevels = { peak, bins ->
       if (!isCapturing || (captureSourceType != "file" && player.isEnabled())) {
@@ -559,10 +561,13 @@ class WaveJamCoordinator(
   }
 
   private fun emitLevelsEvent(peak: Float, bins: FloatArray) {
-    emitEvent("wj:levels", mapOf(
-      "peak" to peak.toDouble(),
-      "bins" to bins.map { it.toDouble() },
-    ))
+    val copy = bins.copyOf()
+    handler.post {
+      emitEvent("wj:levels", mapOf(
+        "peak" to peak.toDouble(),
+        "bins" to copy.map { it.toDouble() },
+      ))
+    }
   }
 
   fun emitFileProgress(title: String, posSec: Double, durationSec: Double, playing: Boolean, ended: Boolean) {
