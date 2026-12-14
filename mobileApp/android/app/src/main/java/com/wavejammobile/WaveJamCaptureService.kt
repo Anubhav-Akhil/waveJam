@@ -271,7 +271,7 @@ class WaveJamCaptureService : Service() {
 
     val isOffline = WaveJamCoordinator.shared?.isOnlineMode == false
     val minBytes = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-      .coerceAtLeast(if (isOffline) 240 * 4 * 4 else 960 * 4 * 4)
+      .coerceAtLeast(if (isOffline) 192 * 4 * 5 else 960 * 4 * 4)
 
     val record = AudioRecord.Builder()
       .setAudioFormat(format)
@@ -384,7 +384,7 @@ class WaveJamCaptureService : Service() {
     val isOfflineSystem = sourceType == "system" && coord?.isOnlineMode == false
     val isOfflineLive = coord?.isOnlineMode == false
     val chunkFrames = when {
-      isOfflineSystem -> 240 // 5ms exact BLOCK_FRAMES cadence over LAN/Hotspot (smooth + tight)
+      isOfflineSystem -> 192 // 4ms low-latency capture cadence with 20ms kernel safety ring
       isOfflineLive -> 480   // 10ms over LAN/Hotspot mic
       else -> 960            // 20ms Online
     }
@@ -473,7 +473,7 @@ class WaveJamCaptureService : Service() {
         }
         val expectedTs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate
         val driftMs = measuredStartMs - expectedTs
-        val resetThreshold = if (isOfflineSystem) 80.0 else 120.0
+        val resetThreshold = if (isOfflineSystem) 220.0 else 120.0
         val pllGain = if (isOfflineSystem) 0.005 else 0.015
         baseOrigin = if (abs(driftMs) > resetThreshold) {
           measuredStartMs - (totalSrcFrames * 1000.0) / sampleRate

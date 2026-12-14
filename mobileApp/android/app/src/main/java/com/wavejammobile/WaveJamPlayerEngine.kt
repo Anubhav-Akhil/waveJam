@@ -89,7 +89,7 @@ class WaveJamPlayerEngine(
   private var lastStatsReportMs: Long = 0L
   private var lastLevelsReportMs: Long = 0L
   private var fadeSamplesRemaining: Int = 0
-  private val fadeTotalSamples: Int = 480
+  private val fadeTotalSamples: Int = 240
   private var holdFramesRemaining: Int = 0
   private var autoCushionMs: Double = 0.0
   private var lateStreaks: Int = 0
@@ -748,19 +748,19 @@ class WaveJamPlayerEngine(
     val isOfflineLive = isOfflineDirect && (offlineSourceType == "system" || offlineSourceType == "mic")
     val isOfflineFile = isOfflineDirect && offlineSourceType == "file"
     val maxAutoCushion = when {
-      isOfflineLive -> 28.0
+      isOfflineLive -> 22.0
       isOfflineDirect -> 48.0
       else -> 160.0
     }
     val requestedOffsetMs = when {
       isOfflineLive -> {
         val base = when {
-          targetLatencyMs <= 40.0 -> 22.0
-          targetLatencyMs <= 60.0 -> 25.0
-          targetLatencyMs <= 100.0 -> 30.0
+          targetLatencyMs <= 40.0 -> 20.0
+          targetLatencyMs <= 60.0 -> 23.0
+          targetLatencyMs <= 100.0 -> 27.0
           else -> targetLatencyMs
         }
-        max(14.0, base + deviceTrimMs)
+        max(12.0, base + deviceTrimMs)
       }
       isOfflineFile -> max(75.0, targetLatencyMs + deviceTrimMs)
       else -> max(60.0, targetLatencyMs + deviceTrimMs)
@@ -770,12 +770,12 @@ class WaveJamPlayerEngine(
     var desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 1.5 else 6.0))
     latestAutoCushionMs = autoCushionMs
 
-    // On startup / underrun, require ~2 packets (~9.5ms) for offline live LAN so playout never starves on resume
+    // Require ~2 packets (~7.5ms) after genuine underrun; allow fast 3.5ms continuation after minor tail miss
     if (wasUnderrun || currPacket == null) {
       val bufferedMs = computeBufferedMs()
       latestBufferedMs = bufferedMs
       val minResumeMs = if (isOfflineLive) {
-        min(24.0, 9.5 + autoCushionMs * 0.2)
+        if (wasUnderrun) min(18.0, 7.5 + autoCushionMs * 0.2) else 3.5
       } else {
         min(45.0, 20.0 + autoCushionMs * 0.15)
       }
@@ -790,18 +790,18 @@ class WaveJamPlayerEngine(
       val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else Double.NEGATIVE_INFINITY
       val headroomMs = tailEndMs - desiredCaptureMs
       val bumpThreshold = when {
-        isOfflineLive -> -1.0
+        isOfflineLive -> -2.0
         isOfflineDirect -> -2.0
         else -> 4.0
       }
       if (tail != null && headroomMs < bumpThreshold && autoCushionMs < maxAutoCushion) {
         // Packets physically arrive behind room target on this link: borrow minimum cushion and decay gently when stable
         val maxStep = when {
-          isOfflineLive -> 8.0
+          isOfflineLive -> 6.0
           isOfflineDirect -> 16.0
           else -> 45.0
         }
-        val bump = (6.0 - headroomMs).coerceIn(3.0, maxStep)
+        val bump = (5.0 - headroomMs).coerceIn(2.5, maxStep)
         autoCushionMs = min(maxAutoCushion, autoCushionMs + bump)
         latestAutoCushionMs = autoCushionMs
         effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
@@ -935,12 +935,12 @@ class WaveJamPlayerEngine(
         val tail = queue.peekLast()
         val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else playedServerTimeMs
         val recoveryThreshold = when {
-          isOfflineLive -> 7.0
+          isOfflineLive -> 6.0
           isOfflineDirect -> 6.0
           else -> 12.0
         }
         val decayStep = when {
-          isOfflineLive -> 0.015
+          isOfflineLive -> 0.02
           isOfflineDirect -> 0.05
           else -> 0.012
         }
@@ -981,16 +981,17 @@ class WaveJamPlayerEngine(
         currPos -= pkt.frameCount
         val next = queue.pollFirst()
         if (next == null) {
-          // Soft fade out on brief gap; only widen cushion on repeated drops within 3s
+          // Soft fade out on gap; avoid multi-block starvation after a tiny <1.5ms tail miss in offline live
           fillDecayingSilence(outL, outR, i)
           currPacket = null
-          wasUnderrun = true
-          fadeSamplesRemaining = fadeTotalSamples
-          latestStatus = "buffering"
+          val minorTailMiss = isOfflineLive && i >= 168
+          wasUnderrun = !minorTailMiss
+          fadeSamplesRemaining = if (minorTailMiss) 96 else fadeTotalSamples
+          latestStatus = if (minorTailMiss) "synced" else "buffering"
           val nowWallMs = System.currentTimeMillis()
           if (lastUnderrunAtMs > 0L && (nowWallMs - lastUnderrunAtMs) <= 4000L && autoCushionMs < maxAutoCushion) {
             val bump = when {
-              isOfflineLive -> 6.0
+              isOfflineLive -> 4.0
               isOfflineDirect -> 8.0
               else -> 12.0
             }

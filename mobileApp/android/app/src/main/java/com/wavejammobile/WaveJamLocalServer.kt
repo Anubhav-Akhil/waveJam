@@ -83,24 +83,35 @@ class WaveJamLocalServer(
     var writerThread: Thread? = null
 
     fun sendFrameDirect(opcode: Int, payload: ByteArray) {
-      synchronized(writeLock) {
-        val len = payload.size
-        out.write(0x80 or (opcode and 0x0f))
-        when {
-          len < 126 -> out.write(len)
-          len <= 65535 -> {
-            out.write(126)
-            out.write((len ushr 8) and 0xff)
-            out.write(len and 0xff)
-          }
-          else -> {
-            out.write(127)
-            for (shift in 56 downTo 0 step 8) {
-              out.write(((len.toLong() ushr shift) and 0xffL).toInt())
-            }
+      val len = payload.size
+      val headerLen = when {
+        len < 126 -> 2
+        len <= 65535 -> 4
+        else -> 10
+      }
+      val frame = ByteArray(headerLen + len)
+      frame[0] = (0x80 or (opcode and 0x0f)).toByte()
+      when {
+        len < 126 -> frame[1] = len.toByte()
+        len <= 65535 -> {
+          frame[1] = 126.toByte()
+          frame[2] = ((len ushr 8) and 0xff).toByte()
+          frame[3] = (len and 0xff).toByte()
+        }
+        else -> {
+          frame[1] = 127.toByte()
+          val l64 = len.toLong()
+          for (idx in 0 until 8) {
+            val shift = (7 - idx) * 8
+            frame[2 + idx] = ((l64 ushr shift) and 0xffL).toByte()
           }
         }
-        if (len > 0) out.write(payload)
+      }
+      if (len > 0) {
+        System.arraycopy(payload, 0, frame, headerLen, len)
+      }
+      synchronized(writeLock) {
+        out.write(frame)
         out.flush()
       }
     }
@@ -378,6 +389,10 @@ class WaveJamLocalServer(
     clientMeta[clientId] = ClientMeta(conn = conn)
 
     conn.writerThread = Thread({
+      try {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+      } catch (_: Exception) {
+      }
       try {
         while (!conn.closed.get() && running.get()) {
           val frame = conn.writeQueue.take()
