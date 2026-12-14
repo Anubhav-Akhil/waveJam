@@ -14,9 +14,12 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
+import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.SocketFactory
 
 /**
  * Native WebSocket, clock-sync, audio capture, and audio playout coordinator shared between
@@ -173,6 +176,7 @@ class WaveJamCoordinator(
     val offlineSocket = wsUrl.startsWith("ws://", ignoreCase = true)
     isOnlineMode = !offlineSocket
     player.offlineDirectSync = offlineSocket
+    clockSync.lowLatencyLanMode = offlineSocket
     if (offlineSocket) acquireOfflineWifiLock() else releaseOfflineWifiLock()
     currentServerUrl = wsUrl
     shouldReconnect = true
@@ -212,14 +216,29 @@ class WaveJamCoordinator(
     return !hostPort.startsWith("127.0.0.1") && !hostPort.startsWith("localhost")
   }
 
-  private fun selectSocketClient(wsUrl: String): OkHttpClient {
-    if (isRemoteOfflineLanUrl(wsUrl)) {
-      val wifiNet = nsdBrowser.getWifiNetwork()
-      if (wifiNet != null) {
-        return client.newBuilder().socketFactory(wifiNet.socketFactory).build()
-      }
+  private fun wrapLowLatencySocketFactory(base: SocketFactory): SocketFactory {
+    fun tune(sock: Socket): Socket = sock.apply {
+      try { tcpNoDelay = true } catch (_: Exception) {}
+      try { trafficClass = 0x10 } catch (_: Exception) {}
     }
-    return client
+    return object : SocketFactory() {
+      override fun createSocket(): Socket = tune(base.createSocket())
+      override fun createSocket(host: String?, port: Int): Socket = tune(base.createSocket(host, port))
+      override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket =
+        tune(base.createSocket(host, port, localHost, localPort))
+      override fun createSocket(host: InetAddress?, port: Int): Socket = tune(base.createSocket(host, port))
+      override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
+        tune(base.createSocket(address, port, localAddress, localPort))
+    }
+  }
+
+  private fun selectSocketClient(wsUrl: String): OkHttpClient {
+    if (!wsUrl.startsWith("ws://", ignoreCase = true)) {
+      return client
+    }
+    val wifiNet = if (isRemoteOfflineLanUrl(wsUrl)) nsdBrowser.getWifiNetwork() else null
+    val baseFactory = wifiNet?.socketFactory ?: SocketFactory.getDefault()
+    return client.newBuilder().socketFactory(wrapLowLatencySocketFactory(baseFactory)).build()
   }
 
   private fun openSocket(wsUrl: String) {

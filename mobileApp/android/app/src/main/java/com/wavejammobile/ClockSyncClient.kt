@@ -31,6 +31,7 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     private set
   @Volatile var localHostMode: Boolean = false
     private set
+  @Volatile var lowLatencyLanMode: Boolean = false
 
   private val burstRunnables = ArrayList<Runnable>()
 
@@ -149,7 +150,15 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
       offsetMs = targetOffset
       initialized = true
     } else {
-      val alpha = if (samples.size <= 8) 0.35 else 0.08
+      val alpha = if (lowLatencyLanMode) {
+        when {
+          samples.size <= 14 -> 0.45
+          bestRtt < 20.0 && abs(targetOffset - offsetMs) > 0.8 && rtt <= bestRtt * 1.35 + 1.0 -> 0.25
+          else -> 0.12
+        }
+      } else {
+        if (samples.size <= 8) 0.35 else 0.08
+      }
       offsetMs = offsetMs * (1.0 - alpha) + targetOffset * alpha
     }
   }

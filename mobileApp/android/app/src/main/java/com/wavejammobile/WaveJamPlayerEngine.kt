@@ -753,21 +753,21 @@ class WaveJamPlayerEngine(
       else -> 160.0
     }
     val requestedOffsetMs = when {
-      isOfflineLive -> max(16.0, targetLatencyMs + deviceTrimMs)
+      isOfflineLive -> max(12.0, targetLatencyMs + deviceTrimMs)
       isOfflineFile -> max(75.0, targetLatencyMs + deviceTrimMs)
       else -> max(60.0, targetLatencyMs + deviceTrimMs)
     }
-    val minFeasibleOffsetMs = hwDelayMs + (if (isOfflineLive) 1.5 else 8.0)
+    val minFeasibleOffsetMs = hwDelayMs + (if (isOfflineLive) 1.0 else 8.0)
     var effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
-    var desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 1.5 else 6.0))
+    var desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 1.0 else 6.0))
     latestAutoCushionMs = autoCushionMs
 
-    // Require healthy buffered hysteresis (~25% of target, min 8.5ms) after underrun so playback never crackles on resume
+    // Require healthy buffered hysteresis (~48% of tight offline target, min 9.5ms) after underrun so playback starts stable
     if (wasUnderrun || currPacket == null) {
       val bufferedMs = computeBufferedMs()
       latestBufferedMs = bufferedMs
       val minResumeMs = if (isOfflineLive) {
-        if (wasUnderrun) min(28.0, max(8.5, requestedOffsetMs * 0.25) + autoCushionMs * 0.2) else 4.0
+        if (wasUnderrun) min(26.0, max(9.5, requestedOffsetMs * 0.48) + autoCushionMs * 0.2) else 4.0
       } else {
         min(45.0, 20.0 + autoCushionMs * 0.15)
       }
@@ -782,7 +782,7 @@ class WaveJamPlayerEngine(
       val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else Double.NEGATIVE_INFINITY
       val headroomMs = tailEndMs - desiredCaptureMs
       val bumpThreshold = when {
-        isOfflineLive -> -1.0
+        isOfflineLive -> -2.0
         isOfflineDirect -> -2.0
         else -> 4.0
       }
@@ -797,11 +797,11 @@ class WaveJamPlayerEngine(
         autoCushionMs = min(maxAutoCushion, autoCushionMs + bump)
         latestAutoCushionMs = autoCushionMs
         effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
-        desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 1.5 else 6.0))
+        desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 1.0 else 6.0))
       }
 
       // Drop stale packets ONLY while newer packets exist in queue — never wipe queue empty!
-      val staleDropTol = 6.0
+      val staleDropTol = if (isOfflineLive) 1.2 else 6.0
       while (queue.size > 1) {
         val head = queue.peekFirst() ?: break
         val headDurMs = (head.frameCount * 1000.0) / head.sampleRate
@@ -821,7 +821,7 @@ class WaveJamPlayerEngine(
       }
 
       val leadMs = first.captureServerTimeMs - desiredCaptureMs
-      val leadHoldTol = 6.0
+      val leadHoldTol = if (isOfflineLive) 1.2 else 6.0
       if (leadMs > leadHoldTol && leadMs < 1500.0) {
         // Not time yet — hold inside pre-roll buffer until exact moment!
         fillDecayingSilence(outL, outR, 0)
@@ -927,12 +927,12 @@ class WaveJamPlayerEngine(
         val tail = queue.peekLast()
         val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else playedServerTimeMs
         val recoveryThreshold = when {
-          isOfflineLive -> 6.0
-          isOfflineDirect -> 6.0
+          isOfflineLive -> 1.8
+          isOfflineDirect -> 5.0
           else -> 12.0
         }
         val decayStep = when {
-          isOfflineLive -> 0.015
+          isOfflineLive -> 0.035
           isOfflineDirect -> 0.05
           else -> 0.012
         }
@@ -943,11 +943,14 @@ class WaveJamPlayerEngine(
       }
     }
 
-    filteredErrorMs = filteredErrorMs * 0.90 + rawErrorMs.coerceIn(-22.0, 22.0) * 0.10
+    val errFilterAlpha = if (isOfflineLive) 0.15 else 0.10
+    filteredErrorMs = filteredErrorMs * (1.0 - errFilterAlpha) + rawErrorMs.coerceIn(-22.0, 22.0) * errFilterAlpha
     val errMag = abs(filteredErrorMs)
+    val unlockThresh = if (isOfflineLive) 1.0 else 4.2
+    val lockThresh = if (isOfflineLive) 0.3 else 2.0
     if (pitchLocked) {
-      if (errMag > 4.2) pitchLocked = false
-    } else if (errMag <= 2.0) {
+      if (errMag > unlockThresh) pitchLocked = false
+    } else if (errMag <= lockThresh) {
       pitchLocked = true
     }
 
@@ -957,7 +960,8 @@ class WaveJamPlayerEngine(
     } else {
       latestStatus = if (abs(rawErrorMs) <= 12.0) "synced" else "syncing"
       // Strictly inaudible ±0.28% micro-drift trim (<5 cents)
-      val adj = (filteredErrorMs * 0.00035).coerceIn(-0.0028, 0.0028)
+      val pllSlope = if (isOfflineLive) 0.0005 else 0.00035
+      val adj = (filteredErrorMs * pllSlope).coerceIn(-0.0028, 0.0028)
       1.0 + adj
     }
 
