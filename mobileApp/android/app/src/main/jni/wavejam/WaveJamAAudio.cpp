@@ -287,7 +287,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   const int32_t burst = std::max<int32_t>(64, gState.lib.getFramesPerBurst(s));
   const int32_t cap = gState.lib.getBufferCapacityInFrames(s);
   const int32_t targetHal = ultraLowLatency
-    ? std::min(cap, std::max<int32_t>(burst * 2, actualRate / 180))
+    ? std::min(cap, std::max<int32_t>(burst * 2, actualRate / 120))
     : std::min(cap, std::max(burst * 2, actualRate / 80));
   gState.lib.setBufferSizeInFrames(s, targetHal);
 
@@ -297,7 +297,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   gState.burstFrames = burst;
   gState.halBufferFrames = std::max(1, gState.lib.getBufferSizeInFrames(s));
   gState.targetLeadFrames = ultraLowLatency
-    ? std::max<int32_t>(burst * 2, 312) // ~6.5ms glitch-free SPSC margin with 0.5ms wakeup (<16ms total)
+    ? std::max<int32_t>(burst * 2, 384) // ~8ms glitch-free SPSC margin; well under 90-110ms room sync target
     : std::max(burst * 2, gState.sampleRate / 90); // ~11ms SPSC ring headroom for Online Anywhere
   gState.smoothedHalMs = (static_cast<double>(gState.halBufferFrames) * 1000.0) / gState.sampleRate;
   gState.writeIdx.store(0, std::memory_order_relaxed);

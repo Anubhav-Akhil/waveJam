@@ -196,8 +196,8 @@ class WaveJamLocalServer(
     var hostId: String,
     val hostToken: String,
     val members: MutableSet<String> = ConcurrentHashMap.newKeySet(),
-    var targetLatencyMs: Int = 80,
-    var baseTargetLatencyMs: Int = 80,
+    var targetLatencyMs: Int = 100,
+    var baseTargetLatencyMs: Int = 100,
     var lastLatencyAdjustAt: Long = 0L,
     var masterVolume: Double = 1.0,
     val streamConfig: StreamConfig = StreamConfig(),
@@ -571,7 +571,7 @@ class WaveJamLocalServer(
     val hasCustomName = msg.optString("name").trim().isNotEmpty()
     val defaultTitle = if (hasCustomName) "$hostName's Jam" else "Offline Jam $code"
     val title = sanitizeText(msg.optString("roomTitle"), 48, defaultTitle)
-    val targetLat = msg.optInt("targetLatencyMs", 60).coerceIn(30, 2000)
+    val targetLat = msg.optInt("targetLatencyMs", 100).coerceIn(30, 2000)
     val masterVol = msg.optDouble("masterVolume", 1.0).coerceIn(0.0, 2.0)
     val codec = msg.optString("codec", "adpcm").ifEmpty { "adpcm" }
     val hostToken = UUID.randomUUID().toString().replace("-", "").take(24)
