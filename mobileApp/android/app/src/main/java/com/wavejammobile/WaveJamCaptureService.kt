@@ -271,7 +271,7 @@ class WaveJamCaptureService : Service() {
 
     val isOffline = WaveJamCoordinator.shared?.isOnlineMode == false
     val minBytes = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-      .coerceAtLeast(if (isOffline) 240 * 4 * 3 else 960 * 4 * 4)
+      .coerceAtLeast(if (isOffline) 192 * 4 * 2 else 960 * 4 * 4)
 
     val record = AudioRecord.Builder()
       .setAudioFormat(format)
@@ -384,7 +384,7 @@ class WaveJamCaptureService : Service() {
     val isOfflineSystem = sourceType == "system" && coord?.isOnlineMode == false
     val isOfflineLive = coord?.isOnlineMode == false
     val chunkFrames = when {
-      isOfflineSystem -> 240 // 5ms over LAN/Hotspot for tight Host speaker sync
+      isOfflineSystem -> 192 // 4ms over LAN/Hotspot for sub-10ms Host speaker alignment
       isOfflineLive -> 480   // 10ms over LAN/Hotspot mic
       else -> 960            // 20ms Online
     }
@@ -443,8 +443,8 @@ class WaveJamCaptureService : Service() {
         val clockNowMs = monoNowMs + c.clockSync.offsetMs
         val chunkDurMs = (framesRead * 1000.0) / sampleRate
         val measuredStartMs = if (isOfflineSystem) {
-          // Anchor offline AudioPlaybackCapture deterministically to monotonic mix-read time to avoid OEM RemoteSubmix timestamp skew
-          clockNowMs - chunkDurMs - 2.0
+          // Anchor offline AudioPlaybackCapture directly to chunk start at monotonic read completion
+          clockNowMs - chunkDurMs
         } else {
           val hasRecTs = try {
             record.getTimestamp(recTs, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS && recTs.nanoTime > 0L

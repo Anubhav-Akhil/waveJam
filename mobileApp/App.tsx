@@ -206,6 +206,7 @@ function WaveJamApp() {
   const [shuffleEnabled, setShuffleEnabled] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('all');
   const [songPickerModalOpen, setSongPickerModalOpen] = useState(false);
+  const [offlineSongsSelected, setOfflineSongsSelected] = useState(false);
   const [fileProgress, setFileProgress] = useState({
     title: '',
     positionSec: 0,
@@ -516,6 +517,11 @@ function WaveJamApp() {
         setCapturing(active);
         setCaptureMuted(Boolean(p.muted));
         setCaptureSource(source);
+        if (source === 'file') {
+          setOfflineSongsSelected(true);
+        } else if (source === 'system' || source === 'mic') {
+          setOfflineSongsSelected(false);
+        }
         if (!active || source !== 'file') {
           setFileProgress((prev) => (prev.playing ? { ...prev, playing: false } : prev));
         }
@@ -714,6 +720,7 @@ function WaveJamApp() {
     setCapturing(false);
     setCaptureMuted(false);
     setCaptureSource('none');
+    setOfflineSongsSelected(false);
     setFileProgress({ title: '', positionSec: 0, durationSec: 0, playing: false });
     setAudioUnlocked(false);
     setPlayerMuted(false);
@@ -1008,6 +1015,7 @@ function WaveJamApp() {
     const list = explicitList || offlinePlaylist;
     const item = list[idx];
     if (!item) return;
+    setOfflineSongsSelected(true);
     setOfflineTrackIdx(idx);
     try {
       await WaveJamNative.startOfflineFileStream(item.uri, item.name, hostCodec, hostFileSpeaker);
@@ -1022,6 +1030,7 @@ function WaveJamApp() {
     try {
       const picked = await WaveJamNative.pickOfflineAudioFiles();
       if (!picked.length) return;
+      setOfflineSongsSelected(true);
       setOfflinePlaylist(picked);
       await playOfflineTrackAt(0, picked);
     } catch (err: any) {
@@ -1036,6 +1045,7 @@ function WaveJamApp() {
     try {
       const picked = await WaveJamNative.pickOfflineAudioFolder();
       if (!picked.length) return;
+      setOfflineSongsSelected(true);
       setOfflinePlaylist(picked);
       showToast(`Loaded ${picked.length} song${picked.length === 1 ? '' : 's'} from folder`, 'info');
       await playOfflineTrackAt(0, picked);
@@ -1159,6 +1169,7 @@ function WaveJamApp() {
     setBanner(null);
     try {
       await WaveJamNative.requestSystemAudioCapture(hostCodec, netMode === 'online');
+      setOfflineSongsSelected(false);
     } catch (err: any) {
       if (err?.code !== 'CANCELLED') {
         showToast(err?.message || 'Failed to capture device audio.');
@@ -1170,6 +1181,7 @@ function WaveJamApp() {
     setBanner(null);
     try {
       await WaveJamNative.startMicCapture(hostCodec, netMode === 'online');
+      setOfflineSongsSelected(false);
     } catch (err: any) {
       showToast(err?.message || 'Failed to start microphone capture.');
     }
@@ -1237,6 +1249,11 @@ function WaveJamApp() {
         ? `${serverUrl}/?room=${room.code}`
         : serverUrl;
   const streamActive = Boolean(room?.streamConfig?.active);
+  const showOfflineSongPlayer =
+    netMode === 'offline' &&
+    role === 'host' &&
+    (captureSource === 'file' ||
+      (offlineSongsSelected && captureSource !== 'system' && captureSource !== 'mic'));
   const absSyncErr = Math.abs(telemetry.syncErrorMs || 0);
   const readoutText =
     role === 'host'
@@ -2095,7 +2112,7 @@ function WaveJamApp() {
                   </View>
                 )}
 
-                {netMode === 'offline' && (offlinePlaylist.length > 0 || (capturing && captureSource === 'file')) && (
+                {showOfflineSongPlayer && (
                   <View style={styles.playerCard}>
                     <View style={styles.playerHeader}>
                       <View style={styles.playerArtBadge}>
@@ -2674,7 +2691,7 @@ function WaveJamApp() {
             pointerEvents={miniDockVisible ? 'auto' : 'none'}
             style={[
               styles.miniDock,
-              role === 'host' && netMode === 'offline' && (offlinePlaylist.length > 0 || (capturing && captureSource === 'file'))
+              showOfflineSongPlayer
                 ? styles.miniDockExpanded
                 : null,
               {
@@ -2684,7 +2701,7 @@ function WaveJamApp() {
               },
             ]}
           >
-            {role === 'host' && netMode === 'offline' && (offlinePlaylist.length > 0 || (capturing && captureSource === 'file')) ? (
+            {showOfflineSongPlayer ? (
               <>
                 <View style={styles.miniDockTopRow}>
                   <Pressable
@@ -2849,6 +2866,30 @@ function WaveJamApp() {
                 <Text style={{ color: COLORS.ink, fontWeight: '700' }}>✕</Text>
               </Pressable>
             </View>
+            {offlinePlaylist.length > 0 && (
+              <Pressable
+                style={[styles.nearbyRow, { backgroundColor: '#eaf6ef' }]}
+                onPress={() => {
+                  setSongPickerModalOpen(false);
+                  setOfflineSongsSelected(true);
+                  playOfflineTrackAt(
+                    offlineTrackIdx < offlinePlaylist.length ? offlineTrackIdx : 0,
+                    offlinePlaylist,
+                  );
+                }}
+              >
+                <PlayIcon size={20} color={COLORS.ink} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.sliderLabel}>
+                    Play Loaded Playlist ({offlinePlaylist.length}{' '}
+                    {offlinePlaylist.length === 1 ? 'song' : 'songs'})
+                  </Text>
+                  <Text style={styles.mutedXs} numberOfLines={1}>
+                    {offlinePlaylist[offlineTrackIdx]?.name || offlinePlaylist[0]?.name}
+                  </Text>
+                </View>
+              </Pressable>
+            )}
             <Pressable
               style={[styles.nearbyRow, { backgroundColor: '#eef2ff' }]}
               onPress={() => {

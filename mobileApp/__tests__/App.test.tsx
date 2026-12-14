@@ -231,3 +231,149 @@ test('App surfaces available update in header and prominently at top of Home wit
     });
   }
 });
+
+test('Offline Host hides offline song controls when Whole Device Audio is selected', async () => {
+  const prevAvailable = WaveJamNative.isAvailable;
+  const listeners: Record<string, (p: any) => void> = {};
+  const origAddListener = WaveJamNative.addListener;
+  const origConnect = WaveJamNative.connect;
+  const origGetPref = WaveJamNative.getPref;
+  const origStartServer = WaveJamNative.startOfflineServer;
+  const origLoadFolder = WaveJamNative.loadSavedOfflineFolder;
+  const origGetVer = WaveJamNative.getAppVersionInfo;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origGetIps = WaveJamNative.getOfflineIps;
+  const origStartDisc = WaveJamNative.startOfflineDiscovery;
+  const origStopDisc = WaveJamNative.stopOfflineDiscovery;
+  const origReqSys = WaveJamNative.requestSystemAudioCapture;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.addListener = jest.fn((event, cb) => {
+    listeners[event] = cb;
+    return { remove: () => {} };
+  });
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 22,
+    versionName: '1.0.22',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getOfflineIps = jest.fn().mockResolvedValue([{ name: 'wlan0', address: '192.168.43.1' }]);
+  WaveJamNative.startOfflineDiscovery = jest.fn();
+  WaveJamNative.stopOfflineDiscovery = jest.fn();
+  WaveJamNative.startOfflineServer = jest.fn().mockResolvedValue({
+    port: 3000,
+    ips: [{ name: 'wlan0', address: '192.168.43.1' }],
+  });
+  WaveJamNative.loadSavedOfflineFolder = jest.fn().mockResolvedValue({
+    folderUri: 'content://folder/music',
+    tracks: [
+      { uri: 'content://song/1', name: 'Track One.mp3' },
+      { uri: 'content://song/2', name: 'Track Two.mp3' },
+    ],
+  });
+  WaveJamNative.requestSystemAudioCapture = jest.fn().mockImplementation(async () => {
+    listeners['wj:capture']?.({ active: true, muted: false, sourceType: 'system', nowPlaying: 'Phone Device Audio' });
+    return true;
+  });
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+
+    const pressByText = (text: string) => {
+      const labelNode = tree!.root.findAll((n) => n.props?.children === text)[0];
+      let cur: any = labelNode;
+      while (cur && typeof cur.props?.onPress !== 'function') cur = cur.parent;
+      return cur;
+    };
+
+    await ReactTestRenderer.act(async () => {
+      pressByText('Broadcast').props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      await pressByText('Offline Hotspot / Wi-Fi').props.onPress();
+    });
+
+    // Enter Host Name and start Offline Broadcast
+    const nameInput = tree!.root.findAll((n) => n.props?.placeholder === 'Enter your name (e.g. Anubhav)')[0];
+    expect(nameInput).toBeDefined();
+    await ReactTestRenderer.act(async () => {
+      nameInput.props.onChangeText('Anubhav');
+    });
+    await ReactTestRenderer.act(async () => {
+      await pressByText('Start Offline Broadcast').props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:hello']?.({ clientId: 'h1' });
+      listeners['wj:room']?.({
+        json: JSON.stringify({
+          type: 'room:joined',
+          role: 'host',
+          room: {
+            code: 'H0T1',
+            title: "Anubhav's Jam",
+            hostName: 'Anubhav',
+            hostId: 'h1',
+            targetLatencyMs: 40,
+            masterVolume: 1.0,
+            streamConfig: { active: false, generation: 1, codec: 'adpcm', sampleRate: 48000, channels: 2, sourceType: 'none', nowPlaying: '' },
+            members: [{ id: 'h1', name: 'Anubhav', role: 'host', deviceType: 'mobile' }],
+          },
+        }),
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Saved folder loaded in background, yet player panel stays hidden until Offline Songs is selected
+    const initialStudioDump = JSON.stringify(tree!.toJSON());
+    expect(initialStudioDump).toContain('Whole Device Audio');
+    expect(initialStudioDump).not.toContain('Host Speaker: ON');
+
+    // Selecting Offline Songs via "Play Loaded Playlist" reveals offline controls
+    await ReactTestRenderer.act(async () => {
+      pressByText('Offline Songs').props.onPress();
+    });
+    const modalDump = JSON.stringify(tree!.toJSON());
+    expect(modalDump).toContain('Play Loaded Playlist');
+
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:capture']?.({ active: true, muted: false, sourceType: 'file', nowPlaying: 'Track One.mp3' });
+      await Promise.resolve();
+    });
+    expect(JSON.stringify(tree!.toJSON())).toContain('Host Speaker: ON');
+
+    // Switching to Whole Device Audio hides the Offline Songs control panel cleanly
+    await ReactTestRenderer.act(async () => {
+      await pressByText('Whole Device Audio').props.onPress();
+    });
+    const systemActiveDump = JSON.stringify(tree!.toJSON());
+    expect(systemActiveDump).not.toContain('Host Speaker: ON');
+    expect(systemActiveDump).not.toContain('Host Speaker: Muted');
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.startOfflineServer = origStartServer;
+    WaveJamNative.loadSavedOfflineFolder = origLoadFolder;
+    WaveJamNative.getAppVersionInfo = origGetVer;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getOfflineIps = origGetIps;
+    WaveJamNative.startOfflineDiscovery = origStartDisc;
+    WaveJamNative.stopOfflineDiscovery = origStopDisc;
+    WaveJamNative.requestSystemAudioCapture = origReqSys;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});
