@@ -36,6 +36,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContextBaseJavaModule(reactCtx) {
   companion object {
@@ -829,15 +830,15 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
         val isUsableHttp = cleanServer.startsWith("https://", ignoreCase = true) ||
           (cleanServer.startsWith("http://", ignoreCase = true) && !cleanServer.contains("127.0.0.1"))
 
-        @Volatile var serverJson: JSONObject? = null
-        @Volatile var ghJson: JSONObject? = null
+        val serverJsonRef = AtomicReference<JSONObject?>(null)
+        val ghJsonRef = AtomicReference<JSONObject?>(null)
 
         val serverThread = if (isUsableHttp) {
           Thread({
             val qs = "?refresh=1"
             val parsed = fetchReleaseJson("$cleanServer/api/app/latest$qs")
             if (parsed != null && parsed.optLong("versionCode", 0L) > 0L) {
-              serverJson = parsed
+              serverJsonRef.set(parsed)
             }
           }, "WaveJamUpdateSrv").apply { start() }
         } else null
@@ -850,17 +851,17 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
           }
           val parsed = fetchReleaseJson(ghUrl)
           if (parsed != null && parsed.optLong("versionCode", 0L) > 0L) {
-            ghJson = parsed
+            ghJsonRef.set(parsed)
           }
         }, "WaveJamUpdateGh").apply { start() }
 
         ghThread.join(11000L)
-        serverThread?.join(if (ghJson != null) 1500L else 11000L)
+        serverThread?.join(if (ghJsonRef.get() != null) 1500L else 11000L)
 
         var bestJson: JSONObject? = null
         var bestBase = ""
-        val sObj = serverJson
-        val gObj = ghJson
+        val sObj = serverJsonRef.get()
+        val gObj = ghJsonRef.get()
         if (sObj != null && (gObj == null || sObj.optLong("versionCode", 0L) > gObj.optLong("versionCode", 0L))) {
           bestJson = sObj
           bestBase = cleanServer
