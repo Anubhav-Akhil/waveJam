@@ -466,7 +466,7 @@ class WaveJamCoordinator(
                   if (msgStr == "WJA" && !udpVerified) {
                     udpVerified = true
                     sendJson(JSONObject().put("type", "udp:active"))
-                    clockSync.recalibrateBurst()
+                    clockSync.recalibrateBurst(resetSamples = true)
                   } else if (msgStr.startsWith("WJQ:")) {
                     val parts = msgStr.split(":")
                     if (parts.size >= 4) {
@@ -751,6 +751,10 @@ class WaveJamCoordinator(
       clockSync.ping()
     }
     player.requestRealtimeAudit()
+  }
+
+  fun calibrateAcousticSync(onResult: (Result<WaveJamAcousticAligner.AlignResult>) -> Unit) {
+    WaveJamAcousticAligner.runCalibration(player, clockSync, onResult)
   }
 
   fun setCodec(codecSelection: String, isOnline: Boolean = false) {

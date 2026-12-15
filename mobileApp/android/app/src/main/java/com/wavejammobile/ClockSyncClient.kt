@@ -94,8 +94,17 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     sendPingFn(monoMs())
   }
 
-  fun recalibrateBurst() {
+  @Synchronized
+  fun clearSamplesForUdpLock() {
+    samples.clear()
+    initialized = false
+  }
+
+  fun recalibrateBurst(resetSamples: Boolean = false) {
     if (!running || localHostMode) return
+    if (resetSamples) {
+      clearSamplesForUdpLock()
+    }
     for (i in 0 until 6) {
       val r = Runnable {
         if (running && !localHostMode) ping()

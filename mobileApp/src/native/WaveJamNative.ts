@@ -165,6 +165,18 @@ export const WaveJamNative = {
     NativeBridge?.resyncNow?.();
   },
 
+  async calibrateAcousticSync(): Promise<{
+    trimMs: number;
+    measuredDiffMs: number;
+    confidencePct: number;
+    message: string;
+  }> {
+    if (!NativeBridge?.calibrateAcousticSync) {
+      throw new Error('Acoustic Mic Align requires the Android app.');
+    }
+    return NativeBridge.calibrateAcousticSync();
+  },
+
   sendChat(text: string) {
     NativeBridge?.sendChat(text);
   },

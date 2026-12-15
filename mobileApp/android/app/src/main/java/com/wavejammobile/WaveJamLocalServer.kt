@@ -1019,6 +1019,7 @@ class WaveJamLocalServer(
               val cid = text.substring(4).trim()
               clients[cid]?.let { c ->
                 c.udpAddress = sender
+                c.udpConfirmed = true
                 val ack = "WJA".toByteArray(Charsets.UTF_8)
                 ds.send(DatagramPacket(ack, ack.size, sender))
               }

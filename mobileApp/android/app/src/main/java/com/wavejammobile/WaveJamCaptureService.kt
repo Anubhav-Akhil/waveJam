@@ -270,8 +270,8 @@ class WaveJamCaptureService : Service() {
       .build()
 
     val isOffline = WaveJamCoordinator.shared?.isOnlineMode == false
-    val minBytes = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-      .coerceAtLeast(if (isOffline) 192 * 4 * 5 else 960 * 4 * 4)
+    val rawMinBytes = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+    val minBytes = rawMinBytes.coerceAtLeast(if (isOffline) 96 * 4 * 4 else 960 * 4 * 4)
 
     val record = AudioRecord.Builder()
       .setAudioFormat(format)
@@ -384,8 +384,8 @@ class WaveJamCaptureService : Service() {
     val isOfflineSystem = sourceType == "system" && coord?.isOnlineMode == false
     val isOfflineLive = coord?.isOnlineMode == false
     val chunkFrames = when {
-      isOfflineSystem -> 192 // 4ms capture chunks with startup HAL backlog flush
-      isOfflineLive -> 480   // 10ms over LAN/Hotspot mic
+      isOfflineSystem -> 96  // 2ms capture micro-chunks for minimum physical hotspot lag
+      isOfflineLive -> 240   // 5ms over LAN/Hotspot mic
       else -> 960            // 20ms Online
     }
     val readBuf = ShortArray(chunkFrames * channels)
@@ -450,7 +450,7 @@ class WaveJamCaptureService : Service() {
         if (warmupFlushing) {
           flushedChunks++
           if (flushedChunks >= 8) {
-            if (readElapsedMs >= 2.2) realTimeStreak++ else realTimeStreak = 0
+            if (readElapsedMs >= 1.1) realTimeStreak++ else realTimeStreak = 0
             if (realTimeStreak >= 2 || flushedChunks >= 28) {
               warmupFlushing = false
             }

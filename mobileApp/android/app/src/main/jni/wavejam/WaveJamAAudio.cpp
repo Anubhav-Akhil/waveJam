@@ -41,6 +41,7 @@ struct AAudioLib {
   aaudio_result_t (*requestStop)(AAudioStream*) = nullptr;
   int32_t (*getSampleRate)(AAudioStream*) = nullptr;
   aaudio_performance_mode_t (*getPerformanceMode)(AAudioStream*) = nullptr;
+  int32_t (*getSharingMode)(AAudioStream*) = nullptr;
   int32_t (*getFramesPerBurst)(AAudioStream*) = nullptr;
   int32_t (*getBufferCapacityInFrames)(AAudioStream*) = nullptr;
   int32_t (*setBufferSizeInFrames)(AAudioStream*, int32_t) = nullptr;
@@ -80,6 +81,7 @@ struct AAudioLib {
     requestStop = reinterpret_cast<decltype(requestStop)>(dlsym(handle, "AAudioStream_requestStop"));
     getSampleRate = reinterpret_cast<decltype(getSampleRate)>(dlsym(handle, "AAudioStream_getSampleRate"));
     getPerformanceMode = reinterpret_cast<decltype(getPerformanceMode)>(dlsym(handle, "AAudioStream_getPerformanceMode"));
+    getSharingMode = reinterpret_cast<decltype(getSharingMode)>(dlsym(handle, "AAudioStream_getSharingMode"));
     getFramesPerBurst = reinterpret_cast<decltype(getFramesPerBurst)>(dlsym(handle, "AAudioStream_getFramesPerBurst"));
     getBufferCapacityInFrames = reinterpret_cast<decltype(getBufferCapacityInFrames)>(dlsym(handle, "AAudioStream_getBufferCapacityInFrames"));
     setBufferSizeInFrames = reinterpret_cast<decltype(setBufferSizeInFrames)>(dlsym(handle, "AAudioStream_setBufferSizeInFrames"));
@@ -108,6 +110,7 @@ struct AAudioEngineState {
   int32_t halBufferFrames = 384;
   int32_t targetLeadFrames = 480;
   bool ultraLow = false;
+  bool isExclusive = false;
 
   std::atomic<bool> active{false};
   std::atomic<bool> failed{false};
@@ -238,25 +241,35 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
 
   const int32_t rate = (preferredSampleRate == 44100 || preferredSampleRate == 48000) ? preferredSampleRate : 48000;
 
-  // Try EXCLUSIVE MMAP low-latency when ultraLowLatency is enabled (avoids ~8-15ms AudioFlinger mixer delay),
-  // falling back cleanly to SHARED / USAGE_GAME if OEM hardware declines EXCLUSIVE.
+  // In ultraLowLatency offline mode, prefer USAGE_GAME first to bypass OEM USAGE_MEDIA Dolby/Dirac effect queues
+  // (+10-18ms hidden latency), trying EXCLUSIVE MMAP before SHARED LOW_LATENCY.
   AAudioStream* s = nullptr;
   if (ultraLowLatency) {
-    AAudioStream* exMedia = openSingleStream(rate, 1, 2, AAUDIO_SHARING_MODE_EXCLUSIVE);
-    if (exMedia) {
-      if (gState.lib.getPerformanceMode(exMedia) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
-        s = exMedia;
+    AAudioStream* exGame = openSingleStream(rate, 14, 2, AAUDIO_SHARING_MODE_EXCLUSIVE);
+    if (exGame) {
+      if (gState.lib.getPerformanceMode(exGame) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
+        s = exGame;
       } else {
-        gState.lib.closeStream(exMedia);
+        gState.lib.closeStream(exGame);
       }
     }
     if (!s) {
-      AAudioStream* exGame = openSingleStream(rate, 14, 4, AAUDIO_SHARING_MODE_EXCLUSIVE);
-      if (exGame) {
-        if (gState.lib.getPerformanceMode(exGame) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
-          s = exGame;
+      AAudioStream* shGame = openSingleStream(rate, 14, 2, AAUDIO_SHARING_MODE_SHARED);
+      if (shGame) {
+        if (gState.lib.getPerformanceMode(shGame) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
+          s = shGame;
         } else {
-          gState.lib.closeStream(exGame);
+          gState.lib.closeStream(shGame);
+        }
+      }
+    }
+    if (!s) {
+      AAudioStream* exMedia = openSingleStream(rate, 1, 2, AAUDIO_SHARING_MODE_EXCLUSIVE);
+      if (exMedia) {
+        if (gState.lib.getPerformanceMode(exMedia) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
+          s = exMedia;
+        } else {
+          gState.lib.closeStream(exMedia);
         }
       }
     }
@@ -286,18 +299,21 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   const int32_t actualRate = gState.lib.getSampleRate(s);
   const int32_t burst = std::max<int32_t>(64, gState.lib.getFramesPerBurst(s));
   const int32_t cap = gState.lib.getBufferCapacityInFrames(s);
+  const bool exclusive = (gState.lib.getSharingMode != nullptr) &&
+                         (gState.lib.getSharingMode(s) == AAUDIO_SHARING_MODE_EXCLUSIVE);
   const int32_t targetHal = ultraLowLatency
-    ? std::min(cap, std::max<int32_t>(burst * 2, actualRate / 200))
+    ? std::min(cap, exclusive ? burst : std::max<int32_t>(burst * 2, actualRate / 250))
     : std::min(cap, std::max(burst * 2, actualRate / 80));
   gState.lib.setBufferSizeInFrames(s, targetHal);
 
   gState.stream = s;
   gState.ultraLow = (ultraLowLatency == JNI_TRUE);
+  gState.isExclusive = exclusive;
   gState.sampleRate = actualRate > 0 ? actualRate : rate;
   gState.burstFrames = burst;
   gState.halBufferFrames = std::max(1, gState.lib.getBufferSizeInFrames(s));
   gState.targetLeadFrames = ultraLowLatency
-    ? std::min(gState.sampleRate / 55, std::max<int32_t>(burst + burst / 2, 240)) // ~5-6ms ideal SPSC lead for 0ms offline sync
+    ? std::min(gState.sampleRate / 80, std::max<int32_t>(burst, 128)) // ~2.7-4ms SPSC headroom for 0ms offline sync
     : std::max(burst * 2, gState.sampleRate / 90); // ~11ms SPSC ring headroom for Online Anywhere
   gState.smoothedHalMs = (static_cast<double>(gState.halBufferFrames) * 1000.0) / gState.sampleRate;
   gState.writeIdx.store(0, std::memory_order_relaxed);
@@ -390,7 +406,9 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeGetDelayMs(JNIEnv* /*env*/, jcl
     }
   }
 
-  return ringMs + gState.smoothedHalMs;
+  // Model physical downstream speaker DAC stage beyond DMA write/read cursor
+  const double dacBiasMs = gState.isExclusive ? 3.0 : (gState.ultraLow ? 6.5 : 6.0);
+  return ringMs + gState.smoothedHalMs + dacBiasMs;
 }
 
 JNIEXPORT void JNICALL

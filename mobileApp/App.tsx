@@ -233,6 +233,7 @@ function WaveJamApp() {
     autoSync: true,
   });
   const [autoSyncEnabled, setAutoSyncEnabled] = useState(true);
+  const [calibratingMic, setCalibratingMic] = useState(false);
 
   // App Self-Update state
   const [appVersionInfo, setAppVersionInfo] = useState({ versionCode: 19, versionName: '1.0.19' });
@@ -744,6 +745,9 @@ function WaveJamApp() {
     setGlobalBursts([]);
     setVibeBadge('');
     setAutoSyncEnabled(true);
+    setCalibratingMic(false);
+    setTrimMs(0);
+    WaveJamNative.setDeviceTrim(0);
     const defaultLat = netModeRef.current === 'offline' ? 0 : 260;
     setHostLatency(defaultLat);
     setRoomLatency(defaultLat);
@@ -1231,6 +1235,20 @@ function WaveJamApp() {
     const clamped = Math.max(-300, Math.min(300, Math.round(next)));
     setTrimMs(clamped);
     WaveJamNative.setDeviceTrim(clamped);
+  };
+
+  const handleMicAlign = async () => {
+    if (calibratingMic) return;
+    setCalibratingMic(true);
+    try {
+      const res = await WaveJamNative.calibrateAcousticSync();
+      setTrimMs(res.trimMs);
+      showToast(res.message || `Aligned speakers (${res.trimMs}ms trim)`, 'info');
+    } catch (err: any) {
+      showToast(err?.message || 'Keep phones close with audio playing and retry Mic Align.');
+    } finally {
+      setCalibratingMic(false);
+    }
   };
 
   const applyEqPreset = (presetKey: keyof typeof EQ_PRESETS) => {
@@ -2529,8 +2547,22 @@ function WaveJamApp() {
 
                     <View style={styles.subBox}>
                       <View style={styles.sliderHead}>
-                        <Text style={styles.sliderLabel}>Bluetooth / Speaker Trim</Text>
-                        <Text style={styles.monoSm}>{trimMs > 0 ? `+${trimMs}ms` : `${trimMs}ms`}</Text>
+                        <Text style={styles.sliderLabel}>
+                          {netMode === 'offline' ? 'Speaker Sync Trim' : 'Bluetooth / Speaker Trim'}
+                        </Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Pressable
+                            testID="receiver-mic-align"
+                            disabled={calibratingMic}
+                            style={[styles.chipBtn, calibratingMic && styles.chipBtnActive, { marginRight: 0 }]}
+                            onPress={handleMicAlign}
+                          >
+                            <Text style={[styles.chipText, calibratingMic && styles.chipTextActive]}>
+                              {calibratingMic ? 'Aligning…' : 'Mic Align'}
+                            </Text>
+                          </Pressable>
+                          <Text style={styles.monoSm}>{trimMs > 0 ? `+${trimMs}ms` : `${trimMs}ms`}</Text>
+                        </View>
                       </View>
                       <TouchSlider
                         value={trimMs}
@@ -2540,8 +2572,8 @@ function WaveJamApp() {
                         onChange={(v) => applyTrim(v)}
                       />
                       <View style={styles.quickUrlRow}>
-                        <Pressable style={styles.chipBtn} onPress={() => applyTrim(trimMs - 10)}>
-                          <Text style={styles.chipText}>-10ms</Text>
+                        <Pressable style={styles.chipBtn} onPress={() => applyTrim(trimMs - (netMode === 'offline' ? 2 : 10))}>
+                          <Text style={styles.chipText}>{netMode === 'offline' ? '-2ms' : '-10ms'}</Text>
                         </Pressable>
                         <Pressable style={styles.chipBtn} onPress={() => applyTrim(-140)}>
                           <Text style={styles.chipText}>Bluetooth (-140ms)</Text>
@@ -2549,8 +2581,8 @@ function WaveJamApp() {
                         <Pressable style={styles.chipBtn} onPress={() => applyTrim(0)}>
                           <Text style={styles.chipText}>Reset 0ms</Text>
                         </Pressable>
-                        <Pressable style={styles.chipBtn} onPress={() => applyTrim(trimMs + 10)}>
-                          <Text style={styles.chipText}>+10ms</Text>
+                        <Pressable style={styles.chipBtn} onPress={() => applyTrim(trimMs + (netMode === 'offline' ? 2 : 10))}>
+                          <Text style={styles.chipText}>{netMode === 'offline' ? '+2ms' : '+10ms'}</Text>
                         </Pressable>
                       </View>
                     </View>
