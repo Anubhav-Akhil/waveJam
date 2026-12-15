@@ -174,6 +174,8 @@ class WaveJamLocalServer(
     var trimMs: Double = 0.0,
     var status: String = "idle",
     var cushionMs: Double = 0.0,
+    var autoSync: Boolean = true,
+    var resyncCount: Int = 0,
     var updatedAt: Long = 0L,
   )
 
@@ -206,6 +208,7 @@ class WaveJamLocalServer(
     var targetLatencyMs: Int = 0,
     var baseTargetLatencyMs: Int = 0,
     var lastLatencyAdjustAt: Long = 0L,
+    var autoSync: Boolean = true,
     var masterVolume: Double = 1.0,
     @Volatile var prevBinaryPayload: ByteArray? = null,
     val streamConfig: StreamConfig = StreamConfig(),
@@ -534,6 +537,7 @@ class WaveJamLocalServer(
       "host:stream-config" -> updateStreamConfig(conn, msg)
       "host:stream-stop" -> stopStream(conn)
       "host:target-latency" -> updateTargetLatency(conn, msg)
+      "host:auto-sync" -> updateAutoSync(conn, msg)
       "host:master-volume" -> updateMasterVolume(conn, msg)
       "client:stats" -> updateClientStats(conn, msg)
       "client:rename" -> renameClient(conn, msg)
@@ -838,6 +842,18 @@ class WaveJamLocalServer(
     )
   }
 
+  private fun updateAutoSync(conn: ClientConn, msg: JSONObject) {
+    val room = getHostRoom(conn) ?: return
+    room.autoSync = msg.optBoolean("autoSync", true)
+    broadcastToRoom(
+      room,
+      JSONObject()
+        .put("type", "room:auto-sync")
+        .put("autoSync", room.autoSync)
+    )
+    broadcastRoomState(room)
+  }
+
   private fun updateClientStats(conn: ClientConn, msg: JSONObject) {
     val meta = clientMeta[conn.id] ?: return
     val room = meta.roomCode?.let { rooms[it] } ?: return
@@ -849,6 +865,8 @@ class WaveJamLocalServer(
       trimMs = msg.optDouble("trimMs", trimMs).coerceIn(-500.0, 500.0)
       status = sanitizeText(msg.optString("status"), 24, status)
       cushionMs = msg.optDouble("cushionMs", 0.0).coerceIn(0.0, 120.0)
+      autoSync = if (msg.has("autoSync")) msg.optBoolean("autoSync", autoSync) else autoSync
+      resyncCount = msg.optInt("resyncCount", resyncCount).coerceIn(0, 999999)
       updatedAt = now
     }
     syncSharedRoomLatency(room, now)
@@ -879,7 +897,7 @@ class WaveJamLocalServer(
     var nextTarget = cur
     if (desiredTarget >= cur + 10 && since >= 800L) {
       nextTarget = desiredTarget
-    } else if (desiredLift == 0 && cur > baseMs && since >= 6000L) {
+    } else if (desiredLift == 0 && cur > baseMs && since >= (if (room.autoSync) 2000L else 6000L)) {
       nextTarget = max(baseMs, cur - 10)
     }
 
@@ -929,6 +947,8 @@ class WaveJamLocalServer(
         .put("bufferMs", m.stats.bufferMs ?: JSONObject.NULL)
         .put("trimMs", m.stats.trimMs)
         .put("status", m.stats.status)
+        .put("autoSync", m.stats.autoSync)
+        .put("resyncCount", m.stats.resyncCount)
       arr.put(
         JSONObject()
           .put("id", id)
@@ -947,6 +967,7 @@ class WaveJamLocalServer(
       .put("udpPort", udpAudioPort)
       .put("targetLatencyMs", room.targetLatencyMs)
       .put("baseTargetLatencyMs", room.baseTargetLatencyMs)
+      .put("autoSync", room.autoSync)
       .put("masterVolume", room.masterVolume)
       .put("streamConfig", serializeStreamConfig(room.streamConfig))
       .put("members", arr)

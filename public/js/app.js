@@ -24,6 +24,7 @@ const state = {
   desiredSession: null, // persists across transient WebSocket drops for auto-rejoin
   inRoomHistoryEntry: false,
   autoAdaptMode: false,
+  autoSyncEnabled: true,
   networkMode: 'online', // Website uses Online Anywhere mode exclusively
   serverOrigin: location.origin,
   onlineStatus: null,
@@ -322,6 +323,16 @@ function handleServerMessage(msg) {
       applyRoomMasterVolume(msg.masterVolume);
       break;
 
+    case 'room:auto-sync':
+      if (state.room) state.room.autoSync = Boolean(msg.autoSync);
+      state.autoSyncEnabled = Boolean(msg.autoSync);
+      syncAutoSyncUI();
+      playerEngine.setAutoSync(state.autoSyncEnabled);
+      if (state.autoSyncEnabled && playerEngine.enabled) {
+        playerEngine.resyncNow();
+      }
+      break;
+
     case 'host:stream-stop':
       if (state.room) {
         state.room.streamConfig.active = false;
@@ -509,6 +520,9 @@ function enterRoomUI() {
   playerEngine.setTargetLatency(state.room.targetLatencyMs || 120);
   $('roomLatencySlider').value = String(state.room.targetLatencyMs || 120);
   $('roomLatencyVal').textContent = `${state.room.targetLatencyMs || 120}ms`;
+  state.autoSyncEnabled = state.room.autoSync !== false;
+  syncAutoSyncUI();
+  playerEngine.setAutoSync(state.autoSyncEnabled);
 
   // Restore saved trim & volume
   const savedTrim = Number(localStorage.getItem('wavejam_trim') || 0);
@@ -616,6 +630,22 @@ function leaveRoomCleanup({ targetTab = null } = {}) {
   const url = new URL(location.href);
   url.searchParams.delete('room');
   history.replaceState(null, '', url.toString());
+}
+
+function syncAutoSyncUI() {
+  const on = Boolean(state.autoSyncEnabled);
+  const hostToggle = $('hostAutoSyncToggle');
+  if (hostToggle) hostToggle.checked = on;
+  const rxBtn = $('autoSyncToggleBtn');
+  if (rxBtn) {
+    rxBtn.textContent = on ? 'ON' : 'OFF';
+    rxBtn.className = `btn btn-xs ${on ? 'btn-secondary' : 'btn-ghost'}`;
+  }
+  const meta = $('autoSyncMeta');
+  if (meta) {
+    const resyncs = playerEngine.resyncCount || 0;
+    meta.textContent = on ? (resyncs > 0 ? `Live 1s • ${resyncs}x fixed` : 'Live 1s') : 'Manual';
+  }
 }
 
 function updateRoomStateUI() {
@@ -770,6 +800,7 @@ function updatePlayerTelemetry(stats) {
   $('telSyncErr').textContent = `±${absErr.toFixed(1)}ms`;
   $('telBuffer').textContent = extraBuf > 0 ? `${bufMs}ms (+${extraBuf})` : `${bufMs}ms`;
   $('telEngine').textContent = stats.engineMode || '--';
+  syncAutoSyncUI();
   const statusStr = stats.status || 'waiting';
   $('stageTimingReadout').textContent = `${statusStr === 'synced' ? 'SYNC' : statusStr.toUpperCase()} ±${absErr.toFixed(1)}ms | ${bufMs}ms`;
 
@@ -838,9 +869,14 @@ function maybePushUrgentCushionStats(cushionMs) {
   });
 }
 
-// Report listener stats every 2 seconds to update host roster
+// Report listener stats every 1s when Auto Sync is ON (2s when OFF) to update host roster in real time
+let lastStatsIntervalSentAt = 0;
 setInterval(() => {
   if (!state.room || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+  const now = Date.now();
+  const cadenceMs = state.autoSyncEnabled ? 950 : 1950;
+  if (now - lastStatsIntervalSentAt < cadenceMs) return;
+  lastStatsIntervalSentAt = now;
   if (state.role === 'listener' || state.hostMonitorEnabled) {
     const s = playerEngine.latestStats;
     const cushionMs = playerEngine.enabled ? Math.round(s.adaptiveBufferMs || 0) : 0;
@@ -852,16 +888,19 @@ setInterval(() => {
       bufferMs: playerEngine.enabled ? s.bufferedMs : null,
       trimMs: playerEngine.deviceTrimMs,
       cushionMs,
+      autoSync: state.autoSyncEnabled,
+      resyncCount: playerEngine.resyncCount || 0,
       status: playerEngine.enabled ? s.status : 'awaiting-tap',
     });
   } else if (state.role === 'host') {
     sendJson({
       type: 'client:stats',
       rttMs: clockSync.rttMs,
+      autoSync: state.autoSyncEnabled,
       status: captureEngine.isCapturing ? 'broadcasting' : 'ready',
     });
   }
-}, 2000);
+}, 1000);
 
 function resolveInitialCodecChoice(selection) {
   state.autoAdaptMode = selection === 'auto';
@@ -1699,6 +1738,29 @@ $('stopCaptureBtn').addEventListener('click', () => {
 
 $('hostMonitorToggle').addEventListener('change', (e) => {
   setHostMonitor(e.target.checked);
+});
+
+$('hostAutoSyncToggle')?.addEventListener('change', (e) => {
+  const next = Boolean(e.target.checked);
+  state.autoSyncEnabled = next;
+  syncAutoSyncUI();
+  playerEngine.setAutoSync(next);
+  sendJson({ type: 'host:auto-sync', autoSync: next });
+});
+
+$('autoSyncToggleBtn')?.addEventListener('click', () => {
+  const next = !state.autoSyncEnabled;
+  state.autoSyncEnabled = next;
+  syncAutoSyncUI();
+  playerEngine.setAutoSync(next);
+  if (next && playerEngine.enabled) playerEngine.resyncNow();
+  if (state.role === 'host') sendJson({ type: 'host:auto-sync', autoSync: next });
+});
+
+$('resyncNowBtn')?.addEventListener('click', () => {
+  clockSync.ping();
+  playerEngine.resyncNow();
+  syncAutoSyncUI();
 });
 
 $('hostLiveCodec').addEventListener('change', (e) => {

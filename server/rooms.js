@@ -57,6 +57,8 @@ export class RoomManager {
         bufferMs: null,
         trimMs: 0,
         status: 'idle',
+        autoSync: true,
+        resyncCount: 0,
       },
     });
 
@@ -202,6 +204,10 @@ export class RoomManager {
         this._updateTargetLatency(client, msg);
         break;
 
+      case 'host:auto-sync':
+        this._updateAutoSync(client, msg);
+        break;
+
       case 'host:master-volume':
         this._updateMasterVolume(client, msg);
         break;
@@ -275,6 +281,7 @@ export class RoomManager {
       targetLatencyMs,
       baseTargetLatencyMs: targetLatencyMs,
       lastLatencyAdjustAt: 0,
+      autoSync: msg.autoSync !== false,
       masterVolume: clampNumber(msg.masterVolume, 0, 2.0, 1.0),
       streamConfig: {
         active: false,
@@ -559,6 +566,18 @@ export class RoomManager {
     this._broadcastRoomState(room);
   }
 
+  _updateAutoSync(client, msg) {
+    const room = this._getHostRoom(client);
+    if (!room) return;
+    room.autoSync = Boolean(msg.autoSync);
+    this._broadcastToRoom(room, {
+      type: 'room:auto-sync',
+      autoSync: room.autoSync,
+      serverTimeMs: getServerTimeMs(),
+    });
+    this._broadcastRoomState(room);
+  }
+
   _updateMasterVolume(client, msg) {
     const room = this._getHostRoom(client);
     if (!room) return;
@@ -584,6 +603,8 @@ export class RoomManager {
       trimMs: clampNumber(msg.trimMs, -500, 500, meta.stats.trimMs || 0),
       status: sanitizeText(msg.status, 24, meta.stats.status),
       cushionMs,
+      autoSync: msg.autoSync !== undefined ? Boolean(msg.autoSync) : (meta.stats.autoSync ?? true),
+      resyncCount: clampNumber(msg.resyncCount, 0, 999999, meta.stats.resyncCount || 0),
       updatedAt: now,
     };
 
@@ -619,7 +640,7 @@ export class RoomManager {
     if (desiredTarget >= current + 10 && sinceAdjust >= 800) {
       // Lift shared room target to match the highest active browser cushion so phones + browsers stay locked together
       nextTarget = desiredTarget;
-    } else if (desiredLift === 0 && current > baseMs && sinceAdjust >= 6000) {
+    } else if (desiredLift === 0 && current > baseMs && sinceAdjust >= (room.autoSync !== false ? 2000 : 6000)) {
       // Relax gently (-10ms steps) back to the host's base setting once every receiver has 0 cushion
       nextTarget = Math.max(baseMs, current - 10);
     }
@@ -685,6 +706,7 @@ export class RoomManager {
       hostId: room.hostId,
       targetLatencyMs: room.targetLatencyMs,
       baseTargetLatencyMs: room.baseTargetLatencyMs ?? room.targetLatencyMs,
+      autoSync: room.autoSync !== false,
       masterVolume: room.masterVolume,
       streamConfig: room.streamConfig,
       members,

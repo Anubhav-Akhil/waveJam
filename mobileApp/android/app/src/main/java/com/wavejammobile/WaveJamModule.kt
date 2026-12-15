@@ -450,6 +450,16 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   }
 
   @ReactMethod
+  fun setAutoSync(enabled: Boolean, asHost: Boolean) {
+    coordinator.setAutoSync(enabled, asHost)
+  }
+
+  @ReactMethod
+  fun resyncNow() {
+    coordinator.resyncNow()
+  }
+
+  @ReactMethod
   fun enableReceiverAudio() {
     coordinator.player.enable()
   }

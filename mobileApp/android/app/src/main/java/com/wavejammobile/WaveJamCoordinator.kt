@@ -66,6 +66,7 @@ class WaveJamCoordinator(
   @Volatile var isOnlineMode: Boolean = true
   @Volatile var currentGeneration: Int = 1
   @Volatile var targetLatencyMs: Int = 80
+  @Volatile var roomAutoSync: Boolean = true
   @Volatile var hostFileMonitor: Boolean = true
 
   val localServer = WaveJamLocalServer(appContext) { running, port, ips, error ->
@@ -117,6 +118,9 @@ class WaveJamCoordinator(
           "rttMs" to (clockSync.rttMs ?: -1.0),
           "jitterMs" to clockSync.jitterMs,
           "engine" to if (!isOnlineMode && udpVerified) "${player.activeOutputEngine} UDP" else player.activeOutputEngine,
+          "autoSync" to player.autoSyncEnabled,
+          "resyncCount" to player.autoResyncCount,
+          "lastResyncAtMs" to player.lastResyncAtMs.toDouble(),
         ))
       }
     },
@@ -138,15 +142,45 @@ class WaveJamCoordinator(
           msg.put("bufferMs", if (player.isEnabled()) player.latestBufferedMs else JSONObject.NULL)
           msg.put("trimMs", player.deviceTrimMs.toInt())
           msg.put("status", if (player.isEnabled()) player.latestStatus else "awaiting-tap")
+          msg.put("autoSync", player.autoSyncEnabled)
+          msg.put("resyncCount", player.autoResyncCount)
           if (!isOnlineMode && player.isEnabled()) {
             msg.put("cushionMs", player.latestAutoCushionMs)
           }
         } else {
+          msg.put("autoSync", player.autoSyncEnabled)
           msg.put("status", if (isCapturing) "broadcasting" else "ready")
         }
         sendJson(msg)
       }
-      handler.postDelayed(this, 2000L)
+      handler.postDelayed(this, if (player.autoSyncEnabled) 1000L else 2000L)
+    }
+  }
+
+  private val autoSyncAuditRunnable = object : Runnable {
+    override fun run() {
+      if (ws != null && roomCode != null && player.autoSyncEnabled && player.isEnabled()) {
+        val lastRtt = clockSync.rttMs
+        val bestRtt = clockSync.bestRttMs
+        if (lastRtt != null && bestRtt != null && lastRtt > bestRtt * 1.6 + 10.0) {
+          clockSync.recalibrateBurst()
+        } else {
+          clockSync.ping()
+        }
+        player.requestRealtimeAudit()
+        emitEvent("wj:telemetry", mapOf(
+          "status" to player.latestStatus,
+          "syncErrorMs" to player.latestSyncErrorMs,
+          "bufferMs" to player.latestBufferedMs,
+          "rttMs" to (clockSync.rttMs ?: -1.0),
+          "jitterMs" to clockSync.jitterMs,
+          "engine" to if (!isOnlineMode && udpVerified) "${player.activeOutputEngine} UDP" else player.activeOutputEngine,
+          "autoSync" to player.autoSyncEnabled,
+          "resyncCount" to player.autoResyncCount,
+          "lastResyncAtMs" to player.lastResyncAtMs.toDouble(),
+        ))
+      }
+      handler.postDelayed(this, 1000L)
     }
   }
 
@@ -222,6 +256,7 @@ class WaveJamCoordinator(
     shouldReconnect = false
     handler.removeCallbacks(reconnectRunnable)
     handler.removeCallbacks(statsRunnable)
+    handler.removeCallbacks(autoSyncAuditRunnable)
     stopOfflineUdpTransport()
     remoteStreamActive = false
     clockSync.stop()
@@ -282,7 +317,9 @@ class WaveJamCoordinator(
           clockSync.start()
         }
         handler.removeCallbacks(statsRunnable)
-        handler.postDelayed(statsRunnable, 2000L)
+        handler.postDelayed(statsRunnable, if (player.autoSyncEnabled) 1000L else 2000L)
+        handler.removeCallbacks(autoSyncAuditRunnable)
+        handler.postDelayed(autoSyncAuditRunnable, 1000L)
       }
 
       override fun onMessage(webSocket: WebSocket, text: String) {
@@ -323,6 +360,7 @@ class WaveJamCoordinator(
   private fun handleSocketDown() {
     clockSync.stop()
     handler.removeCallbacks(statsRunnable)
+    handler.removeCallbacks(autoSyncAuditRunnable)
     emitEvent("wj:connection", mapOf("status" to "disconnected", "text" to "Reconnecting…"))
     if (shouldReconnect) {
       val wait = backoffMs
@@ -537,6 +575,8 @@ class WaveJamCoordinator(
           roomTitle = room.optString("title")
           targetLatencyMs = room.optInt("targetLatencyMs", 120)
           player.targetLatencyMs = targetLatencyMs.toDouble()
+          roomAutoSync = room.optBoolean("autoSync", true)
+          player.autoSyncEnabled = roomAutoSync
           player.masterVolume = room.optDouble("masterVolume", 1.0).toFloat()
           val sc = room.optJSONObject("streamConfig")
           if (sc != null) {
@@ -567,6 +607,8 @@ class WaveJamCoordinator(
           roomTitle = room.optString("title")
           targetLatencyMs = room.optInt("targetLatencyMs", 120)
           player.targetLatencyMs = targetLatencyMs.toDouble()
+          roomAutoSync = room.optBoolean("autoSync", roomAutoSync)
+          player.autoSyncEnabled = roomAutoSync
           player.masterVolume = room.optDouble("masterVolume", 1.0).toFloat()
           val sc = room.optJSONObject("streamConfig")
           if (sc != null) {
@@ -629,6 +671,16 @@ class WaveJamCoordinator(
         player.masterVolume = msg.optDouble("masterVolume", 1.0).toFloat()
         emitEvent("wj:room", mapOf("json" to rawText))
       }
+      "room:auto-sync" -> {
+        val enabled = msg.optBoolean("autoSync", true)
+        roomAutoSync = enabled
+        player.autoSyncEnabled = enabled
+        if (enabled && player.isEnabled()) {
+          clockSync.ping()
+          player.requestRealtimeAudit()
+        }
+        emitEvent("wj:room", mapOf("json" to rawText))
+      }
       "host:stream-stop" -> {
         remoteStreamActive = false
         if (role != "host") {
@@ -665,6 +717,40 @@ class WaveJamCoordinator(
     if (rtt >= 260.0) return "adpcm-low"
     if (isOnline || rtt >= 130.0) return "adpcm-eco"
     return "adpcm"
+  }
+
+  fun setAutoSync(enabled: Boolean, asHost: Boolean) {
+    player.autoSyncEnabled = enabled
+    if (enabled && player.isEnabled()) {
+      clockSync.ping()
+      player.requestRealtimeAudit()
+    }
+    if (asHost && role == "host") {
+      roomAutoSync = enabled
+      sendJson(JSONObject().put("type", "host:auto-sync").put("autoSync", enabled))
+    }
+    handler.post {
+      emitEvent("wj:telemetry", mapOf(
+        "status" to player.latestStatus,
+        "syncErrorMs" to player.latestSyncErrorMs,
+        "bufferMs" to player.latestBufferedMs,
+        "rttMs" to (clockSync.rttMs ?: -1.0),
+        "jitterMs" to clockSync.jitterMs,
+        "engine" to if (!isOnlineMode && udpVerified) "${player.activeOutputEngine} UDP" else player.activeOutputEngine,
+        "autoSync" to player.autoSyncEnabled,
+        "resyncCount" to player.autoResyncCount,
+        "lastResyncAtMs" to player.lastResyncAtMs.toDouble(),
+      ))
+    }
+  }
+
+  fun resyncNow() {
+    if (!isOnlineMode && udpVerified) {
+      clockSync.recalibrateBurst()
+    } else {
+      clockSync.ping()
+    }
+    player.requestRealtimeAudit()
   }
 
   fun setCodec(codecSelection: String, isOnline: Boolean = false) {

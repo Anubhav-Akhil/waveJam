@@ -21,11 +21,21 @@ export class ScheduledAudioEngine {
     this.targetLatencyMs = 120;
     this.deviceTrimMs = 0;
     this.hardwareLatencyMs = 0;
+    this.autoSync = false;
+    this.resyncCount = 0;
+    this._resyncRequested = false;
 
     this.reset(-1);
   }
 
-  setParams({ targetLatencyMs, deviceTrimMs, hardwareLatencyMs }) {
+  resyncNow() {
+    this._resyncRequested = true;
+  }
+
+  setParams({ targetLatencyMs, deviceTrimMs, hardwareLatencyMs, autoSync }) {
+    if (typeof autoSync === 'boolean') {
+      this.autoSync = autoSync;
+    }
     if (Number.isFinite(targetLatencyMs)) {
       const nextTarget = Math.min(2500, Math.max(60, targetLatencyMs));
       const delta = nextTarget - this.targetLatencyMs;
@@ -222,9 +232,11 @@ export class ScheduledAudioEngine {
 
     let syncErrorMs = (startCtxTime - targetCtxTime) * 1000;
     let targetRate = 1.0;
-    const snapLimitMs = 28;
+    const wantResync = this.autoSync && this._resyncRequested;
+    this._resyncRequested = false;
+    const snapLimitMs = wantResync ? 6.5 : this.autoSync ? 16 : 28;
 
-    if (Math.abs(syncErrorMs) > snapLimitMs && targetCtxTime >= nowCtx + 0.022) {
+    if (Math.abs(syncErrorMs) > snapLimitMs && targetCtxTime >= nowCtx + (wantResync ? 0.012 : 0.022)) {
       startCtxTime = targetCtxTime;
       syncErrorMs = 0;
       this.filteredErrorMs = 0;
@@ -234,6 +246,7 @@ export class ScheduledAudioEngine {
       isDiscontinuity = true;
       this.lateStreaks = 0;
       this.status = 'synced';
+      this.resyncCount++;
     } else {
       if (syncErrorMs > 22) {
         this.lateStreaks++;
@@ -255,9 +268,11 @@ export class ScheduledAudioEngine {
 
       this.filteredErrorMs = this.filteredErrorMs * 0.88 + Math.max(-22, Math.min(22, syncErrorMs)) * 0.12;
       const errMag = Math.abs(this.filteredErrorMs);
+      const unlockLimit = this.autoSync ? 2.0 : 4.2;
+      const lockLimit = this.autoSync ? 0.8 : 2.0;
       if (this.pitchLocked) {
-        if (errMag > 4.2) this.pitchLocked = false;
-      } else if (errMag <= 2.0) {
+        if (errMag > unlockLimit) this.pitchLocked = false;
+      } else if (errMag <= lockLimit) {
         this.pitchLocked = true;
       }
 
@@ -265,7 +280,8 @@ export class ScheduledAudioEngine {
         targetRate = 1.0;
         this.status = 'synced';
       } else {
-        const adj = Math.max(-0.0028, Math.min(0.0028, this.filteredErrorMs * 0.00035));
+        const slope = this.autoSync ? 0.0005 : 0.00035;
+        const adj = Math.max(-0.0028, Math.min(0.0028, this.filteredErrorMs * slope));
         targetRate = 1.0 + adj;
         this.status = Math.abs(syncErrorMs) <= 12 ? 'synced' : 'syncing';
       }
@@ -370,6 +386,9 @@ export class SyncPlayerEngine {
     this.targetLatencyMs = 120;
     this.adaptiveBufferMs = 0;
     this.deviceTrimMs = 0;
+    this.autoSync = true;
+    this.resyncCount = 0;
+    this._autoSyncTimer = null;
     this.eq = { ...EQ_PRESETS.flat };
 
     this.audioEpochServerMs = null;
@@ -468,9 +487,11 @@ export class SyncPlayerEngine {
           worklet.port.onmessage = (e) => {
             if (e.data?.type === 'stats') {
               this.adaptiveBufferMs = Number.isFinite(e.data.autoCushionMs) ? e.data.autoCushionMs : 0;
+              this.resyncCount = Number(e.data.resyncCount) || this.resyncCount;
               this.latestStats = {
                 ...e.data,
                 adaptiveBufferMs: this.adaptiveBufferMs,
+                resyncCount: this.resyncCount,
                 engineMode: 'AudioWorklet',
                 sampleRate: ctx.sampleRate,
               };
@@ -496,11 +517,13 @@ export class SyncPlayerEngine {
           if (!this.scheduledEngine) return;
           this.scheduledEngine.refreshBufferMetric();
           this.adaptiveBufferMs = this.scheduledEngine.autoCushionMs || 0;
+          this.resyncCount = this.scheduledEngine.resyncCount || 0;
           const s = {
             syncErrorMs: this.scheduledEngine.syncErrorMs,
             bufferedMs: this.scheduledEngine.bufferedMs,
             status: this.scheduledEngine.status,
             speedRatio: this.scheduledEngine.speedRatio,
+            resyncCount: this.resyncCount,
             engineMode: 'Native-Sync',
             sampleRate: ctx.sampleRate,
           };
@@ -518,6 +541,7 @@ export class SyncPlayerEngine {
     }
 
     this.enabled = true;
+    this._startAutoSyncLoop();
     this._applyGain();
     this._requestWakeLock();
     return this.audioCtx.state;
@@ -525,6 +549,7 @@ export class SyncPlayerEngine {
 
   async disable() {
     this.enabled = false;
+    this._stopAutoSyncLoop();
     this.resetBuffer();
     if (this._wakeLock) {
       try {
@@ -788,12 +813,53 @@ export class SyncPlayerEngine {
       targetLatencyMs: Math.min(2500, this.targetLatencyMs),
       deviceTrimMs: this.deviceTrimMs,
       hardwareLatencyMs: hwLatMs,
+      autoSync: this.autoSync,
     };
 
     if (this.useWorklet && this.playNode?.port) {
       this.playNode.port.postMessage({ type: 'params', ...params });
     } else if (this.scheduledEngine) {
       this.scheduledEngine.setParams(params);
+    }
+  }
+
+  setAutoSync(enabled) {
+    this.autoSync = Boolean(enabled);
+    this._pushParams();
+    if (this.enabled) {
+      if (this.autoSync) this._startAutoSyncLoop();
+      else this._stopAutoSyncLoop();
+    }
+  }
+
+  resyncNow() {
+    if (!this.enabled) return;
+    this._updateAudioEpoch(false);
+    if (this.useWorklet && this.playNode?.port) {
+      this.playNode.port.postMessage({ type: 'resync' });
+    } else if (this.scheduledEngine) {
+      this.scheduledEngine.resyncNow();
+    }
+  }
+
+  _startAutoSyncLoop() {
+    this._stopAutoSyncLoop();
+    if (!this.autoSync) return;
+    this._autoSyncTimer = setInterval(() => {
+      if (!this.enabled || !this.autoSync) return;
+      this.clockSync?.ping?.();
+      this._updateAudioEpoch(false);
+      const err = Math.abs(this.latestStats?.syncErrorMs || 0);
+      if (err >= 6.5 && this.latestStats?.status !== 'waiting') {
+        this.resyncNow();
+      }
+    }, 1000);
+  }
+
+  _stopAutoSyncLoop() {
+    if (this._autoSyncTimer) {
+      clearInterval(this._autoSyncTimer);
+      this._autoSyncTimer = null;
     }
   }
 

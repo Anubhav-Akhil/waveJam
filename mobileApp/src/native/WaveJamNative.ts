@@ -157,6 +157,14 @@ export const WaveJamNative = {
     NativeBridge?.setEq(bass, mid, treble);
   },
 
+  setAutoSync(enabled: boolean, asHost = false) {
+    NativeBridge?.setAutoSync?.(enabled, asHost);
+  },
+
+  resyncNow() {
+    NativeBridge?.resyncNow?.();
+  },
+
   sendChat(text: string) {
     NativeBridge?.sendChat(text);
   },

@@ -232,6 +232,143 @@ test('App surfaces available update in header and prominently at top of Home wit
   }
 });
 
+test('Auto Sync (Every 1s) controls toggle room auto-sync and trigger immediate resync', async () => {
+  const prevAvailable = WaveJamNative.isAvailable;
+  const listeners: Record<string, (p: any) => void> = {};
+  const origAddListener = WaveJamNative.addListener;
+  const origGetVer = WaveJamNative.getAppVersionInfo;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origSetAutoSync = WaveJamNative.setAutoSync;
+  const origResyncNow = WaveJamNative.resyncNow;
+  const origEnableRecv = WaveJamNative.enableReceiverAudio;
+  const origSetLatency = WaveJamNative.setHostTargetLatency;
+  const origSetPref = WaveJamNative.setPref;
+  const origGetPref = WaveJamNative.getPref;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.addListener = jest.fn((event, cb) => {
+    listeners[event] = cb;
+    return { remove: () => {} };
+  });
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 34,
+    versionName: '1.0.34',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
+  WaveJamNative.setPref = jest.fn();
+  WaveJamNative.setHostTargetLatency = jest.fn();
+  WaveJamNative.setAutoSync = jest.fn();
+  WaveJamNative.resyncNow = jest.fn();
+  WaveJamNative.enableReceiverAudio = jest.fn();
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+
+    const baseRoom = {
+      code: 'SYNC1',
+      title: "Host's Jam",
+      hostName: 'Host',
+      hostId: 'h1',
+      targetLatencyMs: 25,
+      masterVolume: 1,
+      autoSync: true,
+      streamConfig: {
+        active: true,
+        generation: 1,
+        codec: 'adpcm',
+        sampleRate: 48000,
+        channels: 2,
+        sourceType: 'system',
+        nowPlaying: 'Whole Device Audio',
+      },
+      members: [
+        { id: 'h1', name: 'Host', role: 'host', deviceType: 'android' },
+        { id: 'l1', name: 'Listener', role: 'listener', deviceType: 'android' },
+      ],
+    };
+
+    // Host role view exposes Host Auto Sync (Every 1s) toggle
+    await ReactTestRenderer.act(async () => {
+      const msg = {
+        type: 'room:joined',
+        role: 'host',
+        memberId: 'h1',
+        room: baseRoom,
+      };
+      listeners['wj:room']?.({ ...msg, raw: JSON.stringify(msg), json: JSON.stringify(msg) });
+    });
+
+    const hostDump = JSON.stringify(tree!.toJSON());
+    expect(hostDump).toContain('SYNC1');
+    expect(hostDump).toContain('Auto Sync (Every 1s)');
+    const hostToggle = tree!.root.findByProps({ testID: 'host-auto-sync-toggle' });
+    await ReactTestRenderer.act(async () => {
+      hostToggle.props.onPress();
+    });
+    expect(WaveJamNative.setAutoSync).toHaveBeenCalledWith(false, true);
+
+    // Switch to Receiver role view and test local Auto Sync toggle + Resync Now
+    await ReactTestRenderer.act(async () => {
+      const listenerMsg = {
+        type: 'room:joined',
+        role: 'listener',
+        memberId: 'l1',
+        room: { ...baseRoom, autoSync: true },
+      };
+      listeners['wj:room']?.({
+        ...listenerMsg,
+        raw: JSON.stringify(listenerMsg),
+        json: JSON.stringify(listenerMsg),
+      });
+    });
+
+    if (tree!.root.findAllByProps({ testID: 'receiver-auto-sync-toggle' }).length === 0) {
+      const unlockNode = tree!.root.findAll(
+        (n) => typeof n.props?.children === 'string' && n.props.children.includes('Tap to Start Synced Audio'),
+      )[0];
+      let cur: any = unlockNode;
+      while (cur && typeof cur.props?.onPress !== 'function') cur = cur.parent;
+      await ReactTestRenderer.act(async () => {
+        cur?.props.onPress();
+      });
+    }
+
+    const recvToggle = tree!.root.findByProps({ testID: 'receiver-auto-sync-toggle' });
+    const resyncBtn = tree!.root.findByProps({ testID: 'receiver-resync-now' });
+    await ReactTestRenderer.act(async () => {
+      recvToggle.props.onPress();
+      resyncBtn.props.onPress();
+    });
+
+    expect(WaveJamNative.setAutoSync).toHaveBeenCalledWith(false, false);
+    expect(WaveJamNative.resyncNow).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(tree!.toJSON())).toContain('Auto Sync (Every 1s)');
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
+    WaveJamNative.getAppVersionInfo = origGetVer;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.setAutoSync = origSetAutoSync;
+    WaveJamNative.resyncNow = origResyncNow;
+    WaveJamNative.enableReceiverAudio = origEnableRecv;
+    WaveJamNative.setHostTargetLatency = origSetLatency;
+    WaveJamNative.setPref = origSetPref;
+    WaveJamNative.getPref = origGetPref;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});
+
 test('Offline Host hides offline song controls when Whole Device Audio is selected', async () => {
   const prevAvailable = WaveJamNative.isAvailable;
   const listeners: Record<string, (p: any) => void> = {};

@@ -72,6 +72,10 @@ class WaveJamPlayerEngine(
   @Volatile var latestBufferedMs: Double = 0.0
   @Volatile var latestAutoCushionMs: Double = 0.0
   @Volatile var activeOutputEngine: String = "AAudio"
+  @Volatile var autoSyncEnabled: Boolean = true
+  @Volatile var autoResyncRequested: Boolean = false
+  @Volatile var autoResyncCount: Int = 0
+  @Volatile var lastResyncAtMs: Long = 0L
   @Volatile var offlineDirectSync: Boolean = false
   @Volatile var offlineSourceType: String = "system"
 
@@ -114,6 +118,8 @@ class WaveJamPlayerEngine(
   fun enable() {
     if (enabledFlag.getAndSet(true)) return
     resetBuffer()
+    autoResyncCount = 0
+    lastResyncAtMs = 0L
     autoCushionMs = 0.0
     lastUnderrunAtMs = 0L
     acquireWakeLock()
@@ -139,11 +145,18 @@ class WaveJamPlayerEngine(
     onStats("waiting", 0.0, 0.0)
   }
 
+  fun requestRealtimeAudit() {
+    if (autoSyncEnabled && enabledFlag.get()) {
+      autoResyncRequested = true
+    }
+  }
+
   fun resetBuffer() {
     queue.clear()
     pushGen = -1
     pushLastSeq = -1L
     autoCushionMs = 0.0
+    autoResyncRequested = false
     lastUnderrunAtMs = 0L
     if (runningFlag.get()) {
       resetRequested = true
@@ -872,11 +885,28 @@ class WaveJamPlayerEngine(
     latestSyncErrorMs = rawErrorMs
     latestBufferedMs = computeBufferedMs()
 
-    if (rawErrorMs > 22.0) {
-      // Only snap forward when queue holds >= 14ms future audio beyond desiredCaptureMs
+    val doAudit = autoSyncEnabled && autoResyncRequested
+    if (autoResyncRequested) autoResyncRequested = false
+    val tailCheck = if (doAudit && autoCushionMs > 2.0) queue.peekLast() else null
+    if (doAudit && autoCushionMs > 2.0) {
+      val tailCheckEndMs = if (tailCheck != null) tailCheck.captureServerTimeMs + (tailCheck.frameCount * 1000.0) / tailCheck.sampleRate else playedServerTimeMs
+      val minHeadroomForTrim = if (isOfflineLive) 4.0 else 12.0
+      if (tailCheckEndMs - desiredCaptureMs > minHeadroomForTrim) {
+        autoCushionMs = max(0.0, autoCushionMs - 1.5)
+        latestAutoCushionMs = autoCushionMs
+        effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
+        desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 5.0 else 6.0))
+      }
+    }
+
+    val snapThresh = if (doAudit) 6.5 else if (autoSyncEnabled) 14.0 else 22.0
+    val snapLeadMin = if (doAudit) (if (isOfflineLive) 6.0 else 10.0) else 14.0
+
+    if (rawErrorMs > snapThresh) {
+      // Only snap forward when queue holds healthy future audio beyond desiredCaptureMs
       val tail = queue.peekLast()
       val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else Double.NEGATIVE_INFINITY
-      if (tailEndMs > desiredCaptureMs + 14.0) {
+      if (tailEndMs > desiredCaptureMs + snapLeadMin) {
         var targetPkt: JamProtocol.DecodedPacket? = pkt
         while (targetPkt != null) {
           val endMs = targetPkt.captureServerTimeMs + (targetPkt.frameCount * 1000.0) / targetPkt.sampleRate
@@ -893,6 +923,10 @@ class WaveJamPlayerEngine(
             lateStreaks = 0
             latestSyncErrorMs = 0.0
             latestStatus = "synced"
+            if (autoSyncEnabled) {
+              autoResyncCount++
+              lastResyncAtMs = System.currentTimeMillis()
+            }
             pkt = targetPkt
             break
           }
@@ -912,7 +946,7 @@ class WaveJamPlayerEngine(
         }
         filteredErrorMs = rawErrorMs.coerceAtMost(22.0)
       }
-    } else if (rawErrorMs < -22.0) {
+    } else if (rawErrorMs < -snapThresh) {
       if (rawErrorMs < -450.0) {
         // Large offset jump (e.g. reconnect / clock rebase): re-anchor smoothly instead of stalling
         fillDecayingSilence(outL, outR, 0)
@@ -921,6 +955,10 @@ class WaveJamPlayerEngine(
         fadeSamplesRemaining = fadeTotalSamples
         latestSyncErrorMs = 0.0
         latestStatus = "syncing"
+        if (autoSyncEnabled) {
+          autoResyncCount++
+          lastResyncAtMs = System.currentTimeMillis()
+        }
         return
       }
       // Playing slightly early: fade cleanly to silence and hold exact delta
@@ -935,6 +973,10 @@ class WaveJamPlayerEngine(
       lateStreaks = 0
       latestSyncErrorMs = 0.0
       latestStatus = "synced"
+      if (autoSyncEnabled) {
+        autoResyncCount++
+        lastResyncAtMs = System.currentTimeMillis()
+      }
       return
     } else {
       lateStreaks = 0
@@ -961,8 +1003,18 @@ class WaveJamPlayerEngine(
     val errFilterAlpha = if (isOfflineLive) 0.15 else 0.10
     filteredErrorMs = filteredErrorMs * (1.0 - errFilterAlpha) + rawErrorMs.coerceIn(-22.0, 22.0) * errFilterAlpha
     val errMag = abs(filteredErrorMs)
-    val unlockThresh = if (isOfflineLive) 1.0 else 4.2
-    val lockThresh = if (isOfflineLive) 0.3 else 2.0
+    val unlockThresh = when {
+      isOfflineLive && autoSyncEnabled -> 0.7
+      isOfflineLive -> 1.0
+      autoSyncEnabled -> 2.2
+      else -> 4.2
+    }
+    val lockThresh = when {
+      isOfflineLive && autoSyncEnabled -> 0.25
+      isOfflineLive -> 0.3
+      autoSyncEnabled -> 0.9
+      else -> 2.0
+    }
     if (pitchLocked) {
       if (errMag > unlockThresh) pitchLocked = false
     } else if (errMag <= lockThresh) {
@@ -975,7 +1027,12 @@ class WaveJamPlayerEngine(
     } else {
       latestStatus = if (abs(rawErrorMs) <= 12.0) "synced" else "syncing"
       // Strictly inaudible ±0.28% micro-drift trim (<5 cents)
-      val pllSlope = if (isOfflineLive) 0.0005 else 0.00035
+      val pllSlope = when {
+        isOfflineLive && autoSyncEnabled -> 0.0006
+        isOfflineLive -> 0.0005
+        autoSyncEnabled -> 0.00045
+        else -> 0.00035
+      }
       val adj = (filteredErrorMs * pllSlope).coerceIn(-0.0028, 0.0028)
       1.0 + adj
     }

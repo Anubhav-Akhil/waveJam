@@ -1514,4 +1514,108 @@ await test('Server exposes /api/app/latest, /download/waveJam.apk redirect, and 
   }
 });
 
+await test('1-second Auto Sync tightens SyncAudioEngine drift recovery and syncs room:auto-sync state', async () => {
+  const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
+  for (const id of ['hostAutoSyncToggle', 'autoSyncToggleBtn', 'resyncNowBtn', 'autoSyncMeta']) {
+    assert.ok(html.includes(`id="${id}"`), `Missing #${id} in public/index.html`);
+  }
+
+  // 1) SyncAudioEngine with autoSync: true + resyncNow() snaps >=6.5ms delay immediately
+  const engine = new SyncAudioEngine(48000, 4);
+  engine.setParams({ targetLatencyMs: 200, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+  const frameCount = 1920; // 40ms
+  const outL = new Float32Array(512);
+  const outR = new Float32Array(512);
+  const blockMs = (512 / 48000) * 1000;
+  let seq = 0;
+  let captureTime = 1000;
+  let clock = 1020;
+  let nextPush = 1020;
+
+  while (clock < 1500) {
+    while (clock >= nextPush) {
+      const l = new Float32Array(frameCount).fill(0.25);
+      const r = new Float32Array(frameCount).fill(0.25);
+      engine.pushPacket(
+        { generation: 1, seq: seq++, sampleRate: 48000, frameCount, captureServerTimeMs: captureTime, left: l, right: r },
+        clock
+      );
+      captureTime += 40;
+      nextPush += 40;
+    }
+    engine.render(outL, outR, clock);
+    clock += blockMs;
+  }
+  assert.equal(engine.status, 'synced');
+
+  // Inject a +12ms clock delay and trigger 1s real-time audit resync
+  const beforeResyncs = engine.resyncCount;
+  engine.resyncNow();
+  const l = new Float32Array(frameCount).fill(0.25);
+  const r = new Float32Array(frameCount).fill(0.25);
+  engine.pushPacket(
+    { generation: 1, seq: seq++, sampleRate: 48000, frameCount, captureServerTimeMs: captureTime, left: l, right: r },
+    clock + 12
+  );
+  engine.render(outL, outR, clock + 12);
+  assert.ok(engine.resyncCount > beforeResyncs, `Expected resyncCount to increment from ${beforeResyncs}`);
+  assert.ok(Math.abs(engine.syncErrorMs) < 3, `Expected snapped error < 3ms, got ${engine.syncErrorMs.toFixed(2)}ms`);
+
+  // 2) Server host:auto-sync broadcasts room:auto-sync across room participants
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+  const baseWs = `ws://127.0.0.1:${addr.port}`;
+
+  const connectWs = () =>
+    new Promise((resolve, reject) => {
+      const ws = createTestWebSocket(baseWs);
+      const messages = [];
+      ws.addEventListener('message', (ev) => {
+        if (typeof ev.data === 'string') messages.push(JSON.parse(ev.data));
+      });
+      ws.addEventListener('open', () => resolve({ ws, messages }));
+      ws.addEventListener('error', reject);
+    });
+  const waitMsg = (c, pred, ms = 2000) =>
+    new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const step = () => {
+        const idx = c.messages.findIndex(pred);
+        if (idx >= 0) return resolve(c.messages.splice(idx, 1)[0]);
+        if (Date.now() - t0 > ms) return reject(new Error('Timed out waiting for WS message'));
+        setTimeout(step, 10);
+      };
+      step();
+    });
+
+  let host;
+  let listener;
+  try {
+    host = await connectWs();
+    listener = await connectWs();
+    await waitMsg(host, (m) => m.type === 'hello');
+    await waitMsg(listener, (m) => m.type === 'hello');
+
+    host.ws.send(JSON.stringify({ type: 'room:create', name: 'Host', roomTitle: 'AutoSyncTest' }));
+    const created = await waitMsg(host, (m) => m.type === 'room:joined');
+    assert.equal(created.room.autoSync, true);
+
+    listener.ws.send(JSON.stringify({ type: 'room:join', name: 'Guest', roomCode: created.room.code }));
+    const joined = await waitMsg(listener, (m) => m.type === 'room:joined');
+    assert.equal(joined.room.autoSync, true);
+
+    host.ws.send(JSON.stringify({ type: 'host:auto-sync', autoSync: false }));
+    const offEvt = await waitMsg(listener, (m) => m.type === 'room:auto-sync');
+    assert.equal(offEvt.autoSync, false);
+
+    host.ws.send(JSON.stringify({ type: 'host:auto-sync', autoSync: true }));
+    const onEvt = await waitMsg(listener, (m) => m.type === 'room:auto-sync');
+    assert.equal(onEvt.autoSync, true);
+  } finally {
+    host?.ws?.close();
+    listener?.ws?.close();
+    await srv.close();
+  }
+});
+
 console.log(`\nSummary: ${passed} tests passed.\n`);

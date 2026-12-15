@@ -22,6 +22,8 @@ class SyncPlayerProcessor extends AudioWorkletProcessor {
         this.audioEpochServerMs = msg.audioEpochServerMs;
       } else if (msg.type === 'params') {
         this.engine.setParams(msg);
+      } else if (msg.type === 'resync') {
+        this.engine.resyncNow();
       } else if (msg.type === 'reset') {
         this.engine.reset(-1, this.engine.sourceSampleRate);
       }
@@ -60,6 +62,7 @@ class SyncPlayerProcessor extends AudioWorkletProcessor {
         speedRatio: this.engine.speedRatio,
         sourceSampleRate: this.engine.sourceSampleRate,
         autoCushionMs: this.engine.autoCushionMs,
+        resyncCount: this.engine.resyncCount,
       });
     }
 

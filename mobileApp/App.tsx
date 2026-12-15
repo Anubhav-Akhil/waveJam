@@ -229,7 +229,10 @@ function WaveJamApp() {
     syncErrorMs: 0,
     bufferMs: 0,
     engine: 'AAudio',
+    resyncCount: 0,
+    autoSync: true,
   });
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState(true);
 
   // App Self-Update state
   const [appVersionInfo, setAppVersionInfo] = useState({ versionCode: 19, versionName: '1.0.19' });
@@ -453,6 +456,9 @@ function WaveJamApp() {
               setRoom(msg.room);
               setRoomLatency(msg.room.targetLatencyMs ?? 120);
               setMasterVol(msg.room.masterVolume ?? 1.0);
+              if (typeof msg.room.autoSync === 'boolean') {
+                setAutoSyncEnabled(msg.room.autoSync);
+              }
               desiredRef.current = {
                 role: msg.role === 'host' ? 'host' : 'listener',
                 code: msg.room.code,
@@ -496,6 +502,8 @@ function WaveJamApp() {
             setRoomLatency(msg.targetLatencyMs ?? 120);
           } else if (msg.type === 'room:master-volume') {
             setMasterVol(msg.masterVolume ?? 1.0);
+          } else if (msg.type === 'room:auto-sync') {
+            setAutoSyncEnabled(msg.autoSync !== false);
           }
         } catch {
           // ignore malformed payload
@@ -534,6 +542,8 @@ function WaveJamApp() {
           syncErrorMs: Number(p.syncErrorMs || 0),
           bufferMs: Number(p.bufferMs || 0),
           engine: String(p.engine || 'AAudio'),
+          resyncCount: Number(p.resyncCount || 0),
+          autoSync: p.autoSync !== false,
         });
         if (Number.isFinite(p.rttMs) && p.rttMs >= 0) {
           setRttMs(Math.round(p.rttMs));
@@ -733,7 +743,15 @@ function WaveJamApp() {
     setStageBursts([]);
     setGlobalBursts([]);
     setVibeBadge('');
-    setTelemetry({ status: 'waiting', syncErrorMs: 0, bufferMs: 0, engine: 'AAudio' });
+    setAutoSyncEnabled(true);
+    setTelemetry({
+      status: 'waiting',
+      syncErrorMs: 0,
+      bufferMs: 0,
+      engine: 'AAudio',
+      resyncCount: 0,
+      autoSync: true,
+    });
   };
 
   const refreshOfflineIps = async () => {
@@ -2315,6 +2333,32 @@ function WaveJamApp() {
                     }}
                   />
                 </View>
+
+                <View style={styles.subBox}>
+                  <View style={styles.sliderHead}>
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={styles.sliderLabel}>Auto Sync (Every 1s)</Text>
+                      <Text style={styles.mutedXs}>
+                        {autoSyncEnabled
+                          ? `Tracking every 1s${telemetry.resyncCount > 0 ? ` • ${telemetry.resyncCount} auto-fixed` : ''}`
+                          : 'Paused • Manual sync control'}
+                      </Text>
+                    </View>
+                    <Pressable
+                      testID="host-auto-sync-toggle"
+                      style={[styles.chipBtn, autoSyncEnabled && styles.chipBtnActive, { marginRight: 0 }]}
+                      onPress={() => {
+                        const next = !autoSyncEnabled;
+                        setAutoSyncEnabled(next);
+                        WaveJamNative.setAutoSync(next, true);
+                      }}
+                    >
+                      <Text style={[styles.chipText, autoSyncEnabled && styles.chipTextActive]}>
+                        {autoSyncEnabled ? 'ON • 1s' : 'OFF'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
               </View>
             )}
 
@@ -2443,6 +2487,41 @@ function WaveJamApp() {
                         WaveJamNative.setReceiverVolume(v);
                       }}
                     />
+
+                    <View style={styles.subBox}>
+                      <View style={styles.sliderHead}>
+                        <View style={{ flex: 1, paddingRight: 8 }}>
+                          <Text style={styles.sliderLabel}>Auto Sync (Every 1s)</Text>
+                          <Text style={styles.mutedXs}>
+                            {autoSyncEnabled
+                              ? `Checking drift every 1s • Auto-fixed ${telemetry.resyncCount}x`
+                              : 'Paused • Manual sync'}
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Pressable
+                            testID="receiver-auto-sync-toggle"
+                            style={[styles.chipBtn, autoSyncEnabled && styles.chipBtnActive, { marginRight: 0 }]}
+                            onPress={() => {
+                              const next = !autoSyncEnabled;
+                              setAutoSyncEnabled(next);
+                              WaveJamNative.setAutoSync(next, false);
+                            }}
+                          >
+                            <Text style={[styles.chipText, autoSyncEnabled && styles.chipTextActive]}>
+                              {autoSyncEnabled ? 'ON • 1s' : 'OFF'}
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            testID="receiver-resync-now"
+                            style={[styles.chipBtn, { marginRight: 0 }]}
+                            onPress={() => WaveJamNative.resyncNow()}
+                          >
+                            <Text style={styles.chipText}>Resync</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    </View>
 
                     <View style={styles.subBox}>
                       <View style={styles.sliderHead}>

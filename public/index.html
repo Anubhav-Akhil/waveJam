@@ -576,6 +576,11 @@
                   <span>Host Synced Monitor <small>(play locally via sync buffer)</small></span>
                 </label>
 
+                <label class="toggle-chip">
+                  <input id="hostAutoSyncToggle" type="checkbox" checked />
+                  <span>Auto Sync <small>(track &amp; lock every 1s)</small></span>
+                </label>
+
                 <label class="inline-select">
                   <span>Codec</span>
                   <select id="hostLiveCodec">
@@ -697,6 +702,17 @@
                   </span>
                   <input id="volSlider" type="range" min="0" max="2.5" step="0.05" value="1.4" />
                 </label>
+              </div>
+
+              <div class="trim-box">
+                <div class="trim-head">
+                  <span>Auto Sync (Every 1s)</span>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span id="autoSyncMeta" class="mono-sm">Live 1s</span>
+                    <button id="resyncNowBtn" class="btn btn-xs btn-ghost" type="button">Resync</button>
+                    <button id="autoSyncToggleBtn" class="btn btn-xs btn-secondary" type="button">ON</button>
+                  </div>
+                </div>
               </div>
 
               <div class="trim-box">

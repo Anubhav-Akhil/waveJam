@@ -405,6 +405,9 @@ export class SyncAudioEngine {
     this.targetLatencyMs = 120;
     this.deviceTrimMs = 0;
     this.hardwareLatencyMs = 0;
+    this.autoSync = false;
+    this.resyncCount = 0;
+    this._resyncRequested = false;
   }
 
   _allocateBuffer(sampleRate) {
@@ -469,7 +472,10 @@ export class SyncAudioEngine {
     }
   }
 
-  setParams({ targetLatencyMs, deviceTrimMs, hardwareLatencyMs }) {
+  setParams({ targetLatencyMs, deviceTrimMs, hardwareLatencyMs, autoSync }) {
+    if (typeof autoSync === 'boolean') {
+      this.autoSync = autoSync;
+    }
     if (Number.isFinite(targetLatencyMs)) {
       const nextTarget = Math.min(2500, Math.max(60, targetLatencyMs));
       const delta = nextTarget - this.targetLatencyMs;
@@ -485,6 +491,10 @@ export class SyncAudioEngine {
     if (Number.isFinite(hardwareLatencyMs)) {
       this.hardwareLatencyMs = Math.min(200, Math.max(0, hardwareLatencyMs));
     }
+  }
+
+  resyncNow() {
+    this._resyncRequested = true;
   }
 
   pushPacket(packet, nowServerMs) {
@@ -738,9 +748,11 @@ export class SyncAudioEngine {
     const rawErrorMs = nowServerMs - scheduledReadServerMs;
     this.syncErrorMs = rawErrorMs;
 
-    // Snap immediately with crossfade when drift exceeds 22ms AND >= 22ms safe headroom remains
-    const snapThresholdMs = 22;
-    const minSafeSnapFrames = Math.max(128, Math.round(0.022 * this.sourceSampleRate));
+    // Snap immediately with crossfade when drift exceeds limit (tighter when Auto Sync requests real-time correction)
+    const wantAutoSnap = this.autoSync && this._resyncRequested;
+    this._resyncRequested = false;
+    const snapThresholdMs = wantAutoSnap ? 6.5 : this.autoSync ? 14 : 22;
+    const minSafeSnapFrames = Math.max(128, Math.round((wantAutoSnap ? 0.008 : 0.022) * this.sourceSampleRate));
     let effectiveRawErrorMs = rawErrorMs;
     if (rawErrorMs > snapThresholdMs) {
       const idealQueuedFrames = ((this.writePosServerMs - nowServerMs) / 1000) * this.sourceSampleRate;
@@ -754,6 +766,7 @@ export class SyncAudioEngine {
         this.pitchLocked = true;
         this.lateStreaks = 0;
         this.status = 'synced';
+        this.resyncCount++;
         effectiveRawErrorMs = 0;
       } else {
         this.lateStreaks++;
@@ -773,6 +786,7 @@ export class SyncAudioEngine {
       this.speedRatio = 1.0;
       this.pitchLocked = true;
       this.status = 'synced';
+      this.resyncCount++;
       return;
     } else {
       this.lateStreaks = 0;
@@ -791,11 +805,13 @@ export class SyncAudioEngine {
     const errMag = Math.abs(this.filteredErrorMs);
     let targetRatio = 1.0;
 
+    const unlockLimit = this.autoSync ? 2.0 : 4.2;
+    const lockLimit = this.autoSync ? 0.8 : 2.0;
     if (this.pitchLocked) {
-      if (errMag > 4.2) {
+      if (errMag > unlockLimit) {
         this.pitchLocked = false;
       }
-    } else if (errMag <= 2.0) {
+    } else if (errMag <= lockLimit) {
       this.pitchLocked = true;
     }
 
@@ -803,7 +819,8 @@ export class SyncAudioEngine {
       targetRatio = 1.0;
       this.status = 'synced';
     } else {
-      const adj = Math.max(-0.0028, Math.min(0.0028, this.filteredErrorMs * 0.00035));
+      const slope = this.autoSync ? 0.0005 : 0.00035;
+      const adj = Math.max(-0.0028, Math.min(0.0028, this.filteredErrorMs * slope));
       targetRatio = 1.0 + adj;
       this.status = Math.abs(rawErrorMs) <= 12 ? 'synced' : 'syncing';
     }

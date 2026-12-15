@@ -32,6 +32,8 @@ export interface MemberStats {
   bufferMs?: number | null;
   trimMs?: number;
   status?: string;
+  autoSync?: boolean;
+  resyncCount?: number;
 }
 
 export interface RoomMember {
@@ -59,6 +61,7 @@ export interface RoomState {
   hostId: string;
   targetLatencyMs: number;
   masterVolume: number;
+  autoSync?: boolean;
   streamConfig: StreamConfig;
   members: RoomMember[];
 }
