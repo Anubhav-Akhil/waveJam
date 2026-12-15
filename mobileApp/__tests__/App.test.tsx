@@ -323,7 +323,7 @@ test('Offline Host hides offline song controls when Whole Device Audio is select
             title: "Anubhav's Jam",
             hostName: 'Anubhav',
             hostId: 'h1',
-            targetLatencyMs: 40,
+            targetLatencyMs: 0,
             masterVolume: 1.0,
             streamConfig: { active: false, generation: 1, codec: 'adpcm', sampleRate: 48000, channels: 2, sourceType: 'none', nowPlaying: '' },
             members: [{ id: 'h1', name: 'Anubhav', role: 'host', deviceType: 'mobile' }],
@@ -337,6 +337,8 @@ test('Offline Host hides offline song controls when Whole Device Audio is select
     // Saved folder loaded in background, yet player panel stays hidden until Offline Songs is selected
     const initialStudioDump = JSON.stringify(tree!.toJSON());
     expect(initialStudioDump).toContain('Whole Device Audio');
+    expect(initialStudioDump).toContain('0ms');
+    expect(initialStudioDump).not.toContain('120ms');
     expect(initialStudioDump).not.toContain('Host Speaker: ON');
 
     // Selecting Offline Songs via "Play Loaded Playlist" reveals offline controls

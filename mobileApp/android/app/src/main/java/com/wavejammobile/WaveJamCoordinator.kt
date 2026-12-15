@@ -2,6 +2,7 @@ package com.wavejammobile
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -14,6 +15,10 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -80,12 +85,24 @@ class WaveJamCoordinator(
   private var lastAdaptAt = 0L
   private var lastRttEmitAt = 0L
   private var offlineWifiLock: WifiManager.WifiLock? = null
+  private val udpTxExecutor = Executors.newSingleThreadExecutor()
+  private var udpSocket: DatagramSocket? = null
+  private var udpRxThread: Thread? = null
+  @Volatile private var udpDestAddr: InetAddress? = null
+  @Volatile private var remoteUdpPort: Int = 0
+  @Volatile private var udpVerified: Boolean = false
+  @Volatile private var lastUdpRxWallMs: Long = 0L
+  @Volatile private var remoteStreamActive: Boolean = false
 
   val clockSync: ClockSyncClient = ClockSyncClient { clientSendMs ->
-    val msg = JSONObject()
-    msg.put("type", "sync:ping")
-    msg.put("clientSendMs", clientSendMs)
-    sendJson(msg)
+    if (!isOnlineMode && udpVerified) {
+      sendUdpControl("WJP:$clientSendMs")
+    } else {
+      val msg = JSONObject()
+      msg.put("type", "sync:ping")
+      msg.put("clientSendMs", clientSendMs)
+      sendJson(msg)
+    }
   }
 
   val player: WaveJamPlayerEngine = WaveJamPlayerEngine(
@@ -99,6 +116,7 @@ class WaveJamCoordinator(
           "bufferMs" to bufMs,
           "rttMs" to (clockSync.rttMs ?: -1.0),
           "jitterMs" to clockSync.jitterMs,
+          "engine" to if (!isOnlineMode && udpVerified) "${player.activeOutputEngine} UDP" else player.activeOutputEngine,
         ))
       }
     },
@@ -138,6 +156,24 @@ class WaveJamCoordinator(
     }
   }
 
+  private val udpWatchdogRunnable = object : Runnable {
+    override fun run() {
+      if (isOnlineMode || role == "host" || roomCode == null || remoteUdpPort <= 0) return
+      val cid = clientId
+      if (!cid.isNullOrEmpty() && !udpVerified) {
+        sendUdpControl("WJR:$cid")
+      } else if (udpVerified && remoteStreamActive && player.isEnabled()) {
+        val staleMs = System.currentTimeMillis() - lastUdpRxWallMs
+        if (lastUdpRxWallMs > 0L && staleMs > 2200L) {
+          udpVerified = false
+          sendJson(JSONObject().put("type", "udp:fallback"))
+          if (!cid.isNullOrEmpty()) sendUdpControl("WJR:$cid")
+        }
+      }
+      handler.postDelayed(this, 600L)
+    }
+  }
+
   init {
     shared = this
   }
@@ -169,6 +205,7 @@ class WaveJamCoordinator(
   }
 
   fun connect(serverUrl: String) {
+    stopOfflineUdpTransport()
     val wsUrl = toWebSocketUrl(serverUrl)
     val offlineSocket = wsUrl.startsWith("ws://", ignoreCase = true)
     isOnlineMode = !offlineSocket
@@ -185,6 +222,8 @@ class WaveJamCoordinator(
     shouldReconnect = false
     handler.removeCallbacks(reconnectRunnable)
     handler.removeCallbacks(statsRunnable)
+    stopOfflineUdpTransport()
+    remoteStreamActive = false
     clockSync.stop()
     player.disable()
     stopCaptureService()
@@ -309,6 +348,151 @@ class WaveJamCoordinator(
     socket.send(bytes.toByteString(0, bytes.size))
   }
 
+  private fun sendUdpControl(payloadStr: String) {
+    val ds = udpSocket ?: return
+    val addr = udpDestAddr ?: return
+    val port = remoteUdpPort
+    if (port <= 0) return
+    val bytes = payloadStr.toByteArray(Charsets.UTF_8)
+    udpTxExecutor.execute {
+      try {
+        if (!ds.isClosed) {
+          ds.send(DatagramPacket(bytes, bytes.size, addr, port))
+        }
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  private fun startOfflineUdpTransport(udpPort: Int) {
+    if (isOnlineMode || role == "host" || udpPort <= 0) return
+    val hostStr = try {
+      Uri.parse(currentServerUrl).host ?: ""
+    } catch (_: Exception) {
+      ""
+    }
+    if (hostStr.isEmpty() || hostStr == "127.0.0.1" || hostStr == "localhost") return
+    if (udpSocket != null && remoteUdpPort == udpPort) {
+      val cid = clientId
+      if (!cid.isNullOrEmpty() && !udpVerified) sendUdpControl("WJR:$cid")
+      return
+    }
+    stopOfflineUdpTransport()
+    remoteUdpPort = udpPort
+    udpVerified = false
+    lastUdpRxWallMs = 0L
+
+    udpTxExecutor.execute {
+      try {
+        val ds = DatagramSocket()
+        try { ds.trafficClass = 0xB8 } catch (_: Exception) {}
+        try { ds.receiveBufferSize = 128 * 1024 } catch (_: Exception) {}
+        if (isRemoteOfflineLanUrl(currentServerUrl)) {
+          val wifiNet = nsdBrowser.getWifiNetwork()
+          if (wifiNet != null) {
+            try { wifiNet.bindSocket(ds) } catch (_: Exception) {}
+          }
+        }
+        val addr = InetAddress.getByName(hostStr)
+        udpDestAddr = addr
+        udpSocket = ds
+        udpRxThread = Thread({
+          try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+          } catch (_: Exception) {
+          }
+          val buf = ByteArray(2048)
+          val pkt = DatagramPacket(buf, buf.size)
+          while (!ds.isClosed && udpSocket === ds) {
+            try {
+              pkt.length = buf.size
+              ds.receive(pkt)
+              val len = pkt.length
+              if (len <= 0) continue
+              lastUdpRxWallMs = System.currentTimeMillis()
+              if (len >= 4 && buf[0] == 0x57.toByte() && buf[1] == 0x4A.toByte()) {
+                if (buf[2] == 0x44.toByte() && buf[3] == 0x32.toByte() && len >= 6) {
+                  val len1 = ((buf[4].toInt() and 0xff) shl 8) or (buf[5].toInt() and 0xff)
+                  if (len1 > 0 && 6 + len1 <= len && role != "host" && player.isEnabled()) {
+                    player.pushPacketBytes(buf.copyOfRange(6, 6 + len1))
+                    if (6 + len1 < len) {
+                      player.pushPacketBytes(buf.copyOfRange(6 + len1, len))
+                    }
+                  }
+                  if (!udpVerified) {
+                    udpVerified = true
+                    sendJson(JSONObject().put("type", "udp:active"))
+                  }
+                } else {
+                  val msgStr = String(buf, 0, len, Charsets.UTF_8)
+                  if (msgStr == "WJA" && !udpVerified) {
+                    udpVerified = true
+                    sendJson(JSONObject().put("type", "udp:active"))
+                    clockSync.recalibrateBurst()
+                  } else if (msgStr.startsWith("WJQ:")) {
+                    val parts = msgStr.split(":")
+                    if (parts.size >= 4) {
+                      val cs = parts[1].toDoubleOrNull()
+                      val sr = parts[2].toDoubleOrNull()
+                      val ss = parts[3].toDoubleOrNull()
+                      if (cs != null && sr != null && ss != null) {
+                        clockSync.handlePong(cs, sr, ss)
+                        val nowEmit = System.currentTimeMillis()
+                        if (nowEmit - lastRttEmitAt >= 450L) {
+                          lastRttEmitAt = nowEmit
+                          emitEvent("wj:clock", mapOf(
+                            "rttMs" to (clockSync.rttMs ?: 0.0),
+                            "bestRttMs" to (clockSync.bestRttMs ?: 0.0),
+                            "jitterMs" to clockSync.jitterMs,
+                            "offsetMs" to clockSync.offsetMs,
+                          ))
+                        }
+                      }
+                    }
+                  }
+                }
+              } else if (len >= 28) {
+                if (!udpVerified) {
+                  udpVerified = true
+                  sendJson(JSONObject().put("type", "udp:active"))
+                }
+                if (role != "host" && player.isEnabled()) {
+                  player.pushPacketBytes(buf.copyOf(len))
+                }
+              }
+            } catch (_: Exception) {
+              if (ds.isClosed || udpSocket !== ds) break
+            }
+          }
+        }, "WaveJamOfflineUdpClient").apply {
+          isDaemon = true
+          start()
+        }
+        val cid = clientId
+        if (!cid.isNullOrEmpty()) {
+          val reg = "WJR:$cid".toByteArray(Charsets.UTF_8)
+          ds.send(DatagramPacket(reg, reg.size, addr, udpPort))
+        }
+      } catch (_: Exception) {
+      }
+    }
+    handler.removeCallbacks(udpWatchdogRunnable)
+    handler.postDelayed(udpWatchdogRunnable, 600L)
+  }
+
+  private fun stopOfflineUdpTransport() {
+    handler.removeCallbacks(udpWatchdogRunnable)
+    udpVerified = false
+    remoteUdpPort = 0
+    lastUdpRxWallMs = 0L
+    udpDestAddr = null
+    val ds = udpSocket
+    udpSocket = null
+    try { ds?.close() } catch (_: Exception) {}
+    udpRxThread?.interrupt()
+    udpRxThread = null
+  }
+
   private fun handleControlText(rawText: String) {
     val msg = try {
       JSONObject(rawText)
@@ -319,6 +503,8 @@ class WaveJamCoordinator(
     when (type) {
       "hello" -> {
         clientId = msg.optString("clientId", "")
+        val hp = msg.optInt("udpPort", 0)
+        if (hp > 0) remoteUdpPort = hp
         emitEvent("wj:hello", mapOf("clientId" to (clientId ?: "")))
       }
       "sync:pong" -> {
@@ -346,6 +532,7 @@ class WaveJamCoordinator(
           val offlineFlag = room.optBoolean("offline", currentServerUrl.startsWith("ws://", ignoreCase = true))
           isOnlineMode = !offlineFlag
           player.offlineDirectSync = offlineFlag
+          clockSync.lowLatencyLanMode = offlineFlag
           roomCode = room.optString("code")
           roomTitle = room.optString("title")
           targetLatencyMs = room.optInt("targetLatencyMs", 120)
@@ -354,6 +541,11 @@ class WaveJamCoordinator(
           val sc = room.optJSONObject("streamConfig")
           if (sc != null) {
             player.offlineSourceType = sc.optString("sourceType", "system")
+            remoteStreamActive = sc.optBoolean("active", false)
+          }
+          val roomUdp = room.optInt("udpPort", remoteUdpPort)
+          if (offlineFlag && role != "host" && roomUdp > 0) {
+            startOfflineUdpTransport(roomUdp)
           }
         }
         emitEvent("wj:room", mapOf("json" to rawText))
@@ -370,6 +562,7 @@ class WaveJamCoordinator(
           val offlineFlag = room.optBoolean("offline", currentServerUrl.startsWith("ws://", ignoreCase = true))
           isOnlineMode = !offlineFlag
           player.offlineDirectSync = offlineFlag
+          clockSync.lowLatencyLanMode = offlineFlag
           roomCode = room.optString("code")
           roomTitle = room.optString("title")
           targetLatencyMs = room.optInt("targetLatencyMs", 120)
@@ -378,6 +571,7 @@ class WaveJamCoordinator(
           val sc = room.optJSONObject("streamConfig")
           if (sc != null) {
             player.offlineSourceType = sc.optString("sourceType", player.offlineSourceType)
+            remoteStreamActive = sc.optBoolean("active", remoteStreamActive)
           }
         }
         emitEvent("wj:room", mapOf("json" to rawText))
@@ -385,6 +579,8 @@ class WaveJamCoordinator(
       "room:left" -> {
         roomCode = null
         role = null
+        remoteStreamActive = false
+        stopOfflineUdpTransport()
         player.disable()
         stopCaptureService()
         emitEvent("wj:room", mapOf("json" to rawText))
@@ -392,6 +588,8 @@ class WaveJamCoordinator(
       "room:disbanded" -> {
         roomCode = null
         role = null
+        remoteStreamActive = false
+        stopOfflineUdpTransport()
         player.disable()
         stopCaptureService()
         emitEvent("wj:disbanded", mapOf(
@@ -410,9 +608,14 @@ class WaveJamCoordinator(
         val offlineFlag = msg.optBoolean("offline", currentServerUrl.startsWith("ws://", ignoreCase = true))
         isOnlineMode = !offlineFlag
         player.offlineDirectSync = offlineFlag
+        clockSync.lowLatencyLanMode = offlineFlag
+        remoteStreamActive = true
+        lastUdpRxWallMs = System.currentTimeMillis()
         val sc = msg.optJSONObject("streamConfig")
         player.offlineSourceType = sc?.optString("sourceType") ?: msg.optString("sourceType", player.offlineSourceType)
+        val cfgUdp = msg.optInt("udpPort", remoteUdpPort)
         if (offlineFlag && role != "host") {
+          if (cfgUdp > 0) startOfflineUdpTransport(cfgUdp)
           clockSync.recalibrateBurst()
         }
         emitEvent("wj:room", mapOf("json" to rawText))
@@ -427,6 +630,7 @@ class WaveJamCoordinator(
         emitEvent("wj:room", mapOf("json" to rawText))
       }
       "host:stream-stop" -> {
+        remoteStreamActive = false
         if (role != "host") {
           player.resetBuffer()
         }

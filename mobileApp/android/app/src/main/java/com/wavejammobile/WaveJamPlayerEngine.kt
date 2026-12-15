@@ -71,6 +71,7 @@ class WaveJamPlayerEngine(
   @Volatile var latestSyncErrorMs: Double = 0.0
   @Volatile var latestBufferedMs: Double = 0.0
   @Volatile var latestAutoCushionMs: Double = 0.0
+  @Volatile var activeOutputEngine: String = "AAudio"
   @Volatile var offlineDirectSync: Boolean = false
   @Volatile var offlineSourceType: String = "system"
 
@@ -528,6 +529,7 @@ class WaveJamPlayerEngine(
       } else -1
 
       if (aaudioRate > 0) {
+        activeOutputEngine = "AAudio"
         trackSampleRate = aaudioRate
         while (runningFlag.get() && enabledFlag.get()) {
           if (useUltraLow != (offlineDirectSync && offlineSourceType != "file")) {
@@ -561,6 +563,7 @@ class WaveJamPlayerEngine(
         continue
       }
 
+      activeOutputEngine = "AudioTrack"
       audioTrack = track
       totalFramesWritten = 0L
       try {
@@ -748,26 +751,26 @@ class WaveJamPlayerEngine(
     val isOfflineLive = isOfflineDirect && (offlineSourceType == "system" || offlineSourceType == "mic")
     val isOfflineFile = isOfflineDirect && offlineSourceType == "file"
     val maxAutoCushion = when {
-      isOfflineLive -> 24.0
-      isOfflineDirect -> 48.0
+      isOfflineLive -> 85.0
+      isOfflineDirect -> 60.0
       else -> 160.0
     }
     val requestedOffsetMs = when {
-      isOfflineLive -> max(12.0, targetLatencyMs + deviceTrimMs)
+      isOfflineLive -> max(10.0, 18.0 + targetLatencyMs + deviceTrimMs)
       isOfflineFile -> max(75.0, targetLatencyMs + deviceTrimMs)
       else -> max(60.0, targetLatencyMs + deviceTrimMs)
     }
-    val minFeasibleOffsetMs = hwDelayMs + (if (isOfflineLive) 1.0 else 8.0)
+    val minFeasibleOffsetMs = hwDelayMs + (if (isOfflineLive) 5.0 else 8.0)
     var effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
-    var desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 1.0 else 6.0))
+    var desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 5.0 else 6.0))
     latestAutoCushionMs = autoCushionMs
 
-    // Require healthy buffered hysteresis (~48% of tight offline target, min 9.5ms) after underrun so playback starts stable
+    // Require healthy buffered hysteresis (~45% of target, min 10ms) after underrun so playback starts stable
     if (wasUnderrun || currPacket == null) {
       val bufferedMs = computeBufferedMs()
       latestBufferedMs = bufferedMs
       val minResumeMs = if (isOfflineLive) {
-        if (wasUnderrun) min(26.0, max(9.5, requestedOffsetMs * 0.48) + autoCushionMs * 0.2) else 4.0
+        if (wasUnderrun) min(30.0, max(10.0, requestedOffsetMs * 0.45) + autoCushionMs * 0.25) else 5.0
       } else {
         min(45.0, 20.0 + autoCushionMs * 0.15)
       }
@@ -782,26 +785,26 @@ class WaveJamPlayerEngine(
       val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else Double.NEGATIVE_INFINITY
       val headroomMs = tailEndMs - desiredCaptureMs
       val bumpThreshold = when {
-        isOfflineLive -> -2.0
+        isOfflineLive -> -1.5
         isOfflineDirect -> -2.0
         else -> 4.0
       }
       if (tail != null && headroomMs < bumpThreshold && autoCushionMs < maxAutoCushion) {
         // Packets physically arrive behind room target on this link: borrow minimum cushion and decay gently when stable
         val maxStep = when {
-          isOfflineLive -> 8.0
+          isOfflineLive -> 12.0
           isOfflineDirect -> 16.0
           else -> 45.0
         }
-        val bump = (6.0 - headroomMs).coerceIn(2.5, maxStep)
+        val bump = (6.5 - headroomMs).coerceIn(3.0, maxStep)
         autoCushionMs = min(maxAutoCushion, autoCushionMs + bump)
         latestAutoCushionMs = autoCushionMs
         effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
-        desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 1.0 else 6.0))
+        desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - (if (isOfflineLive) 5.0 else 6.0))
       }
 
       // Drop stale packets ONLY while newer packets exist in queue — never wipe queue empty!
-      val staleDropTol = if (isOfflineLive) 1.2 else 6.0
+      val staleDropTol = if (isOfflineLive) 2.5 else 6.0
       while (queue.size > 1) {
         val head = queue.peekFirst() ?: break
         val headDurMs = (head.frameCount * 1000.0) / head.sampleRate
@@ -821,9 +824,21 @@ class WaveJamPlayerEngine(
       }
 
       val leadMs = first.captureServerTimeMs - desiredCaptureMs
-      val leadHoldTol = if (isOfflineLive) 1.2 else 6.0
+      val leadHoldTol = if (isOfflineLive) 2.0 else 6.0
       if (leadMs > leadHoldTol && leadMs < 1500.0) {
         // Not time yet — hold inside pre-roll buffer until exact moment!
+        fillDecayingSilence(outL, outR, 0)
+        latestStatus = "buffering"
+        latestBufferedMs = computeBufferedMs()
+        return
+      }
+
+      val firstDurMs = (first.frameCount * 1000.0) / first.sampleRate
+      val startSkipMs = max(0.0, -leadMs)
+      val remAfterSkipMs = computeBufferedMs() - min(firstDurMs, startSkipMs)
+      if (isOfflineLive && remAfterSkipMs < 5.5 && autoCushionMs < maxAutoCushion) {
+        autoCushionMs = min(maxAutoCushion, autoCushionMs + 3.0)
+        latestAutoCushionMs = autoCushionMs
         fillDecayingSilence(outL, outR, 0)
         latestStatus = "buffering"
         latestBufferedMs = computeBufferedMs()
@@ -927,12 +942,12 @@ class WaveJamPlayerEngine(
         val tail = queue.peekLast()
         val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else playedServerTimeMs
         val recoveryThreshold = when {
-          isOfflineLive -> 1.8
+          isOfflineLive -> 3.0
           isOfflineDirect -> 5.0
           else -> 12.0
         }
         val decayStep = when {
-          isOfflineLive -> 0.035
+          isOfflineLive -> 0.025
           isOfflineDirect -> 0.05
           else -> 0.012
         }

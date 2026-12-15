@@ -26,6 +26,7 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketAddress
 import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
@@ -59,7 +60,11 @@ class WaveJamLocalServer(
   private var serverSocket: ServerSocket? = null
   private var acceptThread: Thread? = null
   private var beaconThread: Thread? = null
+  private var udpAudioSocket: DatagramSocket? = null
+  private var udpRxThread: Thread? = null
   @Volatile var port: Int = 0
+    private set
+  @Volatile var udpAudioPort: Int = 0
     private set
 
   private val clients = ConcurrentHashMap<String, ClientConn>()
@@ -81,6 +86,8 @@ class WaveJamLocalServer(
     val queuedBytes = AtomicInteger(0)
     val writeLock = Any()
     var writerThread: Thread? = null
+    @Volatile var udpAddress: SocketAddress? = null
+    @Volatile var udpConfirmed: Boolean = false
 
     fun sendFrameDirect(opcode: Int, payload: ByteArray) {
       val len = payload.size
@@ -196,10 +203,11 @@ class WaveJamLocalServer(
     var hostId: String,
     val hostToken: String,
     val members: MutableSet<String> = ConcurrentHashMap.newKeySet(),
-    var targetLatencyMs: Int = 19,
-    var baseTargetLatencyMs: Int = 19,
+    var targetLatencyMs: Int = 0,
+    var baseTargetLatencyMs: Int = 0,
     var lastLatencyAdjustAt: Long = 0L,
     var masterVolume: Double = 1.0,
+    @Volatile var prevBinaryPayload: ByteArray? = null,
     val streamConfig: StreamConfig = StreamConfig(),
   )
 
@@ -256,6 +264,7 @@ class WaveJamLocalServer(
       start()
     }
 
+    startUdpAudioTransport()
     onServerState(true, port, getLocalIpAddresses(), null)
     return port
   }
@@ -264,6 +273,7 @@ class WaveJamLocalServer(
     running.set(false)
     stopNsdAdvertise()
     releaseMulticastLock()
+    stopUdpAudioTransport()
     try {
       serverSocket?.close()
     } catch (_: Exception) {
@@ -299,7 +309,7 @@ class WaveJamLocalServer(
     try {
       sock.tcpNoDelay = true
       try {
-        sock.trafficClass = 0x10 // IPTOS_LOWDELAY for tight LAN audio pacing
+        sock.trafficClass = 0xB8 // DSCP EF (WMM Voice queue) for sub-ms LAN pacing
       } catch (_: Exception) {
       }
       sock.soTimeout = 20000
@@ -409,7 +419,13 @@ class WaveJamLocalServer(
       start()
     }
 
-    conn.enqueueText(JSONObject().put("type", "hello").put("clientId", clientId).toString())
+    conn.enqueueText(
+      JSONObject()
+        .put("type", "hello")
+        .put("clientId", clientId)
+        .put("udpPort", udpAudioPort)
+        .toString()
+    )
 
     try {
       val din = DataInputStream(bis)
@@ -521,6 +537,8 @@ class WaveJamLocalServer(
       "host:master-volume" -> updateMasterVolume(conn, msg)
       "client:stats" -> updateClientStats(conn, msg)
       "client:rename" -> renameClient(conn, msg)
+      "udp:active" -> conn.udpConfirmed = true
+      "udp:fallback" -> conn.udpConfirmed = false
       "jam:reaction" -> {
         val meta = clientMeta[conn.id] ?: return
         val room = meta.roomCode?.let { rooms[it] } ?: return
@@ -571,7 +589,7 @@ class WaveJamLocalServer(
     val hasCustomName = msg.optString("name").trim().isNotEmpty()
     val defaultTitle = if (hasCustomName) "$hostName's Jam" else "Offline Jam $code"
     val title = sanitizeText(msg.optString("roomTitle"), 48, defaultTitle)
-    val targetLat = msg.optInt("targetLatencyMs", 19).coerceIn(12, 2000)
+    val targetLat = msg.optInt("targetLatencyMs", 0).coerceIn(0, 2000)
     val masterVol = msg.optDouble("masterVolume", 1.0).coerceIn(0.0, 2.0)
     val codec = msg.optString("codec", "adpcm").ifEmpty { "adpcm" }
     val hostToken = UUID.randomUUID().toString().replace("-", "").take(24)
@@ -761,7 +779,7 @@ class WaveJamLocalServer(
       nowPlaying = sanitizeText(msg.optString("nowPlaying"), 96, "Offline Audio")
     }
     if (msg.has("targetLatencyMs")) {
-      val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(12, 2000)
+      val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(0, 2000)
       room.baseTargetLatencyMs = lat
       room.targetLatencyMs = lat
       room.lastLatencyAdjustAt = System.currentTimeMillis()
@@ -771,6 +789,7 @@ class WaveJamLocalServer(
       JSONObject()
         .put("type", "host:stream-config")
         .put("offline", true)
+        .put("udpPort", udpAudioPort)
         .put("streamConfig", serializeStreamConfig(room.streamConfig))
         .put("targetLatencyMs", room.targetLatencyMs)
     )
@@ -792,7 +811,7 @@ class WaveJamLocalServer(
 
   private fun updateTargetLatency(conn: ClientConn, msg: JSONObject) {
     val room = getHostRoom(conn) ?: return
-    val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(12, 2000)
+    val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(0, 2000)
     room.baseTargetLatencyMs = lat
     room.targetLatencyMs = lat
     room.lastLatencyAdjustAt = System.currentTimeMillis()
@@ -925,6 +944,7 @@ class WaveJamLocalServer(
       .put("hostName", room.hostName)
       .put("hostId", room.hostId)
       .put("offline", true)
+      .put("udpPort", udpAudioPort)
       .put("targetLatencyMs", room.targetLatencyMs)
       .put("baseTargetLatencyMs", room.baseTargetLatencyMs)
       .put("masterVolume", room.masterVolume)
@@ -943,12 +963,107 @@ class WaveJamLocalServer(
     }
   }
 
+  private fun startUdpAudioTransport() {
+    stopUdpAudioTransport()
+    try {
+      val ds = DatagramSocket()
+      try { ds.trafficClass = 0xB8 } catch (_: Exception) {}
+      try {
+        ds.sendBufferSize = 128 * 1024
+        ds.receiveBufferSize = 64 * 1024
+      } catch (_: Exception) {
+      }
+      udpAudioSocket = ds
+      udpAudioPort = ds.localPort
+      udpRxThread = Thread({
+        try {
+          android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+        } catch (_: Exception) {
+        }
+        val buf = ByteArray(512)
+        val pkt = DatagramPacket(buf, buf.size)
+        while (running.get() && !ds.isClosed) {
+          try {
+            pkt.length = buf.size
+            ds.receive(pkt)
+            if (pkt.length <= 0) continue
+            val text = String(buf, 0, pkt.length, Charsets.UTF_8)
+            val sender = pkt.socketAddress ?: continue
+            if (text.startsWith("WJP:")) {
+              val recvMs = monoMs()
+              val csStr = text.substring(4)
+              val reply = "WJQ:$csStr:$recvMs:${monoMs()}".toByteArray(Charsets.UTF_8)
+              ds.send(DatagramPacket(reply, reply.size, sender))
+            } else if (text.startsWith("WJR:")) {
+              val cid = text.substring(4).trim()
+              clients[cid]?.let { c ->
+                c.udpAddress = sender
+                val ack = "WJA".toByteArray(Charsets.UTF_8)
+                ds.send(DatagramPacket(ack, ack.size, sender))
+              }
+            }
+          } catch (_: Exception) {
+            if (!running.get() || ds.isClosed) break
+          }
+        }
+      }, "WaveJamOfflineUdpRx").apply {
+        isDaemon = true
+        start()
+      }
+    } catch (_: Exception) {
+      udpAudioPort = 0
+    }
+  }
+
+  private fun stopUdpAudioTransport() {
+    udpAudioPort = 0
+    try {
+      udpAudioSocket?.close()
+    } catch (_: Exception) {
+    }
+    udpAudioSocket = null
+    udpRxThread?.interrupt()
+    udpRxThread = null
+  }
+
   fun broadcastBinaryFromHost(roomCode: String?, payload: ByteArray): Boolean {
     val room = if (!roomCode.isNullOrEmpty()) rooms[roomCode] else rooms.values.firstOrNull()
     room ?: return false
+    val udpSock = udpAudioSocket
+    val prev = room.prevBinaryPayload
+    room.prevBinaryPayload = if (payload.size <= 640) payload else null
+
+    var udpDatagram: ByteArray? = null
+    if (udpSock != null && payload.size <= 1400) {
+      udpDatagram = if (prev != null && prev.size <= 640 && payload.size <= 700) {
+        val bundled = ByteArray(6 + prev.size + payload.size)
+        bundled[0] = 0x57.toByte() // 'W'
+        bundled[1] = 0x4A.toByte() // 'J'
+        bundled[2] = 0x44.toByte() // 'D'
+        bundled[3] = 0x32.toByte() // '2'
+        bundled[4] = ((prev.size ushr 8) and 0xff).toByte()
+        bundled[5] = (prev.size and 0xff).toByte()
+        System.arraycopy(prev, 0, bundled, 6, prev.size)
+        System.arraycopy(payload, 0, bundled, 6 + prev.size, payload.size)
+        bundled
+      } else {
+        payload
+      }
+    }
+
     for (memberId in room.members) {
       if (memberId == room.hostId) continue
-      clients[memberId]?.enqueueBinary(payload)
+      val conn = clients[memberId] ?: continue
+      val addr = conn.udpAddress
+      if (conn.udpConfirmed && udpSock != null && addr != null && udpDatagram != null) {
+        try {
+          udpSock.send(DatagramPacket(udpDatagram, udpDatagram.size, addr))
+        } catch (_: Exception) {
+          conn.enqueueBinary(payload)
+        }
+      } else {
+        conn.enqueueBinary(payload)
+      }
     }
     return true
   }

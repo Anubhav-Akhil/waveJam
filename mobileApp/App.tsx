@@ -228,6 +228,7 @@ function WaveJamApp() {
     status: 'waiting',
     syncErrorMs: 0,
     bufferMs: 0,
+    engine: 'AAudio',
   });
 
   // App Self-Update state
@@ -450,7 +451,7 @@ function WaveJamApp() {
             setRole(msg.role === 'host' ? 'host' : 'listener');
             if (msg.room) {
               setRoom(msg.room);
-              setRoomLatency(msg.room.targetLatencyMs || 120);
+              setRoomLatency(msg.room.targetLatencyMs ?? 120);
               setMasterVol(msg.room.masterVolume ?? 1.0);
               desiredRef.current = {
                 role: msg.role === 'host' ? 'host' : 'listener',
@@ -462,7 +463,7 @@ function WaveJamApp() {
             }
           } else if (msg.type === 'room:state' && msg.room) {
             setRoom(msg.room);
-            setRoomLatency(msg.room.targetLatencyMs || 120);
+            setRoomLatency(msg.room.targetLatencyMs ?? 120);
             setMasterVol(msg.room.masterVolume ?? 1.0);
           } else if (msg.type === 'room:left') {
             cleanupRoomLocal();
@@ -492,7 +493,7 @@ function WaveJamApp() {
                 : prev
             );
           } else if (msg.type === 'room:target-latency') {
-            setRoomLatency(msg.targetLatencyMs || 120);
+            setRoomLatency(msg.targetLatencyMs ?? 120);
           } else if (msg.type === 'room:master-volume') {
             setMasterVol(msg.masterVolume ?? 1.0);
           }
@@ -532,6 +533,7 @@ function WaveJamApp() {
           status: p.status || 'waiting',
           syncErrorMs: Number(p.syncErrorMs || 0),
           bufferMs: Number(p.bufferMs || 0),
+          engine: String(p.engine || 'AAudio'),
         });
         if (Number.isFinite(p.rttMs) && p.rttMs >= 0) {
           setRttMs(Math.round(p.rttMs));
@@ -731,7 +733,7 @@ function WaveJamApp() {
     setStageBursts([]);
     setGlobalBursts([]);
     setVibeBadge('');
-    setTelemetry({ status: 'waiting', syncErrorMs: 0, bufferMs: 0 });
+    setTelemetry({ status: 'waiting', syncErrorMs: 0, bufferMs: 0, engine: 'AAudio' });
   };
 
   const refreshOfflineIps = async () => {
@@ -796,7 +798,7 @@ function WaveJamApp() {
       setConnText('Offline Ready');
       setRttMs(null);
       setHostCodec('adpcm');
-      setHostLatency(19);
+      setHostLatency(0);
       await refreshOfflineIps();
       WaveJamNative.startOfflineDiscovery();
     } else {
@@ -2279,7 +2281,7 @@ function WaveJamApp() {
                   </View>
                   <TouchSlider
                     value={roomLatency}
-                    min={netMode === 'offline' ? 12 : 60}
+                    min={netMode === 'offline' ? 0 : 60}
                     max={1000}
                     step={netMode === 'offline' ? 1 : 20}
                     onChange={(v) => {
@@ -2548,7 +2550,7 @@ function WaveJamApp() {
                       </View>
                       <View style={styles.telCell}>
                         <Text style={styles.mutedXs}>Engine</Text>
-                        <Text style={styles.monoSm}>AudioTrack</Text>
+                        <Text style={styles.monoSm}>{telemetry.engine}</Text>
                       </View>
                     </View>
                   </View>

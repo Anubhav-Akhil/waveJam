@@ -410,7 +410,10 @@ class WaveJamCaptureService : Service() {
       val adpcmState = intArrayOf(0, 0)
       var originServerMs: Double? = null
       var totalSrcFrames = 0L
-      var warmupDiscard = if (isOfflineSystem) 8 else 0
+      var prevReadEndMonoMs = System.nanoTime() / 1_000_000.0
+      var flushedChunks = 0
+      var realTimeStreak = 0
+      var warmupFlushing = isOfflineSystem
       var lockChunks = 0
       var lastLevelEmit = 0L
       var readErrors = 0
@@ -440,13 +443,23 @@ class WaveJamCaptureService : Service() {
           System.arraycopy(readBuf, 0, stereoInterleaved, 0, framesRead * 2)
         }
 
-        if (warmupDiscard > 0) {
-          warmupDiscard--
+        val readDoneMonoMs = System.nanoTime() / 1_000_000.0
+        val readElapsedMs = readDoneMonoMs - prevReadEndMonoMs
+        prevReadEndMonoMs = readDoneMonoMs
+
+        if (warmupFlushing) {
+          flushedChunks++
+          if (flushedChunks >= 8) {
+            if (readElapsedMs >= 2.2) realTimeStreak++ else realTimeStreak = 0
+            if (realTimeStreak >= 2 || flushedChunks >= 28) {
+              warmupFlushing = false
+            }
+          }
           continue
         }
 
         val c = WaveJamCoordinator.shared ?: continue
-        val monoNowMs = System.nanoTime() / 1_000_000.0
+        val monoNowMs = readDoneMonoMs
         val clockNowMs = monoNowMs + c.clockSync.offsetMs
         val chunkDurMs = (framesRead * 1000.0) / sampleRate
         val measuredStartMs = if (isOfflineSystem) {
@@ -480,20 +493,29 @@ class WaveJamCaptureService : Service() {
         }
         val expectedTs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate
         val driftMs = measuredStartMs - expectedTs
-        val resetThreshold = if (isOfflineSystem) 220.0 else 120.0
+        val resetThreshold = if (isOfflineSystem) 16.0 else 120.0
         val pllGain = when {
-          isOfflineSystem && lockChunks < 60 -> 0.08
-          isOfflineSystem -> 0.008
+          isOfflineSystem && lockChunks < 40 -> 0.12
+          isOfflineSystem -> 0.035
           else -> 0.015
         }
         lockChunks++
-        baseOrigin = if (abs(driftMs) > resetThreshold) {
-          measuredStartMs - (totalSrcFrames * 1000.0) / sampleRate
+        val chunkCaptureServerMs: Double
+        if (abs(driftMs) > resetThreshold) {
+          baseOrigin = measuredStartMs
+          originServerMs = baseOrigin
+          totalSrcFrames = 0L
+          chunkCaptureServerMs = measuredStartMs
         } else {
-          baseOrigin + driftMs * pllGain
+          baseOrigin += driftMs * pllGain
+          originServerMs = baseOrigin
+          val rawTs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate
+          chunkCaptureServerMs = if (isOfflineSystem) {
+            rawTs.coerceIn(measuredStartMs - 14.0, clockNowMs)
+          } else {
+            rawTs
+          }
         }
-        originServerMs = baseOrigin
-        val chunkCaptureServerMs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate
         totalSrcFrames += framesRead
 
         val profile = JamProtocol.getProfile(c.effectiveCodec)
