@@ -302,7 +302,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   const bool exclusive = (gState.lib.getSharingMode != nullptr) &&
                          (gState.lib.getSharingMode(s) == AAUDIO_SHARING_MODE_EXCLUSIVE);
   const int32_t targetHal = ultraLowLatency
-    ? std::min(cap, exclusive ? burst : std::max<int32_t>(burst * 2, actualRate / 250))
+    ? std::min(cap, std::max<int32_t>(burst * 2, actualRate / 220))
     : std::min(cap, std::max(burst * 2, actualRate / 80));
   gState.lib.setBufferSizeInFrames(s, targetHal);
 
@@ -313,7 +313,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   gState.burstFrames = burst;
   gState.halBufferFrames = std::max(1, gState.lib.getBufferSizeInFrames(s));
   gState.targetLeadFrames = ultraLowLatency
-    ? std::min(gState.sampleRate / 80, std::max<int32_t>(burst, 128)) // ~2.7-4ms SPSC headroom for 0ms offline sync
+    ? std::min(gState.sampleRate / 65, std::max<int32_t>(burst * 3 / 2, 192)) // 4-6ms glitch-free SPSC headroom
     : std::max(burst * 2, gState.sampleRate / 90); // ~11ms SPSC ring headroom for Online Anywhere
   gState.smoothedHalMs = (static_cast<double>(gState.halBufferFrames) * 1000.0) / gState.sampleRate;
   gState.writeIdx.store(0, std::memory_order_relaxed);
@@ -406,8 +406,8 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeGetDelayMs(JNIEnv* /*env*/, jcl
     }
   }
 
-  // Model physical downstream speaker DAC stage beyond DMA write/read cursor
-  const double dacBiasMs = gState.isExclusive ? 3.0 : (gState.ultraLow ? 6.5 : 6.0);
+  // Keep SmartPA DAC offset tight so minFeasibleOffsetMs does not push Receiver late
+  const double dacBiasMs = gState.isExclusive ? 1.5 : (gState.ultraLow ? 3.0 : 5.0);
   return ringMs + gState.smoothedHalMs + dacBiasMs;
 }
 

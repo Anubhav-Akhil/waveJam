@@ -123,12 +123,14 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     val offset = ((serverRecvMs - clientSendMs) + (serverSendMs - clientRecvMs)) / 2.0
 
     samples.add(Sample(rtt, offset))
-    if (samples.size > 24) {
+    val maxCap = if (lowLatencyLanMode) 40 else 24
+    while (samples.size > maxCap) {
       samples.removeAt(0)
     }
 
     val sorted = samples.sortedBy { it.rtt }
-    val keep = max(1, ceil(sorted.size * 0.25).toInt())
+    val keepFrac = if (lowLatencyLanMode) 0.20 else 0.25
+    val keep = max(1, ceil(sorted.size * keepFrac).toInt())
     val best = sorted.take(keep)
 
     var sumOffset = 0.0
@@ -150,8 +152,10 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
       jitterMs = max(0.0, maxR - minR)
     }
 
-    // Reject asymmetric Wi-Fi power-save spikes once baseline offset is established
-    if (initialized && samples.size >= 6 && rtt > bestRtt * 1.8 + 15.0) {
+    // Reject asymmetric Wi-Fi power-save or beacon spikes once baseline offset is established
+    val spikeMult = if (lowLatencyLanMode && samples.size >= 10) 1.35 else 1.8
+    val spikePad = if (lowLatencyLanMode && samples.size >= 10) 1.5 else 15.0
+    if (initialized && samples.size >= 6 && rtt > bestRtt * spikeMult + spikePad) {
       return
     }
 
@@ -161,9 +165,9 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     } else {
       val alpha = if (lowLatencyLanMode) {
         when {
-          samples.size <= 16 -> 0.50
-          bestRtt < 20.0 && rtt <= bestRtt * 1.4 + 1.5 -> 0.30
-          else -> 0.14
+          samples.size <= 16 -> 0.45
+          bestRtt < 20.0 && rtt <= bestRtt * 1.30 + 1.0 -> 0.24
+          else -> 0.08
         }
       } else {
         if (samples.size <= 8) 0.35 else 0.08

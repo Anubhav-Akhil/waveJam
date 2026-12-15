@@ -227,10 +227,11 @@ object WaveJamAcousticAligner {
         val chirpHeardServerMs = micOriginServerMs + ((s2Start + bestPos2) * 1000.0) / micRate
         val recvMeasuredBiasMs = chirpHeardServerMs - chirpPredictedServerMs
 
-        // Differential speaker mismatch: mic HAL latency cancels out completely between Stage 1 & Stage 2!
-        val currentEffOffsetMs = player.latestEffectiveOffsetMs.coerceAtLeast(player.latestHwDelayMs)
-        val rawDeltaMs = refinedLag1Ms - (currentEffOffsetMs + recvMeasuredBiasMs)
-        val newTrimMs = (player.deviceTrimMs + rawDeltaMs).roundToInt().coerceIn(-60, 200)
+        // Cushion-independent speaker target so temporary autoCushion bumps never bias calibrated trim
+        val desiredTargetMs = refinedLag1Ms - recvMeasuredBiasMs
+        val rawBaseMs = 9.5 + player.targetLatencyMs
+        val newTrimMs = (desiredTargetMs - rawBaseMs).roundToInt().coerceIn(-60, 200)
+        val rawDeltaMs = newTrimMs - player.deviceTrimMs
         player.deviceTrimMs = newTrimMs.toDouble()
         player.requestRealtimeAudit()
 
