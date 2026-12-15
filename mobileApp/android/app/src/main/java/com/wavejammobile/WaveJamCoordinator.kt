@@ -573,7 +573,7 @@ class WaveJamCoordinator(
           clockSync.lowLatencyLanMode = offlineFlag
           roomCode = room.optString("code")
           roomTitle = room.optString("title")
-          targetLatencyMs = room.optInt("targetLatencyMs", 120)
+          targetLatencyMs = room.optInt("targetLatencyMs", if (offlineFlag) 0 else 120)
           player.targetLatencyMs = targetLatencyMs.toDouble()
           roomAutoSync = room.optBoolean("autoSync", true)
           player.autoSyncEnabled = roomAutoSync
@@ -605,7 +605,7 @@ class WaveJamCoordinator(
           clockSync.lowLatencyLanMode = offlineFlag
           roomCode = room.optString("code")
           roomTitle = room.optString("title")
-          targetLatencyMs = room.optInt("targetLatencyMs", 120)
+          targetLatencyMs = room.optInt("targetLatencyMs", if (offlineFlag) 0 else 120)
           player.targetLatencyMs = targetLatencyMs.toDouble()
           roomAutoSync = room.optBoolean("autoSync", roomAutoSync)
           player.autoSyncEnabled = roomAutoSync
@@ -663,7 +663,7 @@ class WaveJamCoordinator(
         emitEvent("wj:room", mapOf("json" to rawText))
       }
       "room:target-latency" -> {
-        targetLatencyMs = msg.optInt("targetLatencyMs", 120)
+        targetLatencyMs = msg.optInt("targetLatencyMs", if (!isOnlineMode) 0 else 120)
         player.targetLatencyMs = targetLatencyMs.toDouble()
         emitEvent("wj:room", mapOf("json" to rawText))
       }

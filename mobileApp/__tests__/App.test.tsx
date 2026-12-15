@@ -439,6 +439,7 @@ test('Offline Host hides offline song controls when Whole Device Audio is select
     await ReactTestRenderer.act(async () => {
       await pressByText('Offline Hotspot / Wi-Fi').props.onPress();
     });
+    expect(JSON.stringify(tree!.toJSON())).toContain('0ms Zero-Delay Sync (Default)');
 
     // Enter Host Name and start Offline Broadcast
     const nameInput = tree!.root.findAll((n) => n.props?.placeholder === 'Enter your name (e.g. Anubhav)')[0];
@@ -477,6 +478,27 @@ test('Offline Host hides offline song controls when Whole Device Audio is select
     expect(initialStudioDump).toContain('0ms');
     expect(initialStudioDump).not.toContain('120ms');
     expect(initialStudioDump).not.toContain('Host Speaker: ON');
+
+    // Missing targetLatencyMs in offline room events stays pinned at 0ms instead of falling back to 120ms
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:room']?.({
+        json: JSON.stringify({
+          type: 'room:state',
+          room: {
+            code: 'H0T1',
+            title: "Anubhav's Jam",
+            hostName: 'Anubhav',
+            hostId: 'h1',
+            offline: true,
+            masterVolume: 1.0,
+            streamConfig: { active: false, generation: 1, codec: 'adpcm', sampleRate: 48000, channels: 2, sourceType: 'none', nowPlaying: '' },
+            members: [{ id: 'h1', name: 'Anubhav', role: 'host', deviceType: 'mobile' }],
+          },
+        }),
+      });
+    });
+    expect(JSON.stringify(tree!.toJSON())).toContain('0ms');
+    expect(JSON.stringify(tree!.toJSON())).not.toContain('120ms');
 
     // Selecting Offline Songs via "Play Loaded Playlist" reveals offline controls
     await ReactTestRenderer.act(async () => {

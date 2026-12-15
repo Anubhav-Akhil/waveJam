@@ -454,7 +454,7 @@ function WaveJamApp() {
             setRole(msg.role === 'host' ? 'host' : 'listener');
             if (msg.room) {
               setRoom(msg.room);
-              setRoomLatency(msg.room.targetLatencyMs ?? 120);
+              setRoomLatency(msg.room.targetLatencyMs ?? (msg.room.offline || netModeRef.current === 'offline' ? 0 : 120));
               setMasterVol(msg.room.masterVolume ?? 1.0);
               if (typeof msg.room.autoSync === 'boolean') {
                 setAutoSyncEnabled(msg.room.autoSync);
@@ -469,7 +469,7 @@ function WaveJamApp() {
             }
           } else if (msg.type === 'room:state' && msg.room) {
             setRoom(msg.room);
-            setRoomLatency(msg.room.targetLatencyMs ?? 120);
+            setRoomLatency(msg.room.targetLatencyMs ?? (msg.room.offline || netModeRef.current === 'offline' ? 0 : 120));
             setMasterVol(msg.room.masterVolume ?? 1.0);
           } else if (msg.type === 'room:left') {
             cleanupRoomLocal();
@@ -499,7 +499,7 @@ function WaveJamApp() {
                 : prev
             );
           } else if (msg.type === 'room:target-latency') {
-            setRoomLatency(msg.targetLatencyMs ?? 120);
+            setRoomLatency(msg.targetLatencyMs ?? (netModeRef.current === 'offline' ? 0 : 120));
           } else if (msg.type === 'room:master-volume') {
             setMasterVol(msg.masterVolume ?? 1.0);
           } else if (msg.type === 'room:auto-sync') {
@@ -744,6 +744,9 @@ function WaveJamApp() {
     setGlobalBursts([]);
     setVibeBadge('');
     setAutoSyncEnabled(true);
+    const defaultLat = netModeRef.current === 'offline' ? 0 : 260;
+    setHostLatency(defaultLat);
+    setRoomLatency(defaultLat);
     setTelemetry({
       status: 'waiting',
       syncErrorMs: 0,
@@ -807,6 +810,7 @@ function WaveJamApp() {
     if (mode === netMode) return;
     setBanner(null);
     pendingConnectActionRef.current = null;
+    netModeRef.current = mode;
     setNetMode(mode);
     setShowServerConfig(false);
 

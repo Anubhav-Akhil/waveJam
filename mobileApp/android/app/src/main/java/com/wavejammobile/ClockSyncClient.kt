@@ -152,9 +152,9 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     } else {
       val alpha = if (lowLatencyLanMode) {
         when {
-          samples.size <= 14 -> 0.45
-          bestRtt < 20.0 && abs(targetOffset - offsetMs) > 0.8 && rtt <= bestRtt * 1.35 + 1.0 -> 0.25
-          else -> 0.12
+          samples.size <= 16 -> 0.50
+          bestRtt < 20.0 && rtt <= bestRtt * 1.4 + 1.5 -> 0.30
+          else -> 0.14
         }
       } else {
         if (samples.size <= 8) 0.35 else 0.08

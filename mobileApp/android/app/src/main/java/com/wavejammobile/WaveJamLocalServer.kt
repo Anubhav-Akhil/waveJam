@@ -891,7 +891,7 @@ class WaveJamLocalServer(
     if (activeCount == 0) return
 
     val desiredLift = if (maxNeeded >= 8.0) min(40, (ceil(maxNeeded / 10.0) * 10.0).toInt()) else 0
-    val desiredTarget = (baseMs + desiredLift).coerceIn(30, 2000)
+    val desiredTarget = (baseMs + desiredLift).coerceIn(0, 2000)
     val cur = room.targetLatencyMs
     val since = now - room.lastLatencyAdjustAt
     var nextTarget = cur
