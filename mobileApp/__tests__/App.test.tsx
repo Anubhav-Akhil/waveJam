@@ -83,6 +83,7 @@ test('parseScannedQrPayload and normalizeServerUrl handle invite links and LAN I
   expect(normalizeServerUrl('192.168.1.5')).toBe('http://192.168.1.5:3000');
   expect(normalizeServerUrl('10.112.124.151')).toBe('http://10.112.124.151:3000');
   expect(normalizeServerUrl('https://wavejam.onrender.com/')).toBe('https://wavejam.onrender.com');
+  expect(normalizeServerUrl('')).toBe('https://wavejam.meanubhavakhil.workers.dev');
 });
 
 test('pickNextOfflineIndex handles shuffle, repeat-all, repeat-one, and end-of-list cleanly', () => {
@@ -545,6 +546,56 @@ test('Offline Host hides offline song controls when Whole Device Audio is select
     WaveJamNative.startOfflineDiscovery = origStartDisc;
     WaveJamNative.stopOfflineDiscovery = origStopDisc;
     WaveJamNative.requestSystemAudioCapture = origReqSys;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});
+
+test('App automatically migrates saved legacy Render URL to Cloudflare Workers default', async () => {
+  const prevAvailable = WaveJamNative.isAvailable;
+  const origGetPref = WaveJamNative.getPref;
+  const origSetPref = WaveJamNative.setPref;
+  const origConnect = WaveJamNative.connect;
+  const origGetVer = WaveJamNative.getAppVersionInfo;
+  const origCheck = WaveJamNative.checkAppUpdate;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.getPref = jest.fn(async (key: string) =>
+    key === 'wavejam_server_url' ? 'https://wavejam.onrender.com' : '',
+  );
+  WaveJamNative.setPref = jest.fn();
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 37,
+    versionName: '1.0.37',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(WaveJamNative.setPref).toHaveBeenCalledWith(
+      'wavejam_server_url',
+      'https://wavejam.meanubhavakhil.workers.dev',
+    );
+    expect(WaveJamNative.connect).toHaveBeenCalledWith('https://wavejam.meanubhavakhil.workers.dev');
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.setPref = origSetPref;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.getAppVersionInfo = origGetVer;
+    WaveJamNative.checkAppUpdate = origCheck;
     await ReactTestRenderer.act(async () => {
       tree?.unmount();
     });

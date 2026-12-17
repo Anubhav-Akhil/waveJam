@@ -108,7 +108,8 @@ function FloatingEmojiBurst({ burst }: { burst: EmojiBurst }) {
   );
 }
 
-const DEFAULT_SERVER_URL = 'https://wavejam.onrender.com';
+const DEFAULT_SERVER_URL = 'https://wavejam.meanubhavakhil.workers.dev';
+const LEGACY_RENDER_URL = 'https://wavejam.onrender.com';
 
 function fmtDuration(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00';
@@ -382,7 +383,11 @@ function WaveJamApp() {
         WaveJamNative.getPref('wavejam_listener_name'),
       ]);
       if (!mounted) return;
-      const cleanUrl = savedUrl ? normalizeServerUrl(savedUrl) : DEFAULT_SERVER_URL;
+      const rawClean = savedUrl ? normalizeServerUrl(savedUrl) : '';
+      const cleanUrl = !rawClean || rawClean === LEGACY_RENDER_URL ? DEFAULT_SERVER_URL : rawClean;
+      if (rawClean === LEGACY_RENDER_URL) {
+        WaveJamNative.setPref('wavejam_server_url', DEFAULT_SERVER_URL);
+      }
       setServerUrl(cleanUrl);
       setServerDraft(cleanUrl);
       if (savedHost && savedHost.trim().toLowerCase() !== 'dj host') {
@@ -1420,7 +1425,7 @@ function WaveJamApp() {
                   onChangeText={setServerDraft}
                   autoCapitalize="none"
                   autoCorrect={false}
-                  placeholder="https://wavejam.onrender.com"
+                  placeholder="https://wavejam.meanubhavakhil.workers.dev"
                   placeholderTextColor={COLORS.muted}
                 />
                 <Pressable style={styles.btnDarkSm} onPress={handleSaveServerUrl}>
@@ -1432,7 +1437,7 @@ function WaveJamApp() {
                   style={styles.chipBtn}
                   onPress={() => setServerDraft(DEFAULT_SERVER_URL)}
                 >
-                  <Text style={styles.chipText}>Online (Render)</Text>
+                  <Text style={styles.chipText}>Online (Cloudflare)</Text>
                 </Pressable>
                 <Pressable
                   style={styles.chipBtn}
