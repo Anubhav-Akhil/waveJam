@@ -449,10 +449,14 @@ export class SyncAudioEngine {
     this.status = 'waiting';
   }
 
+  _maxCushionMs() {
+    return this.targetLatencyMs >= 150 ? 240 : 120;
+  }
+
   _bumpCushion(deltaMs) {
     if (!(deltaMs > 0)) return 0;
     const prev = this.autoCushionMs;
-    const next = Math.min(120, prev + deltaMs);
+    const next = Math.min(this._maxCushionMs(), prev + deltaMs);
     const applied = next - prev;
     if (applied > 0) {
       this.autoCushionMs = next;
@@ -529,8 +533,8 @@ export class SyncAudioEngine {
       }
 
       if (leadMs < 0) {
-        // Packet arrived slightly behind nominal room target: borrow only the minimum extra headroom (+14ms)
-        const wantedCushion = Math.min(120, Math.max(this.autoCushionMs, -leadMs + 14));
+        // Packet arrived slightly behind nominal room target: borrow only the minimum extra headroom
+        const wantedCushion = Math.min(this._maxCushionMs(), Math.max(this.autoCushionMs, -leadMs + 14));
         if (wantedCushion > this.autoCushionMs) {
           this.autoCushionMs = wantedCushion;
           playServerMs =
@@ -712,8 +716,11 @@ export class SyncAudioEngine {
     let queuedFrames = this.writePos - this.readPos;
     this.bufferedMs = Math.max(0, (queuedFrames / this.sourceSampleRate) * 1000);
 
-    // Prevent rapid chatter after an underrun by waiting for ~22..34ms of audio before resuming
-    const resumeMs = Math.min(0.034, 0.022 + (this.autoCushionMs * 0.0001));
+    // Prevent rapid chatter after an underrun: online links hold deeper pre-roll (~60-115ms) while LAN stays tight (~22-34ms)
+    const isOnlineLatency = this.targetLatencyMs >= 150;
+    const resumeMs = isOnlineLatency
+      ? Math.min(0.115, Math.max(0.055, this.targetLatencyMs * 0.00028) + this.autoCushionMs * 0.0002)
+      : Math.min(0.034, 0.022 + this.autoCushionMs * 0.0001);
     const resumeFrames = Math.max(4, Math.round(resumeMs * this.sourceSampleRate));
     if (queuedFrames <= 2 || (this.underrunHysteresis && queuedFrames < resumeFrames)) {
       this._fillDecayingSilence(outL, outR, 0);
@@ -730,10 +737,11 @@ export class SyncAudioEngine {
     }
 
     if (this.underrunHysteresis) {
-      // Ensure writePosServerMs leads nowServerMs slightly before unmuting so snap doesn't wipe the recovery buffer
+      // Ensure writePosServerMs leads nowServerMs before unmuting so snap doesn't wipe the recovery buffer
       const headroomMs = this.writePosServerMs - nowServerMs;
-      if (headroomMs < 18) {
-        this._bumpCushion(Math.max(4, Math.min(18, 20 - headroomMs)));
+      const minHeadroom = isOnlineLatency ? 38 : 18;
+      if (headroomMs < minHeadroom) {
+        this._bumpCushion(Math.max(4, Math.min(isOnlineLatency ? 24 : 18, (isOnlineLatency ? 44 : 20) - headroomMs)));
       }
       this.underrunHysteresis = false;
       this.lateStreaks = 0;
@@ -790,11 +798,12 @@ export class SyncAudioEngine {
       return;
     } else {
       this.lateStreaks = 0;
-      if (this.autoCushionMs > 0 && this.engineSampleMs - this.lastUnderrunAtSampleMs > 2800) {
+      const decayWaitMs = isOnlineLatency ? 7500 : 2800;
+      if (this.autoCushionMs > 0 && this.engineSampleMs - this.lastUnderrunAtSampleMs > decayWaitMs) {
         const headroomMs = this.writePosServerMs - nowServerMs;
-        // Return temporary local cushion smoothly (~3ms/sec) once jitter settles while keeping >20ms headroom
-        if (headroomMs > 20 && this.bufferedMs > 22) {
-          this._decayCushion(0.008);
+        // Return temporary local cushion smoothly once jitter settles while keeping healthy headroom
+        if (headroomMs > (isOnlineLatency ? 45 : 20) && this.bufferedMs > (isOnlineLatency ? 60 : 22)) {
+          this._decayCushion(isOnlineLatency ? 0.003 : 0.008);
         }
       }
     }

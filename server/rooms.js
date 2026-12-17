@@ -100,9 +100,9 @@ export class RoomManager {
     if (this._onRoomMutation) this._onRoomMutation(roomCode, this);
   }
 
-  _notifyClientMeta(clientId) {
+  _notifyClientMeta(clientId, opts = {}) {
     if (this._onClientMetaMutation) {
-      this._onClientMetaMutation(clientId, this.clientMeta.get(clientId) || null, this);
+      this._onClientMetaMutation(clientId, this.clientMeta.get(clientId) || null, this, opts);
     }
   }
 
@@ -155,6 +155,7 @@ export class RoomManager {
         targetLatencyMs: Number(raw.targetLatencyMs) || 120,
         baseTargetLatencyMs: Number(raw.baseTargetLatencyMs ?? raw.targetLatencyMs) || 120,
         lastLatencyAdjustAt: Number(raw.lastLatencyAdjustAt) || 0,
+        lastStateBroadcastAt: 0,
         autoSync: raw.autoSync !== false,
         masterVolume: clampNumber(raw.masterVolume, 0, 2.0, 1.0),
         streamConfig: raw.streamConfig || {
@@ -296,11 +297,23 @@ export class RoomManager {
     if (nowMs - room.lastAdvisoryAt >= 2000 && room.members.size > 1) {
       room.lastAdvisoryAt = nowMs;
       let maxRttMs = 0;
+      let maxCushionMs = 0;
+      let anyBuffering = false;
       for (const memberId of room.members) {
         if (memberId === client.id) continue;
         const m = this.clientMeta.get(memberId);
-        if (m && Number.isFinite(m.stats?.rttMs) && m.stats.rttMs > maxRttMs) {
+        if (!m) continue;
+        if (Number.isFinite(m.stats?.rttMs) && m.stats.rttMs > maxRttMs) {
           maxRttMs = m.stats.rttMs;
+        }
+        const statsFresh = !m.stats?.updatedAt || (nowMs - m.stats.updatedAt <= 6000);
+        if (statsFresh) {
+          if (Number.isFinite(m.stats?.cushionMs) && m.stats.cushionMs > maxCushionMs) {
+            maxCushionMs = m.stats.cushionMs;
+          }
+          if (m.stats?.status === 'buffering') {
+            anyBuffering = true;
+          }
         }
       }
 
@@ -308,10 +321,10 @@ export class RoomManager {
       room.droppedInWindow = 0;
       let quality = 'good';
       let suggestedCodec = null;
-      if (drops >= 4 || maxRttMs >= 380) {
+      if (drops >= 4 || maxRttMs >= 380 || maxCushionMs >= 90 || anyBuffering) {
         quality = 'poor';
         suggestedCodec = 'adpcm-ultra';
-      } else if (drops >= 1 || maxRttMs >= 190 || maxBufferedBytes > 16384) {
+      } else if (drops >= 1 || maxRttMs >= 190 || maxBufferedBytes > 16384 || maxCushionMs >= 35) {
         quality = 'moderate';
         suggestedCodec = 'adpcm-low';
       }
@@ -462,6 +475,7 @@ export class RoomManager {
       targetLatencyMs,
       baseTargetLatencyMs: targetLatencyMs,
       lastLatencyAdjustAt: 0,
+      lastStateBroadcastAt: 0,
       autoSync: msg.autoSync !== false,
       masterVolume: clampNumber(msg.masterVolume, 0, 2.0, 1.0),
       streamConfig: {
@@ -593,13 +607,13 @@ export class RoomManager {
     room.members.delete(client.id);
 
     if (room.hostId === client.id && abrupt) {
-      // Allow 20s for host Wi-Fi reconnect before promoting another member or closing
+      // Allow 45s for host Wi-Fi / 4G reconnect before promoting another member or closing
       if (room.hostGraceTimer) clearTimeout(room.hostGraceTimer);
       room.hostGracePending = true;
       if (this._scheduleHostGrace) {
-        this._scheduleHostGrace(code, 20000);
+        this._scheduleHostGrace(code, 45000);
       } else {
-        room.hostGraceTimer = setTimeout(() => this.expireHostGrace(code), 20000);
+        room.hostGraceTimer = setTimeout(() => this.expireHostGrace(code), 45000);
         room.hostGraceTimer.unref?.();
       }
       this._notifyRoomMutation(code);
@@ -793,7 +807,8 @@ export class RoomManager {
     if (!room) return;
 
     const now = Date.now();
-    const cushionMs = clampNumber(msg.cushionMs, 0, 120, 0);
+    const baseMs = Number.isFinite(room.baseTargetLatencyMs) ? room.baseTargetLatencyMs : room.targetLatencyMs;
+    const cushionMs = clampNumber(msg.cushionMs, 0, baseMs >= 150 ? 240 : 120, 0);
     meta.stats = {
       rttMs: finiteOrNull(msg.rttMs),
       syncErrorMs: finiteOrNull(msg.syncErrorMs),
@@ -805,14 +820,18 @@ export class RoomManager {
       resyncCount: clampNumber(msg.resyncCount, 0, 999999, meta.stats.resyncCount || 0),
       updatedAt: now,
     };
-    this._notifyClientMeta(client.id);
+    this._notifyClientMeta(client.id, { statsOnly: true });
 
     this._syncSharedRoomLatency(room, now);
-    this._broadcastRoomState(room);
+    if (now - (room.lastStateBroadcastAt || 0) >= 850) {
+      room.lastStateBroadcastAt = now;
+      this._broadcastRoomState(room);
+    }
   }
 
   _syncSharedRoomLatency(room, now = Date.now()) {
     const baseMs = Number.isFinite(room.baseTargetLatencyMs) ? room.baseTargetLatencyMs : room.targetLatencyMs;
+    const isOnlineBase = baseMs >= 150;
     let maxNeededCushion = 0;
     let activeReceivers = 0;
 
@@ -830,7 +849,8 @@ export class RoomManager {
 
     if (activeReceivers === 0) return;
 
-    const desiredLift = maxNeededCushion >= 8 ? Math.min(110, Math.ceil(maxNeededCushion / 10) * 10) : 0;
+    const maxLift = isOnlineBase ? 240 : 110;
+    const desiredLift = maxNeededCushion >= 8 ? Math.min(maxLift, Math.ceil(maxNeededCushion / 10) * 10) : 0;
     const desiredTarget = clampNumber(baseMs + desiredLift, 60, 2000, baseMs);
     const current = room.targetLatencyMs;
     const sinceAdjust = now - (room.lastLatencyAdjustAt || 0);
@@ -839,7 +859,11 @@ export class RoomManager {
     if (desiredTarget >= current + 10 && sinceAdjust >= 800) {
       // Lift shared room target to match the highest active browser cushion so phones + browsers stay locked together
       nextTarget = desiredTarget;
-    } else if (desiredLift === 0 && current > baseMs && sinceAdjust >= (room.autoSync !== false ? 2000 : 6000)) {
+    } else if (
+      desiredLift === 0 &&
+      current > baseMs &&
+      sinceAdjust >= (isOnlineBase ? 8000 : room.autoSync !== false ? 2000 : 6000)
+    ) {
       // Relax gently (-10ms steps) back to the host's base setting once every receiver has 0 cushion
       nextTarget = Math.max(baseMs, current - 10);
     }

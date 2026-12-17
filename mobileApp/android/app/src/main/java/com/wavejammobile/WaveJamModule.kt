@@ -354,12 +354,12 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   fun leaveRoom() {
     coordinator.sendJson(JSONObject().put("type", "room:leave"))
     coordinator.player.disable()
-    coordinator.stopCaptureService()
+    coordinator.stopCaptureService(keepRoomAlive = false)
   }
 
   @ReactMethod
   fun closeRoom() {
-    coordinator.stopCaptureService()
+    coordinator.stopCaptureService(keepRoomAlive = false)
     coordinator.player.disable()
     coordinator.sendJson(JSONObject().put("type", "room:close"))
   }
@@ -411,7 +411,12 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
 
   @ReactMethod
   fun stopCapture() {
-    coordinator.stopCaptureService()
+    coordinator.stopCaptureService(keepRoomAlive = coordinator.roomCode != null)
+  }
+
+  @ReactMethod
+  fun setUiForeground(foreground: Boolean) {
+    coordinator.isUiForeground = foreground
   }
 
   @ReactMethod
@@ -1125,9 +1130,12 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   }
 
   private fun emitToJs(eventName: String, data: Map<String, Any?>) {
-    if (!reactCtx.hasActiveReactInstance()) return
-    reactCtx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-      ?.emit(eventName, toWritableMap(data))
+    try {
+      if (!reactCtx.hasActiveReactInstance()) return
+      reactCtx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+        ?.emit(eventName, toWritableMap(data))
+    } catch (_: Throwable) {
+    }
   }
 
   private fun toWritableMap(data: Map<*, *>): WritableMap {
@@ -1142,6 +1150,16 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
         is Double -> map.putDouble(k, v)
         is Float -> map.putDouble(k, v.toDouble())
         is String -> map.putString(k, v)
+        is FloatArray -> {
+          val arr = Arguments.createArray()
+          for (f in v) arr.pushDouble(f.toDouble())
+          map.putArray(k, arr)
+        }
+        is DoubleArray -> {
+          val arr = Arguments.createArray()
+          for (d in v) arr.pushDouble(d)
+          map.putArray(k, arr)
+        }
         is Map<*, *> -> map.putMap(k, toWritableMap(v))
         is List<*> -> map.putArray(k, toWritableArray(v))
       }

@@ -575,12 +575,14 @@ class WaveJamPlayerEngine(
   }
 
   private fun emitTelemetryTick(floatL: FloatArray, blockFrames: Int, blockPeak: Float) {
+    val coord = WaveJamCoordinator.shared
+    if (coord != null && !coord.isUiForeground) return
     val nowWall = System.currentTimeMillis()
-    if (nowWall - lastLevelsReportMs >= 42L) {
+    if (nowWall - lastLevelsReportMs >= 75L) {
       lastLevelsReportMs = nowWall
       computeSpectrumAndEmit(floatL, blockFrames, blockPeak)
     }
-    if (nowWall - lastStatsReportMs >= 200L) {
+    if (nowWall - lastStatsReportMs >= 400L) {
       lastStatsReportMs = nowWall
       onStats(latestStatus, latestSyncErrorMs, latestBufferedMs)
     }
@@ -881,7 +883,7 @@ class WaveJamPlayerEngine(
     val maxAutoCushion = when {
       isOfflineLive -> 45.0
       isOfflineDirect -> 55.0
-      else -> 160.0
+      else -> 240.0
     }
     val requestedOffsetMs = when {
       isOfflineLive -> max(0.0, 9.5 + targetLatencyMs + deviceTrimMs)
@@ -903,14 +905,14 @@ class WaveJamPlayerEngine(
     latestAutoCushionMs = autoCushionMs
     latestEffectiveOffsetMs = effectiveOffsetMs
 
-    // Require healthy buffered hysteresis (~42% of target, min 8ms in offline 4ms chunks) so playback never crackles
+    // Require healthy buffered hysteresis (~60-115ms online vs ~8ms offline 4ms chunks) so playback never crackles
     if (wasUnderrun || currPacket == null) {
       val bufferedMs = computeBufferedMs()
       latestBufferedMs = bufferedMs
-      val minResumeMs = if (isOfflineLive) {
-        if (wasUnderrun) min(22.0, max(8.0, requestedOffsetMs * 0.42) + autoCushionMs * 0.25) else 4.0
-      } else {
-        min(45.0, 20.0 + autoCushionMs * 0.15)
+      val minResumeMs = when {
+        isOfflineLive -> if (wasUnderrun) min(22.0, max(8.0, requestedOffsetMs * 0.42) + autoCushionMs * 0.25) else 4.0
+        isOfflineDirect -> min(45.0, 20.0 + autoCushionMs * 0.15)
+        else -> min(115.0, max(55.0, requestedOffsetMs * 0.28) + autoCushionMs * 0.20)
       }
       if (bufferedMs < minResumeMs) {
         fillDecayingSilence(outL, outR, 0, blockFrames)
@@ -925,7 +927,7 @@ class WaveJamPlayerEngine(
       val bumpThreshold = when {
         isOfflineLive -> -2.0
         isOfflineDirect -> -2.5
-        else -> 4.0
+        else -> 24.0
       }
       if (tail != null && headroomMs < bumpThreshold && autoCushionMs < maxAutoCushion) {
         val maxStep = when {
@@ -933,8 +935,14 @@ class WaveJamPlayerEngine(
           isOfflineDirect -> 14.0
           else -> 45.0
         }
-        val bump = ((if (isOfflineLive) 5.0 else 6.5) - headroomMs).coerceIn(2.0, maxStep)
+        val targetHead = when {
+          isOfflineLive -> 5.0
+          isOfflineDirect -> 6.5
+          else -> 32.0
+        }
+        val bump = (targetHead - headroomMs).coerceIn(2.0, maxStep)
         autoCushionMs = min(maxAutoCushion, autoCushionMs + bump)
+        lastUnderrunAtMs = System.currentTimeMillis()
         latestAutoCushionMs = autoCushionMs
         effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
         latestEffectiveOffsetMs = effectiveOffsetMs
@@ -1072,6 +1080,7 @@ class WaveJamPlayerEngine(
             else -> 12.0
           }
           autoCushionMs = min(maxAutoCushion, autoCushionMs + bump)
+          lastUnderrunAtMs = System.currentTimeMillis()
           latestAutoCushionMs = autoCushionMs
           lateStreaks = 0
         }
@@ -1112,21 +1121,25 @@ class WaveJamPlayerEngine(
     } else {
       lateStreaks = 0
       if (autoCushionMs > 0.0) {
-        val tail = queue.peekLast()
-        val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else playedServerTimeMs
-        val recoveryThreshold = when {
-          isOfflineLive -> 1.5
-          isOfflineDirect -> 5.0
-          else -> 12.0
-        }
-        val decayStep = when {
-          isOfflineLive -> 0.08
-          isOfflineDirect -> 0.05
-          else -> 0.012
-        }
-        if (tailEndMs - desiredCaptureMs > recoveryThreshold) {
-          autoCushionMs = max(0.0, autoCushionMs - decayStep)
-          latestAutoCushionMs = autoCushionMs
+        val canDecayNow = isOfflineDirect || (System.currentTimeMillis() - lastUnderrunAtMs >= 7500L)
+        if (canDecayNow) {
+          val tail = queue.peekLast()
+          val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else playedServerTimeMs
+          val recoveryThreshold = when {
+            isOfflineLive -> 1.5
+            isOfflineDirect -> 5.0
+            else -> 45.0
+          }
+          val minBufOk = isOfflineDirect || latestBufferedMs > 60.0
+          val decayStep = when {
+            isOfflineLive -> 0.08
+            isOfflineDirect -> 0.05
+            else -> 0.004
+          }
+          if (minBufOk && tailEndMs - desiredCaptureMs > recoveryThreshold) {
+            autoCushionMs = max(0.0, autoCushionMs - decayStep)
+            latestAutoCushionMs = autoCushionMs
+          }
         }
       }
     }

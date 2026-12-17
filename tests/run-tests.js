@@ -1810,4 +1810,106 @@ await test('Cloudflare Worker router & WaveJamRelay Durable Object preserve room
   assert.ok(parsedMsgs.some((m) => m.type === 'room:state' && m.room.members.some((mem) => mem.role === 'host')));
 });
 
+await test('Online mode engines absorb Cloudflare WAN burst gaps (200-350ms) and RoomManager throttles stats state broadcasts', async () => {
+  // 1) SyncAudioEngine with online targetLatencyMs (260ms) scales autoCushion above 120ms and holds deeper recovery pre-roll
+  const onlineEngine = new SyncAudioEngine(48000, 4);
+  onlineEngine.setParams({ targetLatencyMs: 260, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+  assert.equal(onlineEngine._maxCushionMs(), 240);
+
+  const pktFrames = 2304; // 48ms online coalesced block @ 48kHz
+  const srcL = new Float32Array(pktFrames).fill(0.25);
+  const srcR = new Float32Array(pktFrames).fill(-0.25);
+  const outL = new Float32Array(128);
+  const outR = new Float32Array(128);
+
+  // Feed initial packets at 260ms offset then simulate a 310ms WAN stall burst followed by catch-up batch
+  let seq = 0;
+  let cap = 1000;
+  for (let i = 0; i < 6; i++) {
+    onlineEngine.pushPacket(
+      { generation: 1, seq: seq++, sampleRate: 48000, frameCount: pktFrames, captureServerTimeMs: cap, left: srcL, right: srcR },
+      1100
+    );
+    cap += 48;
+  }
+  onlineEngine.render(outL, outR, 1100);
+  // Advance past buffer to trigger underrun, then feed a late catch-up burst -> cushion widens beyond 120ms
+  for (let t = 1520; t <= 1650; t += 128 / 48) {
+    onlineEngine.render(outL, outR, t);
+  }
+  assert.equal(onlineEngine.status, 'buffering');
+  for (let i = 0; i < 5; i++) {
+    onlineEngine.pushPacket(
+      { generation: 1, seq: seq++, sampleRate: 48000, frameCount: pktFrames, captureServerTimeMs: cap, left: srcL, right: srcR },
+      1800
+    );
+    cap += 48;
+  }
+  onlineEngine.render(outL, outR, 1800);
+  assert.ok(onlineEngine.autoCushionMs > 0 && onlineEngine.autoCushionMs <= 240);
+
+  // 2) RoomManager online targetLatency (260ms) shares up to +240ms cushion & throttles rapid client:stats broadcasts
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+  const baseWs = `ws://127.0.0.1:${addr.port}`;
+  try {
+    const connectClient = () =>
+      new Promise((resolve, reject) => {
+        const ws = createTestWebSocket(baseWs);
+        const msgs = [];
+        ws.addEventListener('message', (ev) => {
+          if (typeof ev.data === 'string') msgs.push(JSON.parse(ev.data));
+        });
+        ws.addEventListener('open', () => resolve({ ws, msgs }));
+        ws.addEventListener('error', reject);
+      });
+    const waitMsg = (c, pred) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const poll = () => {
+          const idx = c.msgs.findIndex(pred);
+          if (idx >= 0) return resolve(c.msgs.splice(idx, 1)[0]);
+          if (Date.now() - start > 2500) return reject(new Error('Timeout waiting for msg'));
+          setTimeout(poll, 15);
+        };
+        poll();
+      });
+
+    const host = await connectClient();
+    const guest = await connectClient();
+    await waitMsg(host, (m) => m.type === 'hello');
+    await waitMsg(guest, (m) => m.type === 'hello');
+
+    host.ws.send(JSON.stringify({ type: 'room:create', roomCode: 'WAN260', name: 'Host', targetLatencyMs: 260 }));
+    await waitMsg(host, (m) => m.type === 'room:joined');
+    guest.ws.send(JSON.stringify({ type: 'room:join', roomCode: 'WAN260', name: 'Phone' }));
+    await waitMsg(guest, (m) => m.type === 'room:joined');
+
+    await waitMsg(host, (m) => m.type === 'room:state');
+    host.msgs.length = 0;
+
+    // Rapid client:stats burst from guest -> room:target-latency lifts above +110ms (to 260+180=440) and room:state is throttled
+    for (let i = 0; i < 4; i++) {
+      guest.ws.send(JSON.stringify({
+        type: 'client:stats',
+        rttMs: 210,
+        syncErrorMs: 2.0,
+        bufferMs: 140,
+        cushionMs: 175,
+        status: 'synced',
+      }));
+    }
+    const liftMsg = await waitMsg(guest, (m) => m.type === 'room:target-latency');
+    assert.equal(liftMsg.targetLatencyMs, 440);
+    await new Promise((r) => setTimeout(r, 80));
+    const roomStateBroadcasts = host.msgs.filter((m) => m.type === 'room:state').length;
+    assert.equal(roomStateBroadcasts, 1, `Expected throttled single room:state broadcast, got ${roomStateBroadcasts}`);
+
+    host.ws.close();
+    guest.ws.close();
+  } finally {
+    await srv.close();
+  }
+});
+
 console.log(`\nSummary: ${passed} tests passed.\n`);

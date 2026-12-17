@@ -1,23 +1,28 @@
 package com.wavejammobile
 
 import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
+import android.os.HandlerThread
+import android.os.Process
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 
 /**
  * Monotonic NTP-style clock sync client matching public/js/clock-sync.js.
- * Computes offsetMs such that serverTimeMs ≈ monoMs() + offsetMs.
+ * Runs on a dedicated high-priority background looper so UI rendering never skews RTT or clock phase.
  */
 class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
   private data class Sample(val rtt: Double, val offset: Double)
 
-  private val samples = ArrayList<Sample>(24)
-  private val handler = Handler(Looper.getMainLooper())
-  private var running = false
-  private var pingIntervalMs = 800L
+  private val samples = ArrayList<Sample>(40)
+  private val clockThread = HandlerThread("WaveJamClockSync", Process.THREAD_PRIORITY_AUDIO).apply {
+    isDaemon = true
+    start()
+  }
+  private val handler = Handler(clockThread.looper)
+  private val burstLock = Any()
+  @Volatile private var running = false
+  private var pingIntervalMs = 1000L
 
   @Volatile var offsetMs: Double = 0.0
     private set
@@ -33,15 +38,46 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     private set
   @Volatile var lowLatencyLanMode: Boolean = false
 
-  private val burstRunnables = ArrayList<Runnable>()
+  private val burstRunnables = ArrayList<Runnable>(8)
 
   private val loopRunnable = object : Runnable {
     override fun run() {
       if (!running) return
       ping()
       val rtt = rttMs
-      pingIntervalMs = if (rtt != null && rtt > 400.0) 1200L else 800L
+      pingIntervalMs = when {
+        lowLatencyLanMode -> 800L
+        rtt != null && rtt > 350.0 -> 1500L
+        else -> 1000L
+      }
       handler.postDelayed(this, pingIntervalMs)
+    }
+  }
+
+  private fun clearPendingBursts() {
+    synchronized(burstLock) {
+      for (r in burstRunnables) {
+        handler.removeCallbacks(r)
+      }
+      burstRunnables.clear()
+    }
+  }
+
+  private fun scheduleBurst(count: Int, stepMs: Long) {
+    clearPendingBursts()
+    synchronized(burstLock) {
+      for (i in 0 until count) {
+        val r = object : Runnable {
+          override fun run() {
+            synchronized(burstLock) {
+              burstRunnables.remove(this)
+            }
+            if (running && !localHostMode) ping()
+          }
+        }
+        burstRunnables.add(r)
+        handler.postDelayed(r, i * stepMs)
+      }
     }
   }
 
@@ -69,14 +105,8 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     samples.clear()
     initialized = false
     // Fast initial 8-ping burst for lock inside ~450ms
-    for (i in 0 until 8) {
-      val r = Runnable {
-        if (running) ping()
-      }
-      burstRunnables.add(r)
-      handler.postDelayed(r, i * 55L)
-    }
-    pingIntervalMs = 800L
+    scheduleBurst(count = 8, stepMs = 55L)
+    pingIntervalMs = if (lowLatencyLanMode) 800L else 1000L
     handler.postDelayed(loopRunnable, pingIntervalMs)
   }
 
@@ -84,10 +114,7 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     running = false
     localHostMode = false
     handler.removeCallbacks(loopRunnable)
-    for (r in burstRunnables) {
-      handler.removeCallbacks(r)
-    }
-    burstRunnables.clear()
+    clearPendingBursts()
   }
 
   fun ping() {
@@ -105,13 +132,7 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     if (resetSamples) {
       clearSamplesForUdpLock()
     }
-    for (i in 0 until 6) {
-      val r = Runnable {
-        if (running && !localHostMode) ping()
-      }
-      burstRunnables.add(r)
-      handler.postDelayed(r, i * 45L)
-    }
+    scheduleBurst(count = 6, stepMs = 45L)
   }
 
   @Synchronized
@@ -152,9 +173,9 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
       jitterMs = max(0.0, maxR - minR)
     }
 
-    // Reject asymmetric Wi-Fi power-save or beacon spikes once baseline offset is established
-    val spikeMult = if (lowLatencyLanMode && samples.size >= 10) 1.35 else 1.8
-    val spikePad = if (lowLatencyLanMode && samples.size >= 10) 1.5 else 15.0
+    // Reject asymmetric power-save or transient queuing spikes once baseline offset is established
+    val spikeMult = if (lowLatencyLanMode && samples.size >= 10) 1.35 else 2.2
+    val spikePad = if (lowLatencyLanMode && samples.size >= 10) 1.5 else 30.0
     if (initialized && samples.size >= 6 && rtt > bestRtt * spikeMult + spikePad) {
       return
     }

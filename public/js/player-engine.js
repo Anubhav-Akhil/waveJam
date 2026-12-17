@@ -80,10 +80,14 @@ export class ScheduledAudioEngine {
     this.status = 'waiting';
   }
 
+  _maxCushionMs() {
+    return this.targetLatencyMs >= 150 ? 240 : 120;
+  }
+
   _bumpCushion(deltaMs) {
     if (!(deltaMs > 0)) return 0;
     const prev = this.autoCushionMs;
-    this.autoCushionMs = Math.min(120, prev + deltaMs);
+    this.autoCushionMs = Math.min(this._maxCushionMs(), prev + deltaMs);
     return this.autoCushionMs - prev;
   }
 
@@ -155,9 +159,12 @@ export class ScheduledAudioEngine {
         queuedAudioMs += (this.queue[i].frameCount / this.queue[i].sampleRate) * 1000;
       }
 
-      const minResumeMs = Math.min(34, 22 + this.autoCushionMs * 0.10);
-      // Wait for at least ~22ms pre-roll unless the first packet already holds healthy future lead
-      if (firstTargetCtx < nowCtx + 0.022 && queuedAudioMs < minResumeMs) {
+      const isOnlineLatency = this.targetLatencyMs >= 150;
+      const minResumeMs = isOnlineLatency
+        ? Math.min(115, Math.max(55, this.targetLatencyMs * 0.28) + this.autoCushionMs * 0.20)
+        : Math.min(34, 22 + this.autoCushionMs * 0.10);
+      // Wait for pre-roll unless the first packet already holds healthy future lead
+      if (firstTargetCtx < nowCtx + (isOnlineLatency ? 0.045 : 0.022) && queuedAudioMs < minResumeMs) {
         this.status = 'buffering';
         this.bufferedMs = queuedAudioMs;
         return;
@@ -165,9 +172,10 @@ export class ScheduledAudioEngine {
 
       const tail = this.queue[this.queue.length - 1];
       const tailEndCtx = this._targetCtxTimeFor(tail, audioEpochServerMs) + tail.frameCount / tail.sampleRate;
-      const headroomMs = (tailEndCtx - (nowCtx + 0.018)) * 1000;
-      if (headroomMs < 14 && this.autoCushionMs < 120) {
-        this._bumpCushion(Math.max(8, Math.min(20, 20 - headroomMs)));
+      const headroomMs = (tailEndCtx - (nowCtx + (isOnlineLatency ? 0.036 : 0.018))) * 1000;
+      const maxCushion = this._maxCushionMs();
+      if (headroomMs < (isOnlineLatency ? 24 : 14) && this.autoCushionMs < maxCushion) {
+        this._bumpCushion(Math.max(8, Math.min(24, (isOnlineLatency ? 36 : 20) - headroomMs)));
       }
     }
 
@@ -256,13 +264,14 @@ export class ScheduledAudioEngine {
         }
       } else {
         this.lateStreaks = 0;
+        const isOnlineLatency = this.targetLatencyMs >= 150;
         if (
           syncErrorMs >= -8 &&
           this.autoCushionMs > 0 &&
-          startCtxTime - nowCtx > 0.024 &&
-          nowCtx - this.lastUnderrunCtxTime > 2.8
+          startCtxTime - nowCtx > (isOnlineLatency ? 0.048 : 0.024) &&
+          nowCtx - this.lastUnderrunCtxTime > (isOnlineLatency ? 7.5 : 2.8)
         ) {
-          this.autoCushionMs = Math.max(0, this.autoCushionMs - 0.06);
+          this.autoCushionMs = Math.max(0, this.autoCushionMs - (isOnlineLatency ? 0.025 : 0.06));
         }
       }
 
@@ -847,7 +856,6 @@ export class SyncPlayerEngine {
     if (!this.autoSync) return;
     this._autoSyncTimer = setInterval(() => {
       if (!this.enabled || !this.autoSync) return;
-      this.clockSync?.ping?.();
       this._updateAudioEpoch(false);
       const err = Math.abs(this.latestStats?.syncErrorMs || 0);
       if (err >= 6.5 && this.latestStats?.status !== 'waiting') {

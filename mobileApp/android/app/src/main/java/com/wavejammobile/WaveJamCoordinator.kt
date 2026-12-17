@@ -7,6 +7,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -68,6 +69,7 @@ class WaveJamCoordinator(
   @Volatile var targetLatencyMs: Int = 80
   @Volatile var roomAutoSync: Boolean = true
   @Volatile var hostFileMonitor: Boolean = true
+  @Volatile var isUiForeground: Boolean = true
 
   val localServer = WaveJamLocalServer(appContext) { running, port, ips, error ->
     emitEvent("wj:offline-server", mapOf(
@@ -85,7 +87,8 @@ class WaveJamCoordinator(
   private var lastPoorNetworkAt = 0L
   private var lastAdaptAt = 0L
   private var lastRttEmitAt = 0L
-  private var offlineWifiLock: WifiManager.WifiLock? = null
+  private var roomWifiLock: WifiManager.WifiLock? = null
+  private var roomWakeLock: PowerManager.WakeLock? = null
   private val udpTxExecutor = Executors.newSingleThreadExecutor()
   private var udpSocket: DatagramSocket? = null
   private var udpRxThread: Thread? = null
@@ -110,6 +113,7 @@ class WaveJamCoordinator(
     appContext = appContext,
     clockSync = clockSync,
     onStats = { status, errMs, bufMs ->
+      if (!isUiForeground && status != "waiting") return@WaveJamPlayerEngine
       handler.post {
         emitEvent("wj:telemetry", mapOf(
           "status" to status,
@@ -125,7 +129,7 @@ class WaveJamCoordinator(
       }
     },
     onLevels = { peak, bins ->
-      if (!isCapturing || (captureSourceType != "file" && player.isEnabled())) {
+      if (isUiForeground && (!isCapturing || (captureSourceType != "file" && player.isEnabled()))) {
         emitLevelsEvent(peak, bins)
       }
     }
@@ -160,25 +164,21 @@ class WaveJamCoordinator(
   private val autoSyncAuditRunnable = object : Runnable {
     override fun run() {
       if (ws != null && roomCode != null && player.autoSyncEnabled && player.isEnabled()) {
-        val lastRtt = clockSync.rttMs
-        val bestRtt = clockSync.bestRttMs
-        if (lastRtt != null && bestRtt != null && lastRtt > bestRtt * 1.6 + 10.0) {
-          clockSync.recalibrateBurst()
-        } else {
-          clockSync.ping()
-        }
+        // ClockSyncClient runs its own dedicated cadence; do not storm WebSocket with duplicate bursts here
         player.requestRealtimeAudit()
-        emitEvent("wj:telemetry", mapOf(
-          "status" to player.latestStatus,
-          "syncErrorMs" to player.latestSyncErrorMs,
-          "bufferMs" to player.latestBufferedMs,
-          "rttMs" to (clockSync.rttMs ?: -1.0),
-          "jitterMs" to clockSync.jitterMs,
-          "engine" to if (!isOnlineMode && udpVerified) "${player.activeOutputEngine} UDP" else player.activeOutputEngine,
-          "autoSync" to player.autoSyncEnabled,
-          "resyncCount" to player.autoResyncCount,
-          "lastResyncAtMs" to player.lastResyncAtMs.toDouble(),
-        ))
+        if (isUiForeground) {
+          emitEvent("wj:telemetry", mapOf(
+            "status" to player.latestStatus,
+            "syncErrorMs" to player.latestSyncErrorMs,
+            "bufferMs" to player.latestBufferedMs,
+            "rttMs" to (clockSync.rttMs ?: -1.0),
+            "jitterMs" to clockSync.jitterMs,
+            "engine" to if (!isOnlineMode && udpVerified) "${player.activeOutputEngine} UDP" else player.activeOutputEngine,
+            "autoSync" to player.autoSyncEnabled,
+            "resyncCount" to player.autoResyncCount,
+            "lastResyncAtMs" to player.lastResyncAtMs.toDouble(),
+          ))
+        }
       }
       handler.postDelayed(this, 1000L)
     }
@@ -212,8 +212,8 @@ class WaveJamCoordinator(
     shared = this
   }
 
-  private fun acquireOfflineWifiLock() {
-    if (offlineWifiLock != null) return
+  private fun acquireRoomWifiLock() {
+    if (roomWifiLock != null) return
     try {
       val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
       val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -222,7 +222,7 @@ class WaveJamCoordinator(
         @Suppress("DEPRECATION")
         WifiManager.WIFI_MODE_FULL_HIGH_PERF
       }
-      offlineWifiLock = wm.createWifiLock(mode, "WaveJam::OfflineClockWifiLock")?.apply {
+      roomWifiLock = wm.createWifiLock(mode, "WaveJam::RoomWifiLock")?.apply {
         setReferenceCounted(false)
         acquire()
       }
@@ -230,12 +230,47 @@ class WaveJamCoordinator(
     }
   }
 
-  private fun releaseOfflineWifiLock() {
+  private fun acquireRoomKeepAlive() {
+    acquireRoomWifiLock()
+    if (roomWakeLock == null) {
+      try {
+        val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        roomWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WaveJam::RoomWakeLock")?.apply {
+          setReferenceCounted(false)
+          acquire(6 * 60 * 60 * 1000L)
+        }
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  private fun releaseRoomKeepAlive() {
     try {
-      offlineWifiLock?.let { if (it.isHeld) it.release() }
+      roomWifiLock?.let { if (it.isHeld) it.release() }
     } catch (_: Exception) {
     }
-    offlineWifiLock = null
+    roomWifiLock = null
+    try {
+      roomWakeLock?.let { if (it.isHeld) it.release() }
+    } catch (_: Exception) {
+    }
+    roomWakeLock = null
+  }
+
+  fun startRoomKeepAliveService(subtitle: String) {
+    if (isCapturing || player.isEnabled()) return
+    try {
+      val i = Intent(appContext, WaveJamCaptureService::class.java).apply {
+        action = WaveJamCaptureService.ACTION_START_ROOM_KEEPALIVE
+        putExtra(WaveJamCaptureService.EXTRA_SUBTITLE, subtitle)
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        appContext.startForegroundService(i)
+      } else {
+        appContext.startService(i)
+      }
+    } catch (_: Exception) {
+    }
   }
 
   fun connect(serverUrl: String) {
@@ -245,7 +280,7 @@ class WaveJamCoordinator(
     isOnlineMode = !offlineSocket
     player.offlineDirectSync = offlineSocket
     clockSync.lowLatencyLanMode = offlineSocket
-    if (offlineSocket) acquireOfflineWifiLock() else releaseOfflineWifiLock()
+    if (offlineSocket) acquireRoomWifiLock() else if (roomCode == null) releaseRoomKeepAlive()
     currentServerUrl = wsUrl
     shouldReconnect = true
     backoffMs = 1600L
@@ -261,8 +296,8 @@ class WaveJamCoordinator(
     remoteStreamActive = false
     clockSync.stop()
     player.disable()
-    stopCaptureService()
-    releaseOfflineWifiLock()
+    stopCaptureService(keepRoomAlive = false)
+    releaseRoomKeepAlive()
     ws?.close(1000, "Client disconnected")
     ws = null
     clientId = null
@@ -379,8 +414,9 @@ class WaveJamCoordinator(
       return
     }
     val socket = ws ?: return
-    if (socket.queueSize() > 48 * 1024L) {
-      maybeAdaptQuality("poor", "adpcm-ultra")
+    val maxQueueBytes = if (isOnlineMode) 10 * 1024L else 48 * 1024L
+    if (socket.queueSize() > maxQueueBytes) {
+      maybeAdaptQuality("poor", "adpcm-low")
       return
     }
     socket.send(bytes.toByteString(0, bytes.size))
@@ -552,7 +588,7 @@ class WaveJamCoordinator(
           msg.optDouble("serverSendMs"),
         )
         val now = System.currentTimeMillis()
-        if (now - lastRttEmitAt >= 450L) {
+        if (isUiForeground && now - lastRttEmitAt >= 600L) {
           lastRttEmitAt = now
           emitEvent("wj:clock", mapOf(
             "rttMs" to (clockSync.rttMs ?: 0.0),
@@ -587,6 +623,10 @@ class WaveJamCoordinator(
           if (offlineFlag && role != "host" && roomUdp > 0) {
             startOfflineUdpTransport(roomUdp)
           }
+        }
+        acquireRoomKeepAlive()
+        if (!isCapturing && !player.isEnabled()) {
+          startRoomKeepAliveService(if (role == "host") "Hosting ${roomTitle ?: "jam room"}" else "Connected to ${roomTitle ?: "jam room"}")
         }
         emitEvent("wj:room", mapOf("json" to rawText))
         if (role != "host" && player.isEnabled()) {
@@ -624,7 +664,8 @@ class WaveJamCoordinator(
         remoteStreamActive = false
         stopOfflineUdpTransport()
         player.disable()
-        stopCaptureService()
+        stopCaptureService(keepRoomAlive = false)
+        releaseRoomKeepAlive()
         emitEvent("wj:room", mapOf("json" to rawText))
       }
       "room:disbanded" -> {
@@ -633,7 +674,8 @@ class WaveJamCoordinator(
         remoteStreamActive = false
         stopOfflineUdpTransport()
         player.disable()
-        stopCaptureService()
+        stopCaptureService(keepRoomAlive = false)
+        releaseRoomKeepAlive()
         emitEvent("wj:disbanded", mapOf(
           "message" to msg.optString("message", "This room has been disbanded by the host.")
         ))
@@ -714,8 +756,8 @@ class WaveJamCoordinator(
     autoAdaptMode = selection == "auto"
     if (selection != "auto") return selection
     val rtt = clockSync.rttMs ?: 0.0
-    if (rtt >= 260.0) return "adpcm-low"
-    if (isOnline || rtt >= 130.0) return "adpcm-eco"
+    if (rtt >= 220.0) return "adpcm-low"
+    if (isOnline || rtt >= 110.0) return "adpcm-eco"
     return "adpcm"
   }
 
@@ -883,22 +925,25 @@ class WaveJamCoordinator(
   }
 
   fun emitCaptureLevels(peak: Float, bins: FloatArray) {
-    if (isCapturing) {
+    if (isCapturing && isUiForeground) {
       emitLevelsEvent(peak, bins)
     }
   }
 
   private fun emitLevelsEvent(peak: Float, bins: FloatArray) {
+    if (!isUiForeground) return
     val copy = bins.copyOf()
     handler.post {
+      if (!isUiForeground) return@post
       emitEvent("wj:levels", mapOf(
         "peak" to peak.toDouble(),
-        "bins" to copy.map { it.toDouble() },
+        "bins" to copy,
       ))
     }
   }
 
   fun emitFileProgress(title: String, posSec: Double, durationSec: Double, playing: Boolean, ended: Boolean) {
+    if (!isUiForeground && !ended) return
     emitEvent("wj:file-progress", mapOf(
       "title" to title,
       "positionSec" to posSec,
@@ -965,11 +1010,21 @@ class WaveJamCoordinator(
     }
   }
 
-  fun stopCaptureService() {
+  fun stopCaptureService(keepRoomAlive: Boolean = false) {
     if (WaveJamCaptureService.activeInstance == null) return
     try {
       val i = Intent(appContext, WaveJamCaptureService::class.java).apply {
-        action = WaveJamCaptureService.ACTION_STOP
+        action = if (keepRoomAlive) {
+          WaveJamCaptureService.ACTION_STOP_CAPTURE_ONLY
+        } else {
+          WaveJamCaptureService.ACTION_STOP
+        }
+        if (keepRoomAlive) {
+          putExtra(
+            WaveJamCaptureService.EXTRA_SUBTITLE,
+            if (role == "host") "Hosting ${roomTitle ?: "jam room"}" else "Connected to ${roomTitle ?: "jam room"}",
+          )
+        }
       }
       appContext.startService(i)
     } catch (_: Exception) {

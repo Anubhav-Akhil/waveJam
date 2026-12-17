@@ -478,7 +478,13 @@ export class AudioCaptureEngine {
     this.captureSampleCount += frameCount;
 
     const profile = getStreamProfile(this.codec);
-    if (profile.chunkMultiple > 1) {
+    // Coalesce 16ms worklet blocks into 32ms (2x) or 48ms (3x) frames to cut WebSocket proxy jitter on Cloudflare/WAN
+    const onlineMultiple =
+      profile.id === 'adpcm-eco' || profile.id === 'adpcm-low' || profile.id === 'adpcm-ultra'
+        ? 3
+        : 2;
+    const targetMultiple = Math.max(profile.chunkMultiple || 1, onlineMultiple);
+    if (targetMultiple > 1) {
       if (this._coalesceFrames === 0) {
         this._coalesceStartMs = captureServerTimeMs;
       }
@@ -486,7 +492,7 @@ export class AudioCaptureEngine {
       this._coalesceRight.push(right);
       this._coalesceFrames += frameCount;
 
-      if (this._coalesceLeft.length >= profile.chunkMultiple) {
+      if (this._coalesceLeft.length >= targetMultiple) {
         const mergedL = new Float32Array(this._coalesceFrames);
         const mergedR = new Float32Array(this._coalesceFrames);
         let pos = 0;

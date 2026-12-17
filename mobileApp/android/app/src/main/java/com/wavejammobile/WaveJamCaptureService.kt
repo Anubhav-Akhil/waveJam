@@ -42,12 +42,15 @@ class WaveJamCaptureService : Service() {
     const val ACTION_START_MIC = "com.wavejammobile.ACTION_START_MIC"
     const val ACTION_START_FILE = "com.wavejammobile.ACTION_START_FILE"
     const val ACTION_START_LISTENER = "com.wavejammobile.ACTION_START_LISTENER"
+    const val ACTION_START_ROOM_KEEPALIVE = "com.wavejammobile.ACTION_START_ROOM_KEEPALIVE"
     const val ACTION_STOP_LISTENER = "com.wavejammobile.ACTION_STOP_LISTENER"
+    const val ACTION_STOP_CAPTURE_ONLY = "com.wavejammobile.ACTION_STOP_CAPTURE_ONLY"
     const val ACTION_STOP = "com.wavejammobile.ACTION_STOP"
     const val EXTRA_RESULT_CODE = "resultCode"
     const val EXTRA_RESULT_DATA = "resultData"
     const val EXTRA_FILE_URI = "fileUri"
     const val EXTRA_FILE_TITLE = "fileTitle"
+    const val EXTRA_SUBTITLE = "subtitle"
 
     @Volatile var activeInstance: WaveJamCaptureService? = null
       private set
@@ -80,8 +83,19 @@ class WaveJamCaptureService : Service() {
         stopSelf()
         return START_NOT_STICKY
       }
-      ACTION_START_LISTENER -> {
-        startListenerForeground()
+      ACTION_STOP_CAPTURE_ONLY -> {
+        stopCaptureInternal(notifyEngine = true)
+        if (WaveJamCoordinator.shared?.roomCode != null) {
+          startListenerForeground(intent.getStringExtra(EXTRA_SUBTITLE) ?: "WaveJam room active")
+        } else {
+          listeningForeground = false
+          stopForegroundCompat()
+          stopSelf()
+        }
+        return START_NOT_STICKY
+      }
+      ACTION_START_LISTENER, ACTION_START_ROOM_KEEPALIVE -> {
+        startListenerForeground(intent.getStringExtra(EXTRA_SUBTITLE) ?: "Receiving synchronized room audio")
       }
       ACTION_STOP_LISTENER -> {
         stopListenerForeground()
@@ -188,23 +202,23 @@ class WaveJamCaptureService : Service() {
   }
 
   private fun startForegroundCompat(notification: Notification, typeFlags: Int) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      startForeground(NOTIF_ID, notification, typeFlags)
-    } else {
-      startForeground(NOTIF_ID, notification)
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        startForeground(NOTIF_ID, notification, typeFlags)
+      } else {
+        startForeground(NOTIF_ID, notification)
+      }
+    } catch (_: Exception) {
     }
   }
 
-  private fun startListenerForeground() {
+  private fun startListenerForeground(subtitle: String = "Receiving synchronized room audio") {
     if (capturing.get()) return
     listeningForeground = true
     val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
     } else 0
-    try {
-      startForegroundCompat(buildListenerNotification("Receiving synchronized room audio"), fgType)
-    } catch (_: Exception) {
-    }
+    startForegroundCompat(buildListenerNotification(subtitle), fgType)
     acquireWakeLock()
   }
 
@@ -271,7 +285,7 @@ class WaveJamCaptureService : Service() {
 
     val isOffline = WaveJamCoordinator.shared?.isOnlineMode == false
     val rawMinBytes = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-    val minBytes = rawMinBytes.coerceAtLeast(if (isOffline) 192 * 4 * 5 else 960 * 4 * 4)
+    val minBytes = rawMinBytes.coerceAtLeast(if (isOffline) 192 * 4 * 5 else 1920 * 4 * 4)
 
     val record = AudioRecord.Builder()
       .setAudioFormat(format)
@@ -313,6 +327,7 @@ class WaveJamCaptureService : Service() {
 
     var selectedRecord: AudioRecord? = null
     var selectedRate = 48000
+    val micIsOffline = WaveJamCoordinator.shared?.isOnlineMode == false
     for ((source, rate) in attempts) {
       val minBytes = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
       if (minBytes <= 0) continue
@@ -322,7 +337,7 @@ class WaveJamCaptureService : Service() {
           rate,
           AudioFormat.CHANNEL_IN_MONO,
           AudioFormat.ENCODING_PCM_16BIT,
-          minBytes.coerceAtLeast(960 * 2 * 4)
+          minBytes.coerceAtLeast(if (micIsOffline) 480 * 2 * 4 else 1920 * 2 * 4)
         )
       } catch (_: Exception) {
         null
@@ -386,7 +401,7 @@ class WaveJamCaptureService : Service() {
     val chunkFrames = when {
       isOfflineSystem -> 192 // 4ms aligned with Android FastMixer burst for glitch-free audio
       isOfflineLive -> 480   // 10ms over LAN/Hotspot mic
-      else -> 960            // 20ms Online
+      else -> 1920           // 40ms Online (25 pkt/s cuts Cloudflare WebSocket jitter)
     }
     val readBuf = ShortArray(chunkFrames * channels)
     val stereoInterleaved = ShortArray(chunkFrames * 2)
@@ -424,6 +439,13 @@ class WaveJamCaptureService : Service() {
         if (readShorts < 0) {
           if (++readErrors >= 25) {
             WaveJamCoordinator.shared?.onCaptureError("Audio capture interrupted by system.")
+            Handler(Looper.getMainLooper()).post {
+              stopCaptureInternal(notifyEngine = true)
+              if (WaveJamCoordinator.shared?.roomCode == null) {
+                stopForegroundCompat()
+                stopSelf()
+              }
+            }
             break
           }
           try { Thread.sleep(10) } catch (_: InterruptedException) { break }
@@ -552,7 +574,7 @@ class WaveJamCaptureService : Service() {
         c.sendBinaryPacket(packet)
 
         val nowMs = System.currentTimeMillis()
-        if (nowMs - lastLevelEmit >= 45L) {
+        if (c.isUiForeground && nowMs - lastLevelEmit >= 75L) {
           lastLevelEmit = nowMs
           emitCaptureLevels(resampled.left, resampled.frameCount, c.captureMuted)
         }
@@ -732,7 +754,7 @@ class WaveJamCaptureService : Service() {
     try {
       val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
       wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WaveJam::CaptureWakeLock").apply {
-        acquire(4 * 60 * 60 * 1000L)
+        acquire(6 * 60 * 60 * 1000L)
       }
     } catch (_: Exception) {
     }

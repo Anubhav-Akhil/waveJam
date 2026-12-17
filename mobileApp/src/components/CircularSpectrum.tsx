@@ -10,26 +10,31 @@ interface CircularSpectrumProps {
   active: boolean;
   mode: VizMode;
   mini?: boolean;
+  paused?: boolean;
   inkColor?: string;
 }
 
-export function CircularSpectrum({
+export const CircularSpectrum = React.memo(function CircularSpectrum({
   size,
   bins,
   peak,
   active,
   mode,
   mini = false,
+  paused = false,
   inkColor = '#141414',
 }: CircularSpectrumProps) {
   const [phase, setPhase] = useState(0);
 
   useEffect(() => {
+    if (paused) return;
+    const step = active ? 0.34 : 0.16;
+    const intervalMs = mini ? (active ? 110 : 160) : (active ? 85 : 140);
     const id = setInterval(() => {
-      setPhase((p) => p + (active ? 0.22 : 0.08));
-    }, mini ? 70 : 45);
+      setPhase((p) => p + step);
+    }, intervalMs);
     return () => clearInterval(id);
-  }, [active, mini]);
+  }, [active, mini, paused]);
 
   const cx = size / 2;
   const cy = size / 2;
@@ -139,7 +144,7 @@ export function CircularSpectrum({
       </View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   wrap: {

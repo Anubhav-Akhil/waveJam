@@ -218,6 +218,7 @@ export function createWaveJamRelayCore(ctx, env, options = {}) {
     options.createUpgradeResponse || ((client) => new Response(null, { status: 101, webSocket: client }));
 
   const socketsById = new Map();
+  const lastMetaPersistAt = new Map();
   let graceDeadlines = {};
   let persistChain = Promise.resolve();
   let hydrated = false;
@@ -288,9 +289,14 @@ export function createWaveJamRelayCore(ctx, env, options = {}) {
 
   const roomManager = new RoomManager({
     nowMs: () => Date.now(),
-    onClientMetaMutation(clientId, meta) {
+    onClientMetaMutation(clientId, meta, _mgr, opts) {
       const ws = socketsById.get(clientId);
       if (!ws || !meta) return;
+      const now = Date.now();
+      if (opts?.statsOnly && now - (lastMetaPersistAt.get(clientId) || 0) < 10000) {
+        return;
+      }
+      lastMetaPersistAt.set(clientId, now);
       try {
         ws.serializeAttachment({
           id: clientId,
@@ -423,6 +429,7 @@ export function createWaveJamRelayCore(ctx, env, options = {}) {
       proxy.readyState = 3;
       roomManager.handleDisconnect(proxy);
       socketsById.delete(proxy.id);
+      lastMetaPersistAt.delete(proxy.id);
       await persistChain;
     },
 

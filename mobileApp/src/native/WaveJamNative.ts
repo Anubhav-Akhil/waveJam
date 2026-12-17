@@ -161,6 +161,10 @@ export const WaveJamNative = {
     NativeBridge?.setAutoSync?.(enabled, asHost);
   },
 
+  setUiForeground(foreground: boolean) {
+    NativeBridge?.setUiForeground?.(foreground);
+  },
+
   resyncNow() {
     NativeBridge?.resyncNow?.();
   },

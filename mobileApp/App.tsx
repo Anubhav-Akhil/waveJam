@@ -108,6 +108,53 @@ function FloatingEmojiBurst({ burst }: { burst: EmojiBurst }) {
   );
 }
 
+interface LevelsSnapshot {
+  peak: number;
+  bins: number[];
+}
+
+type LevelsSubscriber = (next: LevelsSnapshot) => void;
+
+const LiveCircularSpectrum = React.memo(function LiveCircularSpectrum({
+  subscribe,
+  initialLevels,
+  size,
+  active,
+  mode,
+  mini = false,
+  paused = false,
+  inkColor,
+}: {
+  subscribe: (fn: LevelsSubscriber) => () => void;
+  initialLevels: LevelsSnapshot;
+  size: number;
+  active: boolean;
+  mode: VizMode;
+  mini?: boolean;
+  paused?: boolean;
+  inkColor?: string;
+}) {
+  const [levels, setLevels] = useState<LevelsSnapshot>(initialLevels);
+
+  useEffect(() => {
+    if (paused) return;
+    return subscribe(setLevels);
+  }, [paused, subscribe]);
+
+  return (
+    <CircularSpectrum
+      size={size}
+      bins={levels.bins}
+      peak={levels.peak}
+      active={active}
+      mode={mode}
+      mini={mini}
+      paused={paused}
+      inkColor={inkColor}
+    />
+  );
+});
+
 const DEFAULT_SERVER_URL = 'https://wavejam.anubhavakhil.workers.dev';
 const LEGACY_SERVER_URLS = new Set([
   'https://wavejam.onrender.com',
@@ -250,10 +297,17 @@ function WaveJamApp() {
 
   // Visualizer & Vibes
   const [vizMode, setVizMode] = useState<VizMode>('bars');
-  const [levels, setLevels] = useState<{ peak: number; bins: number[] }>({
-    peak: 0,
-    bins: new Array(32).fill(0),
-  });
+  const [appActive, setAppActive] = useState(() => AppState?.currentState !== 'background');
+  const appActiveRef = useRef(appActive);
+  const latestLevelsRef = useRef<LevelsSnapshot>({ peak: 0, bins: new Array(32).fill(0) });
+  const levelsSubscribersRef = useRef<Set<LevelsSubscriber>>(new Set());
+  const subscribeLevels = useRef((fn: LevelsSubscriber) => {
+    levelsSubscribersRef.current.add(fn);
+    fn(latestLevelsRef.current);
+    return () => {
+      levelsSubscribersRef.current.delete(fn);
+    };
+  }).current;
   const [chatLog, setChatLog] = useState<ChatEntry[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
@@ -292,6 +346,7 @@ function WaveJamApp() {
   const updateCheckInFlightRef = useRef(false);
   const lastUpdateAttemptRef = useRef(0);
   const autoPromptedVersionRef = useRef(0);
+  const restoredFromCrashRef = useRef(false);
   const pendingConnectActionRef = useRef<
     | {
         kind: 'create';
@@ -380,10 +435,11 @@ function WaveJamApp() {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [savedUrl, savedHost, savedListener] = await Promise.all([
+      const [savedUrl, savedHost, savedListener, savedSessionRaw] = await Promise.all([
         WaveJamNative.getPref('wavejam_server_url'),
         WaveJamNative.getPref('wavejam_host_name'),
         WaveJamNative.getPref('wavejam_listener_name'),
+        WaveJamNative.getPref('wavejam_active_session'),
       ]);
       if (!mounted) return;
       const rawClean = savedUrl ? normalizeServerUrl(savedUrl) : '';
@@ -391,6 +447,30 @@ function WaveJamApp() {
       const cleanUrl = !rawClean || isLegacyUrl ? DEFAULT_SERVER_URL : rawClean;
       if (isLegacyUrl) {
         WaveJamNative.setPref('wavejam_server_url', DEFAULT_SERVER_URL);
+      }
+      if (savedSessionRaw) {
+        try {
+          const parsed = JSON.parse(savedSessionRaw);
+          if (
+            parsed &&
+            typeof parsed.code === 'string' &&
+            parsed.code &&
+            Date.now() - Number(parsed.savedAt || 0) < 45 * 60_000
+          ) {
+            restoredFromCrashRef.current = true;
+            desiredRef.current = {
+              role: parsed.role === 'host' ? 'host' : 'listener',
+              code: parsed.code,
+              title: String(parsed.title || 'Jam Room'),
+              name: String(parsed.name || 'User'),
+              hostToken: parsed.hostToken ? String(parsed.hostToken) : undefined,
+            };
+          } else {
+            WaveJamNative.setPref('wavejam_active_session', '');
+          }
+        } catch {
+          // ignore malformed saved session
+        }
       }
       setServerUrl(cleanUrl);
       setServerDraft(cleanUrl);
@@ -461,6 +541,7 @@ function WaveJamApp() {
         try {
           const msg = JSON.parse(p.json);
           if (msg.type === 'room:joined') {
+            restoredFromCrashRef.current = false;
             setRole(msg.role === 'host' ? 'host' : 'listener');
             if (msg.room) {
               setRoom(msg.room);
@@ -476,12 +557,19 @@ function WaveJamApp() {
                 name: msg.role === 'host' ? (msg.room.hostName || 'Host') : (listenerNameRef.current || 'Listener'),
                 hostToken: msg.hostToken || desiredRef.current?.hostToken,
               };
+              if (!(msg.room.offline || netModeRef.current === 'offline')) {
+                WaveJamNative.setPref(
+                  'wavejam_active_session',
+                  JSON.stringify({ ...desiredRef.current, savedAt: Date.now() }),
+                );
+              }
             }
           } else if (msg.type === 'room:state' && msg.room) {
             setRoom(msg.room);
             setRoomLatency(msg.room.targetLatencyMs ?? (msg.room.offline || netModeRef.current === 'offline' ? 0 : 120));
             setMasterVol(msg.room.masterVolume ?? 1.0);
           } else if (msg.type === 'room:left') {
+            WaveJamNative.setPref('wavejam_active_session', '');
             cleanupRoomLocal();
           } else if (msg.type === 'host:stream-config') {
             setRoom((prev) =>
@@ -520,11 +608,20 @@ function WaveJamApp() {
         }
       }),
       WaveJamNative.addListener('wj:disbanded', (p) => {
+        WaveJamNative.setPref('wavejam_active_session', '');
         cleanupRoomLocal();
         setLobbyTab('home');
         setDisbandedMsg(p.message || 'This room has been disbanded by the host.');
       }),
       WaveJamNative.addListener('wj:error', (p) => {
+        if (p.code === 'ROOM_NOT_FOUND' && !roomRef.current) {
+          desiredRef.current = null;
+          WaveJamNative.setPref('wavejam_active_session', '');
+          if (restoredFromCrashRef.current) {
+            restoredFromCrashRef.current = false;
+            return;
+          }
+        }
         showToast(p.message || 'Room error', 'error');
       }),
       WaveJamNative.addListener('wj:advisory', (p) => {
@@ -560,10 +657,13 @@ function WaveJamApp() {
         }
       }),
       WaveJamNative.addListener('wj:levels', (p) => {
-        setLevels({
+        const next: LevelsSnapshot = {
           peak: Number(p.peak || 0),
           bins: Array.isArray(p.bins) ? p.bins : new Array(32).fill(0),
-        });
+        };
+        latestLevelsRef.current = next;
+        if (!appActiveRef.current) return;
+        levelsSubscribersRef.current.forEach((fn) => fn(next));
       }),
       WaveJamNative.addListener('wj:chat', (p) => {
         setChatLog((prev) => [
@@ -641,25 +741,32 @@ function WaveJamApp() {
           { id: globalId1, emoji, leftPct: 14 + Math.random() * 72, global: true },
         ]);
 
-        const tStage = setTimeout(() => {
+        const scheduleBurstTimer = (fn: () => void, ms: number) => {
+          let tid: ReturnType<typeof setTimeout>;
+          tid = setTimeout(() => {
+            reactionTimersRef.current = reactionTimersRef.current.filter((x) => x !== tid);
+            fn();
+          }, ms);
+          reactionTimersRef.current.push(tid);
+        };
+
+        scheduleBurstTimer(() => {
           setStageBursts((prev) => prev.filter((b) => b.id !== stageId));
         }, 2000);
-        const tGlobal1 = setTimeout(() => {
+        scheduleBurstTimer(() => {
           setGlobalBursts((prev) => prev.filter((b) => b.id !== globalId1));
         }, 2200);
-        const tStagger = setTimeout(() => {
+        scheduleBurstTimer(() => {
           if (!mounted) return;
           const globalId2 = Date.now() + Math.random() + 2;
           setGlobalBursts((prev) => [
             ...prev.slice(-14),
             { id: globalId2, emoji, leftPct: 18 + Math.random() * 64, global: true },
           ]);
-          const tGlobal2 = setTimeout(() => {
+          scheduleBurstTimer(() => {
             setGlobalBursts((prev) => prev.filter((b) => b.id !== globalId2));
           }, 2200);
-          reactionTimersRef.current.push(tGlobal2);
         }, 140);
-        reactionTimersRef.current.push(tStage, tGlobal1, tStagger);
 
         if (author) {
           setVibeBadge(`${emoji} ${author}`);
@@ -705,9 +812,17 @@ function WaveJamApp() {
   }, [connStatus, netMode, lobbyTab]);
 
   useEffect(() => {
+    const initialActive = AppState?.currentState !== 'background';
+    appActiveRef.current = initialActive;
+    setAppActive(initialActive);
+    WaveJamNative.setUiForeground?.(initialActive);
     if (!WaveJamNative.isAvailable || !AppState?.addEventListener) return;
     const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState !== 'active') return;
+      const activeNow = nextState === 'active';
+      appActiveRef.current = activeNow;
+      setAppActive(activeNow);
+      WaveJamNative.setUiForeground?.(activeNow);
+      if (!activeNow) return;
       if (!updateInfoRef.current || Date.now() - lastUpdateAttemptRef.current > 5 * 60_000) {
         runSilentUpdateCheck(serverUrlRef.current, false);
       }
@@ -737,6 +852,8 @@ function WaveJamApp() {
   const cleanupRoomLocal = () => {
     desiredRef.current = null;
     pendingConnectActionRef.current = null;
+    latestLevelsRef.current = { peak: 0, bins: new Array(32).fill(0) };
+    levelsSubscribersRef.current.forEach((fn) => fn(latestLevelsRef.current));
     setRoom(null);
     setRole('listener');
     setCapturing(false);
@@ -822,6 +939,9 @@ function WaveJamApp() {
   const switchAppMode = async (mode: NetworkMode) => {
     if (mode === netMode) return;
     setBanner(null);
+    desiredRef.current = null;
+    restoredFromCrashRef.current = false;
+    WaveJamNative.setPref('wavejam_active_session', '');
     pendingConnectActionRef.current = null;
     netModeRef.current = mode;
     setNetMode(mode);
@@ -1271,6 +1391,7 @@ function WaveJamApp() {
 
   const confirmExitRoom = () => {
     setExitModalOpen(false);
+    WaveJamNative.setPref('wavejam_active_session', '');
     if (role === 'host') {
       WaveJamNative.closeRoom();
       if (netMode === 'offline') {
@@ -2426,12 +2547,13 @@ function WaveJamApp() {
               </View>
 
               <View style={styles.spectrumWrap}>
-                <CircularSpectrum
+                <LiveCircularSpectrum
+                  subscribe={subscribeLevels}
+                  initialLevels={latestLevelsRef.current}
                   size={236}
-                  bins={levels.bins}
-                  peak={levels.peak}
                   active={(role === 'host' ? capturing && !captureMuted : streamActive && audioUnlocked && !playerMuted)}
                   mode={vizMode}
+                  paused={!appActive}
                 />
                 <View pointerEvents="none" style={styles.stageReactionOverlay}>
                   {stageBursts.map((b) => (
@@ -2834,14 +2956,19 @@ function WaveJamApp() {
                     style={styles.miniDockLeft}
                     onPress={() => scrollRef.current?.scrollTo({ y: 0, animated: true })}
                   >
-                    <CircularSpectrum
-                      size={42}
-                      bins={levels.bins}
-                      peak={levels.peak}
-                      active={capturing && !captureMuted && (captureSource !== 'file' || fileProgress.playing)}
-                      mode={vizMode}
-                      mini
-                    />
+                    {miniDockVisible ? (
+                      <LiveCircularSpectrum
+                        subscribe={subscribeLevels}
+                        initialLevels={latestLevelsRef.current}
+                        size={42}
+                        active={capturing && !captureMuted && (captureSource !== 'file' || fileProgress.playing)}
+                        mode={vizMode}
+                        mini
+                        paused={!appActive}
+                      />
+                    ) : (
+                      <View style={{ width: 42, height: 42 }} />
+                    )}
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.miniDockTitle} numberOfLines={1}>
                         {capturing && captureSource !== 'file'
@@ -2891,14 +3018,19 @@ function WaveJamApp() {
                   style={styles.miniDockLeft}
                   onPress={() => scrollRef.current?.scrollTo({ y: 0, animated: true })}
                 >
-                  <CircularSpectrum
-                    size={44}
-                    bins={levels.bins}
-                    peak={levels.peak}
-                    active={role === 'host' ? capturing && !captureMuted : streamActive && audioUnlocked && !playerMuted}
-                    mode={vizMode}
-                    mini
-                  />
+                  {miniDockVisible ? (
+                    <LiveCircularSpectrum
+                      subscribe={subscribeLevels}
+                      initialLevels={latestLevelsRef.current}
+                      size={44}
+                      active={role === 'host' ? capturing && !captureMuted : streamActive && audioUnlocked && !playerMuted}
+                      mode={vizMode}
+                      mini
+                      paused={!appActive}
+                    />
+                  ) : (
+                    <View style={{ width: 44, height: 44 }} />
+                  )}
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={styles.miniDockTitle} numberOfLines={1}>
                       {streamActive ? (room.streamConfig.nowPlaying || 'LIVE DEVICE AUDIO').toUpperCase() : room.title}

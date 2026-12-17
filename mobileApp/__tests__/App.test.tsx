@@ -589,23 +589,128 @@ test('App automatically migrates saved legacy server URLs to wavejam.anubhavakhi
           await Promise.resolve();
         });
 
-        expect(WaveJamNative.setPref).toHaveBeenCalledWith(
-          'wavejam_server_url',
-          'https://wavejam.anubhavakhil.workers.dev',
-        );
-        expect(WaveJamNative.connect).toHaveBeenCalledWith('https://wavejam.anubhavakhil.workers.dev');
-      } finally {
-        await ReactTestRenderer.act(async () => {
-          tree?.unmount();
-        });
-      }
-    }
+    expect(WaveJamNative.setPref).toHaveBeenCalledWith(
+      'wavejam_server_url',
+      'https://wavejam.anubhavakhil.workers.dev',
+    );
+    expect(WaveJamNative.connect).toHaveBeenCalledWith('https://wavejam.anubhavakhil.workers.dev');
   } finally {
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+}
+} finally {
+  WaveJamNative.isAvailable = prevAvailable;
+  WaveJamNative.getPref = origGetPref;
+  WaveJamNative.setPref = origSetPref;
+  WaveJamNative.connect = origConnect;
+  WaveJamNative.getAppVersionInfo = origGetVer;
+  WaveJamNative.checkAppUpdate = origCheck;
+}
+});
+
+test('App pauses visualizer work cleanly in background and persists active session recovery prefs', async () => {
+  const prevAvailable = WaveJamNative.isAvailable;
+  const listeners: Record<string, (p: any) => void> = {};
+  const origAddListener = WaveJamNative.addListener;
+  const origGetPref = WaveJamNative.getPref;
+  const origSetPref = WaveJamNative.setPref;
+  const origSetUiFg = WaveJamNative.setUiForeground;
+  const origConnect = WaveJamNative.connect;
+  const origGetVer = WaveJamNative.getAppVersionInfo;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origReclaim = WaveJamNative.reclaimRoom;
+
+  const recentSession = JSON.stringify({
+    role: 'host',
+    code: 'KEEP99',
+    title: 'Road Trip',
+    name: 'Anubhav',
+    hostToken: 'tok123',
+    savedAt: Date.now() - 5000,
+  });
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.addListener = jest.fn((ev, cb) => {
+    listeners[ev] = cb;
+    return { remove: () => {} };
+  });
+  WaveJamNative.getPref = jest.fn(async (key: string) =>
+    key === 'wavejam_active_session' ? recentSession : '',
+  );
+  WaveJamNative.setPref = jest.fn();
+  WaveJamNative.setUiForeground = jest.fn();
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.reclaimRoom = jest.fn();
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 39,
+    versionName: '1.0.39',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+
+  let onAppStateChange: ((nextState: string) => void) | undefined;
+  const appStateMod = require('react-native').AppState;
+  const appStateSpy = jest.spyOn(appStateMod, 'addEventListener').mockImplementation(((ev: any, cb: any) => {
+    if (ev === 'change') onAppStateChange = cb;
+    return { remove: () => {} };
+  }) as any);
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  let pausedSpec: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+      pausedSpec = ReactTestRenderer.create(
+        <CircularSpectrum size={220} bins={new Array(32).fill(0.5)} peak={0.4} active mode="bars" paused />,
+      );
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(WaveJamNative.setUiForeground).toHaveBeenCalledWith(true);
+
+    // Background transition disables native level bridge traffic; returning active re-enables it
+    await ReactTestRenderer.act(async () => {
+      onAppStateChange?.('background');
+    });
+    expect(WaveJamNative.setUiForeground).toHaveBeenCalledWith(false);
+    await ReactTestRenderer.act(async () => {
+      onAppStateChange?.('active');
+    });
+    expect(WaveJamNative.setUiForeground).toHaveBeenLastCalledWith(true);
+
+    // Connect hello restores saved room reclaim cleanly without losing session
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:hello']?.({ clientId: 'c1' });
+    });
+    expect(WaveJamNative.reclaimRoom).toHaveBeenCalledWith(
+      expect.objectContaining({ roomCode: 'KEEP99', hostToken: 'tok123' }),
+    );
+
+    // Expired room on fresh restore clears pref quietly
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:error']?.({ code: 'ROOM_NOT_FOUND', message: 'Not found' });
+    });
+    expect(WaveJamNative.setPref).toHaveBeenCalledWith('wavejam_active_session', '');
+  } finally {
+    appStateSpy.mockRestore();
     WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
     WaveJamNative.getPref = origGetPref;
     WaveJamNative.setPref = origSetPref;
+    WaveJamNative.setUiForeground = origSetUiFg;
     WaveJamNative.connect = origConnect;
     WaveJamNative.getAppVersionInfo = origGetVer;
     WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.reclaimRoom = origReclaim;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+      pausedSpec?.unmount();
+    });
   }
 });

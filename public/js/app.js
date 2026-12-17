@@ -103,9 +103,9 @@ const captureEngine = new AudioCaptureEngine({
   clockSync,
   onPacket: (buffer) => {
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-      // Backpressure guard: avoid queueing seconds of stale packets over slow upload links
-      if (state.ws.bufferedAmount > 48 * 1024) {
-        maybeAdaptStreamQuality('poor', 'adpcm-ultra');
+      // Tight 16KB backpressure guard: avoids queueing multi-second backlog or stalling pings on congested uplinks
+      if (state.ws.bufferedAmount > 16 * 1024) {
+        maybeAdaptStreamQuality('poor', 'adpcm-low');
       } else {
         state.ws.send(buffer);
       }
@@ -908,8 +908,8 @@ function resolveInitialCodecChoice(selection) {
     return selection;
   }
   const rtt = clockSync.rttMs || 0;
-  if (rtt >= 260) return 'adpcm-low';
-  if (state.networkMode === 'online' || rtt >= 130) return 'adpcm-eco';
+  if (rtt >= 220) return 'adpcm-low';
+  if (state.networkMode === 'online' || rtt >= 110) return 'adpcm-eco';
   return 'adpcm';
 }
 
