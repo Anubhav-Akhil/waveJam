@@ -1,13 +1,59 @@
-import crypto from 'node:crypto';
-
-const SERVER_START_NS = process.hrtime.bigint();
+const hasHrtime = typeof process !== 'undefined' && typeof process.hrtime?.bigint === 'function';
+const SERVER_START_NS = hasHrtime ? process.hrtime.bigint() : 0n;
 
 export function getServerTimeMs() {
-  return Number(process.hrtime.bigint() - SERVER_START_NS) / 1e6;
+  if (hasHrtime) {
+    return Number(process.hrtime.bigint() - SERVER_START_NS) / 1e6;
+  }
+  return Date.now();
 }
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ALLOWED_CODECS = new Set(['auto', 'pcm16', 'adpcm', 'adpcm-eco', 'adpcm-low', 'adpcm-ultra']);
+
+function randomBytesPortable(length) {
+  const arr = new Uint8Array(length);
+  if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(arr);
+  } else {
+    for (let i = 0; i < length; i++) {
+      arr[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return arr;
+}
+
+export function generateClientId() {
+  if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  const b = randomBytesPortable(16);
+  return Array.from(b, (v) => v.toString(16).padStart(2, '0')).join('');
+}
+
+function generateHostToken() {
+  const b = randomBytesPortable(12);
+  return Array.from(b, (v) => v.toString(16).padStart(2, '0')).join('');
+}
+
+function readUInt32LE(rawBytes) {
+  const u8 = rawBytes instanceof Uint8Array
+    ? rawBytes
+    : rawBytes instanceof ArrayBuffer
+      ? new Uint8Array(rawBytes)
+      : ArrayBuffer.isView(rawBytes)
+        ? new Uint8Array(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength)
+        : null;
+  if (!u8 || u8.byteLength < 4) return 0;
+  return new DataView(u8.buffer, u8.byteOffset, u8.byteLength).getUint32(0, true);
+}
+
+function byteLengthOf(rawBytes) {
+  if (!rawBytes) return 0;
+  if (typeof rawBytes.byteLength === 'number') return rawBytes.byteLength;
+  if (typeof rawBytes.length === 'number') return rawBytes.length;
+  return 0;
+}
 
 function sanitizeCodec(raw, fallback = 'adpcm') {
   if (typeof raw !== 'string') return fallback;
@@ -18,13 +64,14 @@ function sanitizeCodec(raw, fallback = 'adpcm') {
 function generateRoomCode(existingRooms) {
   for (let attempt = 0; attempt < 20; attempt++) {
     let code = '';
-    const bytes = crypto.randomBytes(6);
+    const bytes = randomBytesPortable(6);
     for (let i = 0; i < 6; i++) {
       code += CODE_CHARS[bytes[i] % CODE_CHARS.length];
     }
     if (!existingRooms.has(code)) return code;
   }
-  return crypto.randomBytes(3).toString('hex').toUpperCase();
+  const b = randomBytesPortable(3);
+  return Array.from(b, (v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
 }
 
 function sanitizeRoomCode(raw) {
@@ -39,19 +86,104 @@ function sanitizeText(raw, maxLen = 40, fallback = '') {
 }
 
 export class RoomManager {
-  constructor() {
+  constructor(options = {}) {
     this.rooms = new Map();
     this.clientMeta = new Map(); // clientId -> { client, roomCode, name, deviceType, role, stats }
+    this._nowMs = typeof options.nowMs === 'function' ? options.nowMs : getServerTimeMs;
+    this._onRoomMutation = typeof options.onRoomMutation === 'function' ? options.onRoomMutation : null;
+    this._onClientMetaMutation = typeof options.onClientMetaMutation === 'function' ? options.onClientMetaMutation : null;
+    this._scheduleHostGrace = typeof options.scheduleHostGrace === 'function' ? options.scheduleHostGrace : null;
+    this._cancelHostGrace = typeof options.cancelHostGrace === 'function' ? options.cancelHostGrace : null;
   }
 
-  handleConnection(client) {
+  _notifyRoomMutation(roomCode) {
+    if (this._onRoomMutation) this._onRoomMutation(roomCode, this);
+  }
+
+  _notifyClientMeta(clientId) {
+    if (this._onClientMetaMutation) {
+      this._onClientMetaMutation(clientId, this.clientMeta.get(clientId) || null, this);
+    }
+  }
+
+  exportRoomsSnapshot() {
+    const out = [];
+    for (const room of this.rooms.values()) {
+      out.push({
+        code: room.code,
+        title: room.title,
+        hostName: room.hostName,
+        hostId: room.hostId,
+        hostToken: room.hostToken,
+        members: Array.from(room.members),
+        createdAt: room.createdAt,
+        targetLatencyMs: room.targetLatencyMs,
+        baseTargetLatencyMs: room.baseTargetLatencyMs,
+        lastLatencyAdjustAt: room.lastLatencyAdjustAt,
+        autoSync: room.autoSync !== false,
+        masterVolume: room.masterVolume,
+        streamConfig: { ...room.streamConfig },
+        lastQuality: room.lastQuality || 'good',
+        hostGracePending: Boolean(room.hostGracePending),
+      });
+    }
+    return out;
+  }
+
+  importRoomsSnapshot(snapshot, activeClientIds = null) {
+    this.rooms.clear();
+    if (!Array.isArray(snapshot)) return;
+    for (const raw of snapshot) {
+      if (!raw || !raw.code) continue;
+      const memberList = Array.isArray(raw.members) ? raw.members : [];
+      const filteredMembers = activeClientIds
+        ? memberList.filter((id) => activeClientIds.has(id))
+        : memberList;
+      if (filteredMembers.length === 0 && activeClientIds && !raw.hostGracePending) {
+        continue;
+      }
+      this.rooms.set(raw.code, {
+        code: raw.code,
+        title: raw.title || `Jam ${raw.code}`,
+        hostName: raw.hostName || 'Host',
+        hostId: raw.hostId,
+        hostToken: raw.hostToken,
+        hostGraceTimer: null,
+        hostGracePending: Boolean(raw.hostGracePending),
+        members: new Set(filteredMembers),
+        createdAt: raw.createdAt || Date.now(),
+        targetLatencyMs: Number(raw.targetLatencyMs) || 120,
+        baseTargetLatencyMs: Number(raw.baseTargetLatencyMs ?? raw.targetLatencyMs) || 120,
+        lastLatencyAdjustAt: Number(raw.lastLatencyAdjustAt) || 0,
+        autoSync: raw.autoSync !== false,
+        masterVolume: clampNumber(raw.masterVolume, 0, 2.0, 1.0),
+        streamConfig: raw.streamConfig || {
+          active: false,
+          generation: 0,
+          codec: 'adpcm',
+          sampleRate: 48000,
+          channels: 2,
+          sourceType: 'none',
+          nowPlaying: '',
+        },
+        packetCount: 0,
+        bytesRelayed: 0,
+        droppedPackets: 0,
+        droppedInWindow: 0,
+        lastAdvisoryAt: -2500,
+        lastQuality: raw.lastQuality || 'good',
+      });
+    }
+  }
+
+  restoreClientMeta(client, metaSnapshot = null) {
     this.clientMeta.set(client.id, {
       client,
-      roomCode: null,
-      name: 'Listener',
-      deviceType: 'browser',
-      role: null,
-      stats: {
+      roomCode: metaSnapshot?.roomCode || null,
+      name: metaSnapshot?.name || 'Listener',
+      deviceType: metaSnapshot?.deviceType || 'browser',
+      role: metaSnapshot?.role || null,
+      stats: metaSnapshot?.stats || {
         rttMs: null,
         syncErrorMs: null,
         bufferMs: null,
@@ -61,12 +193,59 @@ export class RoomManager {
         resyncCount: 0,
       },
     });
+  }
 
+  registerClient(client) {
+    this.restoreClientMeta(client, null);
+    this._notifyClientMeta(client.id);
     client.sendText({
       type: 'hello',
       clientId: client.id,
-      serverTimeMs: getServerTimeMs(),
+      serverTimeMs: this._nowMs(),
     });
+  }
+
+  handleBinaryAudio(client, buffer) {
+    this._handleBinaryAudio(client, buffer);
+  }
+
+  handleControlMessage(client, rawText) {
+    this._handleControlMessage(client, rawText);
+  }
+
+  handleDisconnect(client) {
+    this._leaveRoom(client, { abrupt: true });
+    this.clientMeta.delete(client.id);
+  }
+
+  expireHostGrace(code) {
+    const room = this.rooms.get(code);
+    if (!room) return;
+    room.hostGraceTimer = null;
+    room.hostGracePending = false;
+    if (room.members.size === 0) {
+      this.rooms.delete(code);
+      this._notifyRoomMutation(code);
+      return;
+    }
+    const nextHostId = room.members.values().next().value;
+    room.hostId = nextHostId;
+    room.streamConfig.active = false;
+    const nextMeta = this.clientMeta.get(nextHostId);
+    if (nextMeta) {
+      nextMeta.role = 'host';
+      this._notifyClientMeta(nextHostId);
+    }
+    this._broadcastToRoom(room, {
+      type: 'host:stream-stop',
+      reason: 'Host disconnected',
+    });
+    this._broadcastRoomState(room);
+    this._notifyRoomMutation(code);
+  }
+
+  handleConnection(client) {
+    this.registerClient(client);
 
     client.on('message', (data, isBinary) => {
       if (isBinary) {
@@ -79,8 +258,7 @@ export class RoomManager {
     client.on('error', () => {});
 
     client.on('close', () => {
-      this._leaveRoom(client, { abrupt: true });
-      this.clientMeta.delete(client.id);
+      this.handleDisconnect(client);
     });
   }
 
@@ -91,18 +269,20 @@ export class RoomManager {
     if (!room || room.hostId !== client.id) return;
 
     // Validate minimum 28-byte JAM1 header
-    if (buffer.length < 28 || buffer.readUInt32LE(0) !== 0x4a414d31) return;
+    const pktLen = byteLengthOf(buffer);
+    if (pktLen < 28 || readUInt32LE(buffer) !== 0x4a414d31) return;
 
     room.packetCount += 1;
-    room.bytesRelayed += buffer.length * Math.max(0, room.members.size - 1);
+    room.bytesRelayed += pktLen * Math.max(0, room.members.size - 1);
 
     let maxBufferedBytes = 0;
     for (const memberId of room.members) {
       if (memberId === client.id) continue;
       const memberMeta = this.clientMeta.get(memberId);
       if (memberMeta) {
-        if (memberMeta.client.bufferedAmount > maxBufferedBytes) {
-          maxBufferedBytes = memberMeta.client.bufferedAmount;
+        const bufAmt = Number(memberMeta.client.bufferedAmount) || 0;
+        if (bufAmt > maxBufferedBytes) {
+          maxBufferedBytes = bufAmt;
         }
         const ok = memberMeta.client.sendBinary(buffer, { dropIfCongested: true });
         if (!ok && memberMeta.client.readyState === 1) {
@@ -112,7 +292,7 @@ export class RoomManager {
       }
     }
 
-    const nowMs = getServerTimeMs();
+    const nowMs = this._nowMs();
     if (nowMs - room.lastAdvisoryAt >= 2000 && room.members.size > 1) {
       room.lastAdvisoryAt = nowMs;
       let maxRttMs = 0;
@@ -161,12 +341,12 @@ export class RoomManager {
 
     switch (msg.type) {
       case 'sync:ping': {
-        const serverRecvMs = getServerTimeMs();
+        const serverRecvMs = this._nowMs();
         client.sendText({
           type: 'sync:pong',
           clientSendMs: msg.clientSendMs,
           serverRecvMs,
-          serverSendMs: getServerTimeMs(),
+          serverSendMs: this._nowMs(),
         });
         break;
       }
@@ -235,7 +415,7 @@ export class RoomManager {
           type: 'jam:chat',
           text,
           fromId: client.id,
-          sentAtMs: getServerTimeMs(),
+          sentAtMs: this._nowMs(),
         });
         break;
       }
@@ -268,7 +448,7 @@ export class RoomManager {
     const hostName = sanitizeText(msg.name, 28, 'Host');
     const hasCustomName = typeof msg.name === 'string' && Boolean(sanitizeText(msg.name, 28, ''));
     const defaultTitle = hasCustomName ? `${hostName}'s Jam` : `Jam ${code}`;
-    const hostToken = crypto.randomBytes(12).toString('hex');
+    const hostToken = generateHostToken();
     const room = {
       code,
       title: sanitizeText(msg.roomTitle, 48, defaultTitle),
@@ -276,6 +456,7 @@ export class RoomManager {
       hostId: client.id,
       hostToken,
       hostGraceTimer: null,
+      hostGracePending: false,
       members: new Set([client.id]),
       createdAt: Date.now(),
       targetLatencyMs,
@@ -307,6 +488,8 @@ export class RoomManager {
     meta.name = hostName;
     meta.deviceType = sanitizeText(msg.deviceType, 16, 'desktop');
     meta.stats.status = 'ready';
+    this._notifyClientMeta(client.id);
+    this._notifyRoomMutation(code);
 
     client.sendText({
       type: 'room:joined',
@@ -326,6 +509,8 @@ export class RoomManager {
         clearTimeout(room.hostGraceTimer);
         room.hostGraceTimer = null;
       }
+      room.hostGracePending = false;
+      this._cancelHostGrace?.(code);
       room.hostId = client.id;
       room.members.add(client.id);
 
@@ -335,6 +520,8 @@ export class RoomManager {
       meta.name = sanitizeText(msg.name, 28, 'Host');
       meta.deviceType = sanitizeText(msg.deviceType, 16, 'desktop');
       meta.stats.status = room.streamConfig.active ? 'broadcasting' : 'ready';
+      this._notifyClientMeta(client.id);
+      this._notifyRoomMutation(code);
 
       client.sendText({
         type: 'room:joined',
@@ -377,7 +564,11 @@ export class RoomManager {
       bufferMs: null,
       trimMs: 0,
       status: room.streamConfig.active ? 'awaiting-tap' : 'waiting',
+      autoSync: true,
+      resyncCount: 0,
     };
+    this._notifyClientMeta(client.id);
+    this._notifyRoomMutation(code);
 
     client.sendText({
       type: 'room:joined',
@@ -392,9 +583,11 @@ export class RoomManager {
     const meta = this.clientMeta.get(client.id);
     if (!meta || !meta.roomCode) return;
 
-    const room = this.rooms.get(meta.roomCode);
+    const code = meta.roomCode;
+    const room = this.rooms.get(code);
     meta.roomCode = null;
     meta.role = null;
+    this._notifyClientMeta(client.id);
     if (!room) return;
 
     room.members.delete(client.id);
@@ -402,27 +595,14 @@ export class RoomManager {
     if (room.hostId === client.id && abrupt) {
       // Allow 20s for host Wi-Fi reconnect before promoting another member or closing
       if (room.hostGraceTimer) clearTimeout(room.hostGraceTimer);
-      room.hostGraceTimer = setTimeout(() => {
-        room.hostGraceTimer = null;
-        if (!this.rooms.has(room.code)) return;
-        if (room.members.size === 0) {
-          this.rooms.delete(room.code);
-          return;
-        }
-        const nextHostId = room.members.values().next().value;
-        room.hostId = nextHostId;
-        room.streamConfig.active = false;
-        const nextMeta = this.clientMeta.get(nextHostId);
-        if (nextMeta) {
-          nextMeta.role = 'host';
-        }
-        this._broadcastToRoom(room, {
-          type: 'host:stream-stop',
-          reason: 'Host disconnected',
-        });
-        this._broadcastRoomState(room);
-      }, 20000);
-      room.hostGraceTimer.unref?.();
+      room.hostGracePending = true;
+      if (this._scheduleHostGrace) {
+        this._scheduleHostGrace(code, 20000);
+      } else {
+        room.hostGraceTimer = setTimeout(() => this.expireHostGrace(code), 20000);
+        room.hostGraceTimer.unref?.();
+      }
+      this._notifyRoomMutation(code);
       this._broadcastRoomState(room);
       return;
     }
@@ -432,7 +612,10 @@ export class RoomManager {
         clearTimeout(room.hostGraceTimer);
         room.hostGraceTimer = null;
       }
-      this.rooms.delete(room.code);
+      room.hostGracePending = false;
+      this._cancelHostGrace?.(code);
+      this.rooms.delete(code);
+      this._notifyRoomMutation(code);
       return;
     }
 
@@ -441,12 +624,15 @@ export class RoomManager {
         clearTimeout(room.hostGraceTimer);
         room.hostGraceTimer = null;
       }
+      room.hostGracePending = false;
+      this._cancelHostGrace?.(code);
       const nextHostId = room.members.values().next().value;
       room.hostId = nextHostId;
       room.streamConfig.active = false;
       const nextMeta = this.clientMeta.get(nextHostId);
       if (nextMeta) {
         nextMeta.role = 'host';
+        this._notifyClientMeta(nextHostId);
       }
       this._broadcastToRoom(room, {
         type: 'host:stream-stop',
@@ -454,6 +640,7 @@ export class RoomManager {
       });
     }
 
+    this._notifyRoomMutation(code);
     this._broadcastRoomState(room);
   }
 
@@ -468,6 +655,7 @@ export class RoomManager {
     if (!room) {
       meta.roomCode = null;
       meta.role = null;
+      this._notifyClientMeta(client.id);
       client.sendText({ type: 'room:left', disbanded: false });
       return;
     }
@@ -483,6 +671,8 @@ export class RoomManager {
       clearTimeout(room.hostGraceTimer);
       room.hostGraceTimer = null;
     }
+    room.hostGracePending = false;
+    this._cancelHostGrace?.(room.code);
     room.streamConfig.active = false;
     room.streamConfig.nowPlaying = '';
 
@@ -493,6 +683,7 @@ export class RoomManager {
         memberMeta.roomCode = null;
         memberMeta.role = null;
         memberMeta.stats.status = 'idle';
+        this._notifyClientMeta(memberId);
         memberMeta.client.sendText({
           type: 'room:disbanded',
           roomCode: room.code,
@@ -507,6 +698,8 @@ export class RoomManager {
     meta.roomCode = null;
     meta.role = null;
     meta.stats.status = 'idle';
+    this._notifyClientMeta(client.id);
+    this._notifyRoomMutation(room.code);
     client.sendText({ type: 'room:left', disbanded: true, roomCode: room.code });
   }
 
@@ -530,6 +723,7 @@ export class RoomManager {
       room.lastLatencyAdjustAt = Date.now();
     }
 
+    this._notifyRoomMutation(room.code);
     this._broadcastToRoom(room, {
       type: 'host:stream-config',
       streamConfig: room.streamConfig,
@@ -543,6 +737,7 @@ export class RoomManager {
     if (!room) return;
     room.streamConfig.active = false;
     room.streamConfig.nowPlaying = '';
+    this._notifyRoomMutation(room.code);
     this._broadcastToRoom(room, {
       type: 'host:stream-stop',
       reason: 'Host stopped audio capture',
@@ -557,6 +752,7 @@ export class RoomManager {
     room.baseTargetLatencyMs = nextBase;
     room.targetLatencyMs = nextBase;
     room.lastLatencyAdjustAt = Date.now();
+    this._notifyRoomMutation(room.code);
     this._broadcastToRoom(room, {
       type: 'room:target-latency',
       targetLatencyMs: room.targetLatencyMs,
@@ -570,10 +766,11 @@ export class RoomManager {
     const room = this._getHostRoom(client);
     if (!room) return;
     room.autoSync = Boolean(msg.autoSync);
+    this._notifyRoomMutation(room.code);
     this._broadcastToRoom(room, {
       type: 'room:auto-sync',
       autoSync: room.autoSync,
-      serverTimeMs: getServerTimeMs(),
+      serverTimeMs: this._nowMs(),
     });
     this._broadcastRoomState(room);
   }
@@ -582,6 +779,7 @@ export class RoomManager {
     const room = this._getHostRoom(client);
     if (!room) return;
     room.masterVolume = clampNumber(msg.masterVolume, 0, 2.0, room.masterVolume);
+    this._notifyRoomMutation(room.code);
     this._broadcastToRoom(room, {
       type: 'room:master-volume',
       masterVolume: room.masterVolume,
@@ -607,6 +805,7 @@ export class RoomManager {
       resyncCount: clampNumber(msg.resyncCount, 0, 999999, meta.stats.resyncCount || 0),
       updatedAt: now,
     };
+    this._notifyClientMeta(client.id);
 
     this._syncSharedRoomLatency(room, now);
     this._broadcastRoomState(room);
@@ -648,6 +847,7 @@ export class RoomManager {
     if (nextTarget !== current) {
       room.targetLatencyMs = nextTarget;
       room.lastLatencyAdjustAt = now;
+      this._notifyRoomMutation(room.code);
       this._broadcastToRoom(room, {
         type: 'room:target-latency',
         targetLatencyMs: nextTarget,
@@ -661,6 +861,7 @@ export class RoomManager {
     const meta = this.clientMeta.get(client.id);
     if (!meta) return;
     meta.name = sanitizeText(msg.name, 28, meta.name);
+    this._notifyClientMeta(client.id);
     if (meta.roomCode) {
       const room = this.rooms.get(meta.roomCode);
       if (room) this._broadcastRoomState(room);

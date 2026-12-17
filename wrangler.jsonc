@@ -1,0 +1,33 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/config-schema.json",
+  "name": "wavejam",
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2026-12-15",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/",
+      "/ws",
+      "/api/*",
+      "/download/*",
+      "/favicon.ico"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "WAVEJAM_RELAY",
+        "class_name": "WaveJamRelay"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "WaveJamRelay"
+      ]
+    }
+  ]
+}

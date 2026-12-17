@@ -23,6 +23,7 @@ import { ClockSync } from '../public/js/clock-sync.js';
 import { ScheduledAudioEngine, SyncPlayerEngine } from '../public/js/player-engine.js';
 import { AudioVisualizer } from '../public/js/visualizer.js';
 import { createWaveJamServer } from '../server/index.js';
+import { createWaveJamRelayCore, handleWorkerRequest } from '../cloudflare/relay.js';
 import { getLanAddresses } from '../server/network.js';
 import { extractTunnelUrl, sanitizePublicUrl, TunnelManager } from '../server/tunnel.js';
 
@@ -1616,6 +1617,197 @@ await test('1-second Auto Sync tightens SyncAudioEngine drift recovery and syncs
     listener?.ws?.close();
     await srv.close();
   }
+});
+
+await test('Cloudflare Worker router & WaveJamRelay Durable Object preserve rooms and audio across hibernation', async () => {
+  const wranglerCfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'wrangler.jsonc'), 'utf8'));
+  assert.equal(wranglerCfg.main, 'cloudflare/worker.js');
+  assert.ok(wranglerCfg.migrations?.[0]?.new_sqlite_classes?.includes('WaveJamRelay'));
+  assert.ok(wranglerCfg.assets?.run_worker_first?.includes('/'));
+
+  // 1) Simulate Cloudflare Worker fetch routing without touching DO on /api/health
+  let doGetCalls = 0;
+  let lastLocationHint = null;
+  const mockKv = new Map();
+  let pendingWait = Promise.resolve();
+  let alarmAt = null;
+  const liveSockets = new Set();
+
+  const makePair = () => {
+    const serverInbox = [];
+    const clientInbox = [];
+    let closed = false;
+    let attachment = null;
+    const serverWs = {
+      send(data) {
+        if (!closed) clientInbox.push(data);
+      },
+      close() {
+        closed = true;
+        liveSockets.delete(serverWs);
+      },
+      serializeAttachment(obj) {
+        attachment = JSON.parse(JSON.stringify(obj));
+      },
+      deserializeAttachment() {
+        return attachment ? JSON.parse(JSON.stringify(attachment)) : null;
+      },
+    };
+    const clientWs = {
+      inbox: clientInbox,
+      serverInbox,
+    };
+    return [clientWs, serverWs];
+  };
+
+  const mockCtx = {
+    storage: {
+      async get(key) {
+        return mockKv.has(key) ? JSON.parse(JSON.stringify(mockKv.get(key))) : undefined;
+      },
+      async put(entries) {
+        for (const [k, v] of Object.entries(entries)) {
+          mockKv.set(k, JSON.parse(JSON.stringify(v)));
+        }
+      },
+      async setAlarm(ts) {
+        alarmAt = ts;
+      },
+      async deleteAlarm() {
+        alarmAt = null;
+      },
+    },
+    acceptWebSocket(ws, tags) {
+      ws._tags = tags;
+      liveSockets.add(ws);
+    },
+    getTags(ws) {
+      return ws._tags || [];
+    },
+    getWebSockets() {
+      return Array.from(liveSockets);
+    },
+    waitUntil(p) {
+      pendingWait = Promise.all([pendingWait, p]);
+      return p;
+    },
+  };
+
+  const relayOpts = {
+    createWebSocketPair: makePair,
+    createUpgradeResponse: (clientWs) => ({ status: 101, webSocket: clientWs }),
+  };
+  let activeRelay = createWaveJamRelayCore(mockCtx, {}, relayOpts);
+
+  const mockEnv = {
+    ASSETS: {
+      async fetch(req) {
+        const p = new URL(req.url).pathname;
+        if (p === '/favicon-32.png') return new Response('png', { status: 200 });
+        if (p === '/index.html' || p === '/') return new Response('<html>waveJam</html>', { status: 200 });
+        return new Response('Not found', { status: 404 });
+      },
+    },
+    WAVEJAM_RELAY: {
+      idFromName(name) {
+        return { name };
+      },
+      get(_id, opts) {
+        doGetCalls++;
+        lastLocationHint = opts?.locationHint || null;
+        return {
+          fetch: (req) => activeRelay.fetch(req),
+        };
+      },
+    },
+  };
+
+  const healthRes = await handleWorkerRequest(new Request('https://wavejam.workers.dev/api/health'), mockEnv);
+  assert.equal(healthRes.status, 200);
+  assert.equal(doGetCalls, 0);
+
+  const favRes = await handleWorkerRequest(new Request('https://wavejam.workers.dev/favicon.ico'), mockEnv);
+  assert.equal(favRes.status, 200);
+
+  const tunnelBlock = await handleWorkerRequest(
+    new Request('https://wavejam.workers.dev/api/tunnel/start', { method: 'POST' }),
+    mockEnv
+  );
+  assert.equal(tunnelBlock.status, 403);
+
+  const dlRes = await handleWorkerRequest(
+    new Request('https://wavejam.workers.dev/download/waveJam.apk'),
+    mockEnv,
+    {
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ versionCode: 37, versionName: '1.0.37', downloadUrl: 'https://example.com/app.apk' }), {
+          status: 200,
+        }),
+    }
+  );
+  assert.equal(dlRes.status, 302);
+  assert.equal(dlRes.headers.get('Location'), 'https://example.com/app.apk');
+
+  // 2) WebSocket upgrades route to APAC Durable Object and preserve state across hibernation
+  const upHost = await handleWorkerRequest(
+    new Request('https://wavejam.workers.dev/', { headers: { Upgrade: 'websocket' } }),
+    mockEnv
+  );
+  assert.equal(upHost.status, 101);
+  assert.equal(lastLocationHint, 'apac');
+
+  const upGuest = await handleWorkerRequest(
+    new Request('https://wavejam.workers.dev/ws', { headers: { Upgrade: 'websocket' } }),
+    mockEnv
+  );
+  assert.equal(upGuest.status, 101);
+
+  const sockets = Array.from(liveSockets);
+  const hostServerWs = sockets[0];
+  const guestServerWs = sockets[1];
+  const hostClient = upHost.webSocket;
+  const guestClient = upGuest.webSocket;
+
+  await activeRelay.webSocketMessage(
+    hostServerWs,
+    JSON.stringify({ type: 'room:create', name: 'CFHost', roomTitle: 'Edge Jam', roomCode: 'EDGE01' })
+  );
+  await activeRelay.webSocketMessage(
+    guestServerWs,
+    JSON.stringify({ type: 'room:join', name: 'CFGuest', roomCode: 'EDGE01' })
+  );
+  await pendingWait;
+
+  // Evict in-memory Durable Object instance completely to simulate Cloudflare hibernation
+  activeRelay = createWaveJamRelayCore(mockCtx, {}, relayOpts);
+  guestClient.inbox.length = 0;
+
+  const pkt = encodeAudioPacket({
+    codec: CODEC_ADPCM,
+    channels: 2,
+    generation: 1,
+    seq: 1,
+    sampleRate: 48000,
+    captureServerTimeMs: Date.now(),
+    left: new Float32Array(240).fill(0.15),
+    right: new Float32Array(240).fill(-0.15),
+  });
+  await activeRelay.webSocketMessage(hostServerWs, pkt);
+  assert.equal(guestClient.inbox.length, 1);
+  const rx = guestClient.inbox[0];
+  const rxBuf = rx instanceof ArrayBuffer ? rx : rx.buffer.slice(rx.byteOffset, rx.byteOffset + rx.byteLength);
+  const decoded = decodeAudioPacket(rxBuf);
+  assert.equal(decoded.seq, 1);
+
+  // Abrupt host close schedules hibernation-safe grace alarm, then alarm promotes guest to host
+  guestClient.inbox.length = 0;
+  await activeRelay.webSocketClose(hostServerWs);
+  assert.ok(Number.isFinite(alarmAt));
+  mockKv.set('graceDeadlines', { EDGE01: Date.now() - 5 });
+  activeRelay = createWaveJamRelayCore(mockCtx, {}, relayOpts);
+  await activeRelay.alarm();
+  const parsedMsgs = guestClient.inbox.filter((m) => typeof m === 'string').map((s) => JSON.parse(s));
+  assert.ok(parsedMsgs.some((m) => m.type === 'room:state' && m.room.members.some((mem) => mem.role === 'host')));
 });
 
 console.log(`\nSummary: ${passed} tests passed.\n`);
