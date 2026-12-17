@@ -1,0 +1,462 @@
+const ICE_SERVERS = [
+  {
+    urls: [
+      'stun:stun.l.google.com:19302',
+      'stun:stun1.l.google.com:19302',
+      'stun:stun.cloudflare.com:3478',
+    ],
+  },
+];
+
+const CHANNEL_LABEL = 'wavejam-audio';
+const DATA_CHANNEL_OPTIONS = { ordered: false, maxRetransmits: 0 };
+const MAX_DC_BUFFER_BYTES = 16 * 1024;
+const RETRY_DELAY_MS = 6000;
+
+/**
+ * WebRTC DataChannel peer manager for low-latency direct P2P audio & P2P clock sync.
+ * Host initiates unreliable/unordered DataChannels to every online listener;
+ * WebSocket remains the signaling plane and automatic NAT-traversal fallback.
+ */
+export class WaveJamRtcPeer {
+  constructor({
+    sendSignal,
+    getServerNowMs,
+    onBinaryPacket,
+    onP2pClockPong,
+    onP2pStateChange,
+    onPeerStats,
+  }) {
+    this.sendSignal = sendSignal;
+    this.getServerNowMs = getServerNowMs;
+    this.onBinaryPacket = onBinaryPacket;
+    this.onP2pClockPong = onP2pClockPong;
+    this.onP2pStateChange = onP2pStateChange;
+    this.onPeerStats = onPeerStats;
+
+    this.supported = typeof RTCPeerConnection === 'function';
+    this.role = null;
+    this.myId = null;
+    this.isOnlineMode = false;
+    this.peers = new Map();
+    this._lastListenerP2pActive = false;
+    this._getLocalP2pRttMs = () => null;
+  }
+
+  setRttProvider(fn) {
+    this._getLocalP2pRttMs = typeof fn === 'function' ? fn : () => null;
+  }
+
+  setSession({ role, myId, isOnlineMode }) {
+    const nextOnline = Boolean(isOnlineMode);
+    if (this.role !== role || this.myId !== myId || this.isOnlineMode !== nextOnline) {
+      if (!nextOnline || !role) {
+        this.closeAll();
+      }
+      this.role = role;
+      this.myId = myId;
+      this.isOnlineMode = nextOnline;
+    }
+  }
+
+  syncHostPeers(members = []) {
+    if (!this.supported || this.role !== 'host' || !this.isOnlineMode) {
+      this.closeAll();
+      return;
+    }
+
+    const activeIds = new Set();
+    for (const m of members) {
+      if (!m?.id || m.id === this.myId || m.role === 'host') continue;
+      activeIds.add(m.id);
+      if (!this.peers.has(m.id)) {
+        this._createHostPeer(m.id);
+      }
+    }
+
+    for (const peerId of Array.from(this.peers.keys())) {
+      if (!activeIds.has(peerId)) {
+        this._closePeer(peerId);
+      }
+    }
+  }
+
+  handleSignal(msg) {
+    if (!this.supported || !this.isOnlineMode || !msg?.fromId) return;
+    const peerId = msg.fromId;
+
+    if (msg.type === 'rtc:offer') {
+      if (this.role !== 'listener' || !msg.sdp) return;
+      this._handleOffer(peerId, msg.sdp);
+    } else if (msg.type === 'rtc:answer') {
+      if (this.role !== 'host' || !msg.sdp) return;
+      this._handleAnswer(peerId, msg.sdp);
+    } else if (msg.type === 'rtc:ice' && msg.candidate?.candidate) {
+      this._handleIce(peerId, msg.candidate);
+    }
+  }
+
+  sendClockPing(clientSendMs) {
+    if (this.role !== 'listener') return false;
+    const payload = JSON.stringify({
+      t: 'wjp',
+      c: clientSendMs,
+      rtt: this._getLocalP2pRttMs(),
+    });
+    for (const entry of this.peers.values()) {
+      if (entry.dc && entry.dc.readyState === 'open') {
+        try {
+          entry.dc.send(payload);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+    }
+    return false;
+  }
+
+  broadcastBinary(arrayBuffer) {
+    let openCount = 0;
+    let sentCount = 0;
+    for (const entry of this.peers.values()) {
+      const dc = entry.dc;
+      if (!dc || dc.readyState !== 'open') continue;
+      openCount++;
+      if (dc.bufferedAmount > MAX_DC_BUFFER_BYTES) continue;
+      try {
+        dc.send(arrayBuffer);
+        sentCount++;
+      } catch {
+        // ignore transient DC backpressure or closing errors
+      }
+    }
+    return { openCount, sentCount };
+  }
+
+  needsWsFallback(members = []) {
+    if (!this.supported || this.role !== 'host' || !this.isOnlineMode) {
+      return true;
+    }
+    for (const m of members) {
+      if (!m?.id || m.id === this.myId || m.role === 'host') continue;
+      const entry = this.peers.get(m.id);
+      if (!entry?.dc || entry.dc.readyState !== 'open') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  isListenerP2pOpen() {
+    if (this.role !== 'listener' || !this.isOnlineMode) return false;
+    for (const entry of this.peers.values()) {
+      if (entry.dc && entry.dc.readyState === 'open') return true;
+    }
+    return false;
+  }
+
+  getBestHostP2pRttMs(members = []) {
+    if (this.role !== 'host' || !this.isOnlineMode) return null;
+    const listenerIds = members.filter((m) => m?.id && m.id !== this.myId && m.role !== 'host');
+    if (listenerIds.length === 0) return null;
+    let minRtt = Infinity;
+    for (const m of listenerIds) {
+      const entry = this.peers.get(m.id);
+      if (!entry?.dc || entry.dc.readyState !== 'open') return null;
+      if (Number.isFinite(entry.p2pRttMs) && entry.p2pRttMs >= 0) {
+        if (entry.p2pRttMs < minRtt) minRtt = entry.p2pRttMs;
+      }
+    }
+    return Number.isFinite(minRtt) ? minRtt : null;
+  }
+
+  closeAll() {
+    for (const peerId of Array.from(this.peers.keys())) {
+      this._closePeer(peerId);
+    }
+    this._emitListenerP2pState();
+  }
+
+  _createEntry(peerId, pc) {
+    const entry = {
+      peerId,
+      pc,
+      dc: null,
+      remoteDescSet: false,
+      iceQueue: [],
+      p2pRttMs: null,
+      retryTimer: null,
+      closed: false,
+    };
+    this.peers.set(peerId, entry);
+    return entry;
+  }
+
+  _createHostPeer(peerId) {
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const entry = this._createEntry(peerId, pc);
+    const dc = pc.createDataChannel(CHANNEL_LABEL, DATA_CHANNEL_OPTIONS);
+    this._attachDataChannel(entry, dc);
+
+    pc.onicecandidate = (event) => {
+      if (entry.closed || !event.candidate?.candidate) return;
+      this.sendSignal({
+        type: 'rtc:ice',
+        toId: peerId,
+        candidate: {
+          candidate: event.candidate.candidate,
+          sdpMid: event.candidate.sdpMid,
+          sdpMLineIndex: event.candidate.sdpMLineIndex,
+        },
+      });
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (entry.closed) return;
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        this._scheduleHostRetry(peerId, entry);
+      }
+    };
+
+    pc.createOffer()
+      .then((offer) => {
+        if (entry.closed) return null;
+        return pc.setLocalDescription(offer).then(() => offer);
+      })
+      .then((offer) => {
+        if (!offer || entry.closed) return;
+        const sdp = pc.localDescription?.sdp || offer.sdp;
+        this.sendSignal({ type: 'rtc:offer', toId: peerId, sdp });
+      })
+      .catch(() => {
+        if (!entry.closed) {
+          this._scheduleHostRetry(peerId, entry);
+        }
+      });
+  }
+
+  _scheduleHostRetry(peerId, entry) {
+    if (entry.retryTimer || entry.closed) return;
+    entry.retryTimer = setTimeout(() => {
+      entry.retryTimer = null;
+      if (this.peers.get(peerId) !== entry) return;
+      this._closePeer(peerId);
+      if (this.role === 'host' && this.isOnlineMode) {
+        this._createHostPeer(peerId);
+      }
+    }, RETRY_DELAY_MS);
+  }
+
+  async _handleOffer(peerId, sdp) {
+    // Only keep one connection to the active room host
+    for (const existingId of Array.from(this.peers.keys())) {
+      this._closePeer(existingId);
+    }
+
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const entry = this._createEntry(peerId, pc);
+
+    pc.onicecandidate = (event) => {
+      if (entry.closed || !event.candidate?.candidate) return;
+      this.sendSignal({
+        type: 'rtc:ice',
+        toId: peerId,
+        candidate: {
+          candidate: event.candidate.candidate,
+          sdpMid: event.candidate.sdpMid,
+          sdpMLineIndex: event.candidate.sdpMLineIndex,
+        },
+      });
+    };
+
+    pc.ondatachannel = (event) => {
+      if (entry.closed) return;
+      if (!event.channel || event.channel.label !== CHANNEL_LABEL) return;
+      this._attachDataChannel(entry, event.channel);
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (entry.closed) return;
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed' || pc.connectionState === 'disconnected') {
+        this._emitListenerP2pState();
+      }
+    };
+
+    try {
+      await pc.setRemoteDescription({ type: 'offer', sdp });
+      if (entry.closed) return;
+      entry.remoteDescSet = true;
+      await this._drainIceQueue(entry);
+      const answer = await pc.createAnswer();
+      if (entry.closed) return;
+      await pc.setLocalDescription(answer);
+      if (entry.closed) return;
+      this.sendSignal({
+        type: 'rtc:answer',
+        toId: peerId,
+        sdp: pc.localDescription?.sdp || answer.sdp,
+      });
+    } catch {
+      this._closePeer(peerId);
+      this._emitListenerP2pState();
+    }
+  }
+
+  async _handleAnswer(peerId, sdp) {
+    const entry = this.peers.get(peerId);
+    if (!entry || entry.closed) return;
+    try {
+      await entry.pc.setRemoteDescription({ type: 'answer', sdp });
+      if (entry.closed) return;
+      entry.remoteDescSet = true;
+      await this._drainIceQueue(entry);
+    } catch {
+      this._scheduleHostRetry(peerId, entry);
+    }
+  }
+
+  async _handleIce(peerId, candidate) {
+    const entry = this.peers.get(peerId);
+    if (!entry || entry.closed) return;
+    if (!entry.remoteDescSet) {
+      if (entry.iceQueue.length < 32) {
+        entry.iceQueue.push(candidate);
+      }
+      return;
+    }
+    try {
+      await entry.pc.addIceCandidate(new RTCIceCandidate(candidate));
+    } catch {
+      // ignore stale ICE candidates
+    }
+  }
+
+  async _drainIceQueue(entry) {
+    while (entry.iceQueue.length > 0 && !entry.closed) {
+      const cand = entry.iceQueue.shift();
+      try {
+        await entry.pc.addIceCandidate(new RTCIceCandidate(cand));
+      } catch {
+        // ignore stale queued ICE candidates
+      }
+    }
+  }
+
+  _attachDataChannel(entry, dc) {
+    entry.dc = dc;
+    dc.binaryType = 'arraybuffer';
+
+    dc.onopen = () => {
+      if (entry.closed) return;
+      if (this.role === 'listener') {
+        this._emitListenerP2pState();
+      }
+    };
+
+    dc.onclose = () => {
+      if (entry.closed) return;
+      if (this.role === 'listener') {
+        this._emitListenerP2pState();
+      }
+    };
+
+    dc.onerror = () => {
+      if (entry.closed) return;
+      if (this.role === 'listener') {
+        this._emitListenerP2pState();
+      }
+    };
+
+    dc.onmessage = (event) => {
+      if (entry.closed) return;
+      const data = event.data;
+      if (data instanceof ArrayBuffer) {
+        this.onBinaryPacket?.(data);
+        return;
+      }
+      if (data instanceof Blob) {
+        data.arrayBuffer().then((buf) => {
+          if (!entry.closed) this.onBinaryPacket?.(buf);
+        }).catch(() => {});
+        return;
+      }
+      if (typeof data === 'string') {
+        this._handleControlMessage(entry, data);
+      }
+    };
+  }
+
+  _handleControlMessage(entry, raw) {
+    let msg;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== 'object') return;
+
+    if (msg.t === 'wjp' && this.role === 'host') {
+      const srvNow = this.getServerNowMs?.();
+      if (!Number.isFinite(srvNow) || !entry.dc || entry.dc.readyState !== 'open') return;
+      if (Number.isFinite(msg.rtt) && msg.rtt >= 0) {
+        entry.p2pRttMs = Number(msg.rtt);
+        this.onPeerStats?.();
+      }
+      try {
+        entry.dc.send(JSON.stringify({
+          t: 'wjq',
+          c: msg.c,
+          r: srvNow,
+          s: srvNow,
+        }));
+      } catch {
+        // ignore transient DC write failure
+      }
+    } else if (msg.t === 'wjq' && this.role === 'listener') {
+      this.onP2pClockPong?.({
+        clientSendMs: msg.c,
+        serverRecvMs: msg.r,
+        serverSendMs: msg.s,
+      });
+    }
+  }
+
+  _emitListenerP2pState() {
+    const active = this.isListenerP2pOpen();
+    if (active !== this._lastListenerP2pActive) {
+      this._lastListenerP2pActive = active;
+      this.onP2pStateChange?.(active);
+    }
+  }
+
+  _closePeer(peerId) {
+    const entry = this.peers.get(peerId);
+    if (!entry) return;
+    entry.closed = true;
+    this.peers.delete(peerId);
+    if (entry.retryTimer) {
+      clearTimeout(entry.retryTimer);
+      entry.retryTimer = null;
+    }
+    try {
+      if (entry.dc) {
+        entry.dc.onopen = null;
+        entry.dc.onclose = null;
+        entry.dc.onerror = null;
+        entry.dc.onmessage = null;
+        entry.dc.close();
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      entry.pc.onicecandidate = null;
+      entry.pc.ondatachannel = null;
+      entry.pc.onconnectionstatechange = null;
+      entry.pc.close();
+    } catch {
+      // ignore
+    }
+  }
+}

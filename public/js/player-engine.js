@@ -81,7 +81,7 @@ export class ScheduledAudioEngine {
   }
 
   _maxCushionMs() {
-    return this.targetLatencyMs >= 150 ? 240 : 120;
+    return this.targetLatencyMs >= 150 ? 480 : 120;
   }
 
   _bumpCushion(deltaMs) {
@@ -161,7 +161,7 @@ export class ScheduledAudioEngine {
 
       const isOnlineLatency = this.targetLatencyMs >= 150;
       const minResumeMs = isOnlineLatency
-        ? Math.min(115, Math.max(55, this.targetLatencyMs * 0.28) + this.autoCushionMs * 0.20)
+        ? Math.min(85, Math.max(36, this.targetLatencyMs * 0.22) + this.autoCushionMs * 0.18)
         : Math.min(34, 22 + this.autoCushionMs * 0.10);
       // Wait for pre-roll unless the first packet already holds healthy future lead
       if (firstTargetCtx < nowCtx + (isOnlineLatency ? 0.045 : 0.022) && queuedAudioMs < minResumeMs) {
@@ -390,6 +390,7 @@ export class SyncPlayerEngine {
 
     this.enabled = false;
     this.muted = false;
+    this.p2pTransport = false;
     this.volume = 1.4;
     this.masterVolume = 1.0;
     this.targetLatencyMs = 120;
@@ -501,7 +502,7 @@ export class SyncPlayerEngine {
                 ...e.data,
                 adaptiveBufferMs: this.adaptiveBufferMs,
                 resyncCount: this.resyncCount,
-                engineMode: 'AudioWorklet',
+                engineMode: this.p2pTransport ? 'AudioWorklet P2P' : 'AudioWorklet',
                 sampleRate: ctx.sampleRate,
               };
               this.onStats?.(this.latestStats);
@@ -519,7 +520,7 @@ export class SyncPlayerEngine {
       if (!workletReady) {
         this.scheduledEngine = new ScheduledAudioEngine(ctx, this.lowShelf);
         this.useWorklet = false;
-        this.latestStats.engineMode = 'Native-Sync';
+        this.latestStats.engineMode = this.p2pTransport ? 'Native-Sync P2P' : 'Native-Sync';
         this.latestStats.sampleRate = ctx.sampleRate;
 
         this._statsTimer = setInterval(() => {
@@ -533,7 +534,7 @@ export class SyncPlayerEngine {
             status: this.scheduledEngine.status,
             speedRatio: this.scheduledEngine.speedRatio,
             resyncCount: this.resyncCount,
-            engineMode: 'Native-Sync',
+            engineMode: this.p2pTransport ? 'Native-Sync P2P' : 'Native-Sync',
             sampleRate: ctx.sampleRate,
           };
           this.latestStats = { ...s, adaptiveBufferMs: this.adaptiveBufferMs };
@@ -638,6 +639,27 @@ export class SyncPlayerEngine {
       if (packet) {
         this.scheduledEngine.pushPacket(packet, this.audioEpochServerMs);
       }
+    }
+  }
+
+  setClockSync(clockSync) {
+    if (!clockSync || this.clockSync === clockSync) return;
+    this.clockSync = clockSync;
+    this._clockLockedAtEpoch = Boolean(clockSync.initialized);
+    this._epochOutlierStreak = 0;
+    if (this.enabled && this.audioCtx) {
+      this._updateAudioEpoch(true);
+    }
+  }
+
+  setP2pTransport(active) {
+    const next = Boolean(active);
+    if (this.p2pTransport === next) return;
+    this.p2pTransport = next;
+    const base = this.useWorklet ? 'AudioWorklet' : 'Native-Sync';
+    this.latestStats.engineMode = next ? `${base} P2P` : base;
+    if (this.enabled && this.latestStats.status) {
+      this.onStats?.(this.latestStats);
     }
   }
 

@@ -1,10 +1,11 @@
-import { ClockSync } from './clock-sync.js?v=22';
-import { AudioCaptureEngine } from './capture-engine.js?v=22';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=22';
-import { SyncPlayerEngine } from './player-engine.js?v=22';
-import { renderQrSvg } from './qrcode.js?v=22';
-import { QrCameraScanner } from './qr-scanner.js?v=22';
-import { AudioVisualizer } from './visualizer.js?v=22';
+import { ClockSync } from './clock-sync.js?v=23';
+import { AudioCaptureEngine } from './capture-engine.js?v=23';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=23';
+import { SyncPlayerEngine } from './player-engine.js?v=23';
+import { WaveJamRtcPeer } from './rtc-peer.js?v=23';
+import { renderQrSvg } from './qrcode.js?v=23';
+import { QrCameraScanner } from './qr-scanner.js?v=23';
+import { AudioVisualizer } from './visualizer.js?v=23';
 
 const $ = (id) => document.getElementById(id);
 
@@ -93,16 +94,68 @@ function persistActiveSession(session) {
 
 // Core Engines
 const clockSync = new ClockSync((msg) => sendJson(msg));
+let p2pActive = false;
+let rtcPeer = null;
+const p2pClockSync = new ClockSync((msg) => {
+  if (rtcPeer) {
+    rtcPeer.sendClockPing(msg.clientSendMs);
+  }
+});
 
 const playerEngine = new SyncPlayerEngine({
   clockSync,
   onStats: (stats) => updatePlayerTelemetry(stats),
 });
 
+rtcPeer = new WaveJamRtcPeer({
+  sendSignal: (sig) => sendJson(sig),
+  getServerNowMs: () => clockSync.nowServerMs(),
+  onBinaryPacket: (buffer) => {
+    if (state.role !== 'host' && playerEngine.enabled) {
+      playerEngine.pushPacketBuffer(buffer);
+    }
+  },
+  onP2pClockPong: (pong) => {
+    p2pClockSync.handlePong(pong);
+    if (p2pActive && p2pClockSync.initialized) {
+      playerEngine.setClockSync(p2pClockSync);
+      playerEngine.setP2pTransport(true);
+    }
+    updateClockPill();
+  },
+  onP2pStateChange: (isOpen) => {
+    p2pActive = Boolean(isOpen);
+    sendJson({ type: 'rtc:state', p2p: p2pActive });
+    if (p2pActive) {
+      p2pClockSync.reset();
+      p2pClockSync.start();
+    } else {
+      p2pClockSync.reset();
+      playerEngine.setClockSync(clockSync);
+      playerEngine.setP2pTransport(false);
+    }
+    updateClockPill();
+  },
+  onPeerStats: () => {
+    if (state.role === 'host') {
+      const members = state.room?.members || [];
+      const hasListeners = members.some((m) => m?.id && m.id !== state.clientId && m.role !== 'host');
+      p2pActive = hasListeners && !rtcPeer.needsWsFallback(members);
+      updateClockPill();
+    }
+  },
+});
+rtcPeer.setRttProvider(() => p2pClockSync.rttMs);
+
 const captureEngine = new AudioCaptureEngine({
   clockSync,
   onPacket: (buffer) => {
-    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    const members = state.room?.members || [];
+    if (state.networkMode === 'online' && state.role === 'host') {
+      rtcPeer.broadcastBinary(buffer);
+    }
+    const needWs = state.networkMode !== 'online' || rtcPeer.needsWsFallback(members);
+    if (needWs && state.ws && state.ws.readyState === WebSocket.OPEN) {
       // Tight 16KB backpressure guard: avoids queueing multi-second backlog or stalling pings on congested uplinks
       if (state.ws.bufferedAmount > 16 * 1024) {
         maybeAdaptStreamQuality('poor', 'adpcm-low');
@@ -179,6 +232,11 @@ function connectWebSocket() {
 
   ws.addEventListener('close', () => {
     clockSync.stop();
+    p2pClockSync.reset();
+    rtcPeer.closeAll();
+    p2pActive = false;
+    playerEngine.setClockSync(clockSync);
+    playerEngine.setP2pTransport(false);
     setConnectionPill('disconnected', 'Reconnecting…');
     clearTimeout(state.reconnectTimer);
     const waitMs = state.wsBackoffMs;
@@ -258,11 +316,37 @@ function handleServerMessage(msg) {
         persistActiveSession(state.desiredSession);
       }
       enterRoomUI();
+      rtcPeer.setSession({
+        role: state.role,
+        myId: state.clientId,
+        isOnlineMode: state.networkMode === 'online',
+      });
+      if (state.role === 'host') {
+        rtcPeer.syncHostPeers(state.room?.members || []);
+      }
       break;
 
     case 'room:state':
       state.room = msg.room;
+      rtcPeer.setSession({
+        role: state.role,
+        myId: state.clientId,
+        isOnlineMode: state.networkMode === 'online',
+      });
+      if (state.role === 'host') {
+        const members = state.room?.members || [];
+        rtcPeer.syncHostPeers(members);
+        const hasListeners = members.some((m) => m?.id && m.id !== state.clientId && m.role !== 'host');
+        p2pActive = hasListeners && !rtcPeer.needsWsFallback(members);
+      }
       updateRoomStateUI();
+      updateClockPill();
+      break;
+
+    case 'rtc:offer':
+    case 'rtc:answer':
+    case 'rtc:ice':
+      rtcPeer.handleSignal(msg);
       break;
 
     case 'room:left':
@@ -377,13 +461,30 @@ function setConnectionPill(status, text) {
   $('connText').textContent = text;
 }
 
+function getDisplayedRttMs() {
+  if (p2pActive) {
+    if (state.role === 'host') {
+      const peerRtt = rtcPeer.getBestHostP2pRttMs(state.room?.members || []);
+      if (peerRtt !== null) return peerRtt;
+    } else if (p2pClockSync.rttMs !== null) {
+      return p2pClockSync.rttMs;
+    }
+  }
+  return clockSync.rttMs;
+}
+
 function updateClockPill() {
-  if (!clockSync.initialized || clockSync.rttMs === null) return;
+  const rtt = getDisplayedRttMs();
+  if (rtt === null || (!clockSync.initialized && !p2pClockSync.initialized)) return;
+  const usingP2pRtt =
+    p2pActive &&
+    ((state.role === 'host' && rtcPeer.getBestHostP2pRttMs(state.room?.members || []) !== null) ||
+      (state.role !== 'host' && p2pClockSync.rttMs !== null));
   const pill = $('clockPill');
   pill.classList.toggle('hidden', !state.room);
-  pill.textContent = `Ping ${Math.round(clockSync.rttMs)}ms`;
+  pill.textContent = usingP2pRtt ? `P2P ${Math.round(rtt)}ms` : `Ping ${Math.round(rtt)}ms`;
   const rttEl = $('telRtt');
-  if (rttEl) rttEl.textContent = `${Math.round(clockSync.rttMs)}ms`;
+  if (rttEl) rttEl.textContent = usingP2pRtt ? `${Math.round(rtt)}ms P2P` : `${Math.round(rtt)}ms`;
 }
 
 function showBanner(message, kind = 'error') {
@@ -580,6 +681,12 @@ function enterRoomUI() {
 
 function leaveRoomCleanup({ targetTab = null } = {}) {
   clearRestoringBootClasses();
+  p2pClockSync.reset();
+  rtcPeer.closeAll();
+  rtcPeer.setSession({ role: null, myId: null, isOnlineMode: false });
+  p2pActive = false;
+  playerEngine.setClockSync(clockSync);
+  playerEngine.setP2pTransport(false);
   captureEngine.stop(null, { silentCallback: true });
   playerEngine.disable();
   state.role = null;
@@ -860,11 +967,12 @@ function maybePushUrgentCushionStats(cushionMs) {
   const s = playerEngine.latestStats;
   sendJson({
     type: 'client:stats',
-    rttMs: clockSync.rttMs,
+    rttMs: getDisplayedRttMs(),
     syncErrorMs: s.syncErrorMs,
     bufferMs: s.bufferedMs,
     trimMs: playerEngine.deviceTrimMs,
     cushionMs: rounded,
+    p2pActive,
     status: s.status,
   });
 }
@@ -883,11 +991,12 @@ setInterval(() => {
     lastSentCushionMs = cushionMs;
     sendJson({
       type: 'client:stats',
-      rttMs: clockSync.rttMs,
+      rttMs: getDisplayedRttMs(),
       syncErrorMs: playerEngine.enabled ? s.syncErrorMs : null,
       bufferMs: playerEngine.enabled ? s.bufferedMs : null,
       trimMs: playerEngine.deviceTrimMs,
       cushionMs,
+      p2pActive,
       autoSync: state.autoSyncEnabled,
       resyncCount: playerEngine.resyncCount || 0,
       status: playerEngine.enabled ? s.status : 'awaiting-tap',
@@ -895,7 +1004,8 @@ setInterval(() => {
   } else if (state.role === 'host') {
     sendJson({
       type: 'client:stats',
-      rttMs: clockSync.rttMs,
+      rttMs: getDisplayedRttMs(),
+      p2pActive,
       autoSync: state.autoSyncEnabled,
       status: captureEngine.isCapturing ? 'broadcasting' : 'ready',
     });

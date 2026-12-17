@@ -1,0 +1,624 @@
+package com.wavejammobile
+
+import android.content.Context
+import org.json.JSONObject
+import org.webrtc.DataChannel
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpReceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+/**
+ * Native WebRTC DataChannel peer manager (unordered/unreliable UDP) for direct
+ * low-latency Host <-> Receiver online audio transport and P2P clock sync.
+ * Offline Wi-Fi / Hotspot mode does not use this class.
+ */
+class WaveJamRtcManager(
+  private val appContext: Context,
+  private val sendSignal: (JSONObject) -> Unit,
+  private val getServerNowMs: () -> Double,
+  private val getListenerP2pRttMs: () -> Double?,
+  private val onBinaryPacket: (ByteArray) -> Unit,
+  private val onP2pClockPong: (clientSendMs: Double, serverRecvMs: Double, serverSendMs: Double) -> Unit,
+  private val onListenerP2pStateChange: (Boolean) -> Unit,
+  private val onHostPeerStatsChange: () -> Unit,
+) {
+  companion object {
+    private const val CHANNEL_LABEL = "wavejam-audio"
+    private const val MAX_DC_BUFFER_BYTES = 16L * 1024L
+    private const val RETRY_DELAY_MS = 6000L
+
+    @Volatile private var webrtcInitialized = false
+    private val initLock = Any()
+  }
+
+  private class PeerEntry(
+    val peerId: String,
+    val pc: PeerConnection,
+  ) {
+    @Volatile var dc: DataChannel? = null
+    @Volatile var dcOpen: Boolean = false
+    @Volatile var remoteDescSet: Boolean = false
+    val iceQueue = ArrayList<IceCandidate>(16)
+    @Volatile var p2pRttMs: Double? = null
+    @Volatile var closed: Boolean = false
+    var retryFuture: ScheduledFuture<*>? = null
+    val dcLock = Any()
+  }
+
+  private val executor = Executors.newSingleThreadScheduledExecutor { r ->
+    Thread(r, "WaveJamRtc").apply { isDaemon = true }
+  }
+  private var factory: PeerConnectionFactory? = null
+  @Volatile private var factoryFailed = false
+
+  @Volatile private var role: String? = null
+  @Volatile private var myId: String? = null
+  @Volatile private var isOnlineMode: Boolean = false
+  @Volatile private var lastListenerP2pActive: Boolean = false
+
+  private val peers = ConcurrentHashMap<String, PeerEntry>()
+
+  private fun ensureFactory(): PeerConnectionFactory? {
+    factory?.let { return it }
+    if (factoryFailed) return null
+    synchronized(initLock) {
+      factory?.let { return it }
+      if (factoryFailed) return null
+      return try {
+        if (!webrtcInitialized) {
+          val initOpts = PeerConnectionFactory.InitializationOptions.builder(appContext)
+            .setEnableInternalTracer(false)
+            .createInitializationOptions()
+          PeerConnectionFactory.initialize(initOpts)
+          webrtcInitialized = true
+        }
+        val created = PeerConnectionFactory.builder()
+          .createPeerConnectionFactory()
+        factory = created
+        created
+      } catch (_: Throwable) {
+        factoryFailed = true
+        null
+      }
+    }
+  }
+
+  fun setSession(role: String?, myId: String?, isOnlineMode: Boolean) {
+    executor.execute {
+      if (!isOnlineMode || role.isNullOrEmpty()) {
+        closeAllInternal()
+        this.role = role
+        this.myId = myId
+        this.isOnlineMode = isOnlineMode
+        return@execute
+      }
+      val changed = this.role != role || this.myId != myId || !this.isOnlineMode
+      if (changed) {
+        closeAllInternal()
+      }
+      this.role = role
+      this.myId = myId
+      this.isOnlineMode = true
+    }
+  }
+
+  fun syncHostPeers(listenerIds: List<String>) {
+    executor.execute {
+      if (role != "host" || !isOnlineMode) {
+        closeAllInternal()
+        return@execute
+      }
+      val targetSet = listenerIds.toSet()
+      for (id in targetSet) {
+        if (id.isNotEmpty() && id != myId && !peers.containsKey(id)) {
+          createHostPeer(id)
+        }
+      }
+      for (existingId in peers.keys.toList()) {
+        if (!targetSet.contains(existingId)) {
+          closePeerInternal(existingId)
+        }
+      }
+    }
+  }
+
+  fun handleSignal(type: String, msg: JSONObject) {
+    val fromId = msg.optString("fromId", "")
+    if (fromId.isEmpty()) return
+    val sdp = msg.optString("sdp", "")
+    val candObj = msg.optJSONObject("candidate")
+
+    executor.execute {
+      if (!isOnlineMode) return@execute
+      when (type) {
+        "rtc:offer" -> {
+          if (role != "listener" || sdp.isEmpty()) return@execute
+          handleOfferInternal(fromId, sdp)
+        }
+        "rtc:answer" -> {
+          if (role != "host" || sdp.isEmpty()) return@execute
+          handleAnswerInternal(fromId, sdp)
+        }
+        "rtc:ice" -> {
+          if (candObj == null) return@execute
+          val candStr = candObj.optString("candidate", "")
+          if (candStr.isEmpty()) return@execute
+          val sdpMid = candObj.optString("sdpMid", "")
+          val sdpMLineIndex = candObj.optInt("sdpMLineIndex", 0)
+          handleIceInternal(fromId, IceCandidate(sdpMid, sdpMLineIndex, candStr))
+        }
+      }
+    }
+  }
+
+  fun broadcastBinary(bytes: ByteArray): Int {
+    var sent = 0
+    for (entry in peers.values) {
+      if (!entry.dcOpen || entry.closed) continue
+      synchronized(entry.dcLock) {
+        val dc = entry.dc ?: return@synchronized
+        if (!entry.dcOpen || entry.closed) return@synchronized
+        try {
+          if (dc.state() != DataChannel.State.OPEN) return@synchronized
+          if (dc.bufferedAmount() > MAX_DC_BUFFER_BYTES) return@synchronized
+          if (dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), true))) {
+            sent++
+          }
+        } catch (_: Throwable) {
+        }
+      }
+    }
+    return sent
+  }
+
+  fun sendClockPing(clientSendMs: Double): Boolean {
+    if (role != "listener" || !isOnlineMode) return false
+    val json = JSONObject().apply {
+      put("t", "wjp")
+      put("c", clientSendMs)
+      val rtt = getListenerP2pRttMs()
+      if (rtt != null && rtt.isFinite() && rtt >= 0.0) {
+        put("rtt", rtt)
+      }
+    }.toString()
+    val payload = json.toByteArray(Charsets.UTF_8)
+    for (entry in peers.values) {
+      if (!entry.dcOpen || entry.closed) continue
+      synchronized(entry.dcLock) {
+        val dc = entry.dc ?: return@synchronized
+        if (!entry.dcOpen || entry.closed) return@synchronized
+        return try {
+          dc.state() == DataChannel.State.OPEN &&
+            dc.send(DataChannel.Buffer(ByteBuffer.wrap(payload), false))
+        } catch (_: Throwable) {
+          false
+        }
+      }
+    }
+    return false
+  }
+
+  fun needsWsFallback(listenerIds: List<String>): Boolean {
+    if (factoryFailed || role != "host" || !isOnlineMode) return true
+    for (id in listenerIds) {
+      val entry = peers[id]
+      if (entry == null || entry.closed || !entry.dcOpen || entry.dc == null) return true
+    }
+    return false
+  }
+
+  fun isListenerP2pOpen(): Boolean {
+    if (role != "listener" || !isOnlineMode) return false
+    for (entry in peers.values) {
+      if (!entry.closed && entry.dcOpen && entry.dc != null) {
+        return true
+      }
+    }
+    return false
+  }
+
+  fun getBestHostP2pRttMs(listenerIds: List<String>): Double? {
+    if (role != "host" || !isOnlineMode || listenerIds.isEmpty()) return null
+    var minRtt = Double.POSITIVE_INFINITY
+    for (id in listenerIds) {
+      val entry = peers[id] ?: return null
+      if (entry.closed || !entry.dcOpen || entry.dc == null) return null
+      val rtt = entry.p2pRttMs
+      if (rtt != null && rtt.isFinite() && rtt >= 0.0 && rtt < minRtt) {
+        minRtt = rtt
+      }
+    }
+    return if (minRtt.isFinite()) minRtt else null
+  }
+
+  fun closeAll() {
+    executor.execute {
+      closeAllInternal()
+    }
+  }
+
+  private fun closeAllInternal() {
+    for (id in peers.keys.toList()) {
+      closePeerInternal(id)
+    }
+    emitListenerP2pStateIfChanged()
+  }
+
+  private fun closePeerInternal(peerId: String) {
+    val entry = peers.remove(peerId) ?: return
+    entry.closed = true
+    entry.dcOpen = false
+    try { entry.retryFuture?.cancel(false) } catch (_: Throwable) {}
+    entry.retryFuture = null
+    synchronized(entry.dcLock) {
+      val dc = entry.dc
+      entry.dc = null
+      if (dc != null) {
+        try { dc.unregisterObserver() } catch (_: Throwable) {}
+        try { dc.close() } catch (_: Throwable) {}
+        try { dc.dispose() } catch (_: Throwable) {}
+      }
+    }
+    try {
+      entry.pc.close()
+      entry.pc.dispose()
+    } catch (_: Throwable) {}
+  }
+
+  private fun rtcConfig(): PeerConnection.RTCConfiguration {
+    val iceServers = listOf(
+      PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+      PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
+      PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
+    )
+    return PeerConnection.RTCConfiguration(iceServers).apply {
+      sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+    }
+  }
+
+  private fun createHostPeer(peerId: String) {
+    val f = ensureFactory() ?: return
+    var entryRef: PeerEntry? = null
+    val observer = buildPeerObserver(peerId) { entryRef }
+    val pc = f.createPeerConnection(rtcConfig(), observer) ?: return
+    val entry = PeerEntry(peerId, pc)
+    entryRef = entry
+    peers[peerId] = entry
+
+    val dcInit = DataChannel.Init().apply {
+      ordered = false
+      maxRetransmits = 0
+    }
+    val dc = pc.createDataChannel(CHANNEL_LABEL, dcInit)
+    if (dc != null) {
+      attachDataChannel(entry, dc)
+    }
+
+    pc.createOffer(object : SdpObserver {
+      override fun onCreateSuccess(desc: SessionDescription?) {
+        if (desc == null || entry.closed) return
+        executor.execute {
+          if (entry.closed) return@execute
+          pc.setLocalDescription(object : SdpObserver {
+            override fun onCreateSuccess(d: SessionDescription?) {}
+            override fun onSetSuccess() {
+              if (entry.closed) return
+              val localSdp = pc.localDescription?.description ?: desc.description
+              sendSignal(JSONObject().apply {
+                put("type", "rtc:offer")
+                put("toId", peerId)
+                put("sdp", localSdp)
+              })
+            }
+            override fun onCreateFailure(err: String?) {}
+            override fun onSetFailure(err: String?) {
+              scheduleHostRetry(peerId, entry)
+            }
+          }, desc)
+        }
+      }
+      override fun onSetSuccess() {}
+      override fun onCreateFailure(err: String?) {
+        scheduleHostRetry(peerId, entry)
+      }
+      override fun onSetFailure(err: String?) {}
+    }, MediaConstraints())
+  }
+
+  private fun scheduleHostRetry(peerId: String, entry: PeerEntry) {
+    if (entry.closed || entry.retryFuture != null) return
+    entry.retryFuture = executor.schedule({
+      entry.retryFuture = null
+      if (peers[peerId] !== entry || entry.closed) return@schedule
+      closePeerInternal(peerId)
+      if (role == "host" && isOnlineMode) {
+        createHostPeer(peerId)
+      }
+    }, RETRY_DELAY_MS, TimeUnit.MILLISECONDS)
+  }
+
+  private fun handleOfferInternal(peerId: String, sdp: String) {
+    val f = ensureFactory() ?: return
+    for (existingId in peers.keys.toList()) {
+      closePeerInternal(existingId)
+    }
+
+    var entryRef: PeerEntry? = null
+    val observer = buildPeerObserver(peerId) { entryRef }
+    val pc = f.createPeerConnection(rtcConfig(), observer) ?: return
+    val entry = PeerEntry(peerId, pc)
+    entryRef = entry
+    peers[peerId] = entry
+
+    val offerDesc = SessionDescription(SessionDescription.Type.OFFER, sdp)
+    pc.setRemoteDescription(object : SdpObserver {
+      override fun onCreateSuccess(d: SessionDescription?) {}
+      override fun onSetSuccess() {
+        executor.execute {
+          if (entry.closed) return@execute
+          entry.remoteDescSet = true
+          drainIceQueue(entry)
+          pc.createAnswer(object : SdpObserver {
+            override fun onCreateSuccess(ans: SessionDescription?) {
+              if (ans == null || entry.closed) return
+              executor.execute {
+                if (entry.closed) return@execute
+                pc.setLocalDescription(object : SdpObserver {
+                  override fun onCreateSuccess(d: SessionDescription?) {}
+                  override fun onSetSuccess() {
+                    if (entry.closed) return
+                    val localSdp = pc.localDescription?.description ?: ans.description
+                    sendSignal(JSONObject().apply {
+                      put("type", "rtc:answer")
+                      put("toId", peerId)
+                      put("sdp", localSdp)
+                    })
+                  }
+                  override fun onCreateFailure(err: String?) {}
+                  override fun onSetFailure(err: String?) {}
+                }, ans)
+              }
+            }
+            override fun onSetSuccess() {}
+            override fun onCreateFailure(err: String?) {}
+            override fun onSetFailure(err: String?) {}
+          }, MediaConstraints())
+        }
+      }
+      override fun onCreateFailure(err: String?) {}
+      override fun onSetFailure(err: String?) {
+        executor.execute {
+          closePeerInternal(peerId)
+          emitListenerP2pStateIfChanged()
+        }
+      }
+    }, offerDesc)
+  }
+
+  private fun handleAnswerInternal(peerId: String, sdp: String) {
+    val entry = peers[peerId] ?: return
+    if (entry.closed) return
+    val ansDesc = SessionDescription(SessionDescription.Type.ANSWER, sdp)
+    entry.pc.setRemoteDescription(object : SdpObserver {
+      override fun onCreateSuccess(d: SessionDescription?) {}
+      override fun onSetSuccess() {
+        executor.execute {
+          if (entry.closed) return@execute
+          entry.remoteDescSet = true
+          drainIceQueue(entry)
+        }
+      }
+      override fun onCreateFailure(err: String?) {}
+      override fun onSetFailure(err: String?) {
+        scheduleHostRetry(peerId, entry)
+      }
+    }, ansDesc)
+  }
+
+  private fun handleIceInternal(peerId: String, cand: IceCandidate) {
+    val entry = peers[peerId] ?: return
+    if (entry.closed) return
+    if (!entry.remoteDescSet) {
+      if (entry.iceQueue.size < 32) {
+        entry.iceQueue.add(cand)
+      }
+      return
+    }
+    try {
+      entry.pc.addIceCandidate(cand)
+    } catch (_: Throwable) {
+    }
+  }
+
+  private fun drainIceQueue(entry: PeerEntry) {
+    while (entry.iceQueue.isNotEmpty() && !entry.closed) {
+      val cand = entry.iceQueue.removeAt(0)
+      try {
+        entry.pc.addIceCandidate(cand)
+      } catch (_: Throwable) {
+      }
+    }
+  }
+
+  private fun buildPeerObserver(peerId: String, entryProvider: () -> PeerEntry?): PeerConnection.Observer {
+    return object : PeerConnection.Observer {
+      override fun onSignalingChange(newState: PeerConnection.SignalingState?) {}
+
+      override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+        val entry = entryProvider() ?: return
+        if (entry.closed) return
+        if (
+          newState == PeerConnection.IceConnectionState.FAILED ||
+          newState == PeerConnection.IceConnectionState.CLOSED ||
+          newState == PeerConnection.IceConnectionState.DISCONNECTED
+        ) {
+          executor.execute {
+            if (entry.closed) return@execute
+            if (role == "host" && newState == PeerConnection.IceConnectionState.FAILED) {
+              scheduleHostRetry(peerId, entry)
+            } else if (role == "listener") {
+              entry.dcOpen = false
+              emitListenerP2pStateIfChanged()
+            }
+          }
+        }
+      }
+
+      override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
+        val entry = entryProvider() ?: return
+        if (entry.closed) return
+        if (
+          newState == PeerConnection.PeerConnectionState.FAILED ||
+          newState == PeerConnection.PeerConnectionState.CLOSED ||
+          newState == PeerConnection.PeerConnectionState.DISCONNECTED
+        ) {
+          executor.execute {
+            if (entry.closed) return@execute
+            if (role == "host" && newState == PeerConnection.PeerConnectionState.FAILED) {
+              scheduleHostRetry(peerId, entry)
+            } else if (role == "listener") {
+              entry.dcOpen = false
+              emitListenerP2pStateIfChanged()
+            }
+          }
+        }
+      }
+
+      override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+      override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) {}
+
+      override fun onIceCandidate(candidate: IceCandidate?) {
+        val entry = entryProvider() ?: return
+        if (entry.closed || candidate == null) return
+        sendSignal(JSONObject().apply {
+          put("type", "rtc:ice")
+          put("toId", peerId)
+          put("candidate", JSONObject().apply {
+            put("candidate", candidate.sdp)
+            put("sdpMid", candidate.sdpMid ?: "")
+            put("sdpMLineIndex", candidate.sdpMLineIndex)
+          })
+        })
+      }
+
+      override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
+      override fun onAddStream(stream: MediaStream?) {}
+      override fun onRemoveStream(stream: MediaStream?) {}
+
+      override fun onDataChannel(dc: DataChannel?) {
+        val entry = entryProvider() ?: return
+        if (entry.closed || dc == null || dc.label() != CHANNEL_LABEL) return
+        executor.execute {
+          if (!entry.closed) {
+            attachDataChannel(entry, dc)
+          }
+        }
+      }
+
+      override fun onRenegotiationNeeded() {}
+      override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {}
+    }
+  }
+
+  private fun attachDataChannel(entry: PeerEntry, dc: DataChannel) {
+    entry.dc = dc
+    entry.dcOpen = dc.state() == DataChannel.State.OPEN
+    dc.registerObserver(object : DataChannel.Observer {
+      override fun onBufferedAmountChange(previousAmount: Long) {}
+
+      override fun onStateChange() {
+        val state = try { dc.state() } catch (_: Throwable) { DataChannel.State.CLOSED }
+        val openNow = !entry.closed && state == DataChannel.State.OPEN
+        entry.dcOpen = openNow
+        executor.execute {
+          if (role == "listener") {
+            emitListenerP2pStateIfChanged()
+          } else if (role == "host") {
+            onHostPeerStatsChange()
+          }
+        }
+      }
+
+      override fun onMessage(buffer: DataChannel.Buffer?) {
+        if (entry.closed || buffer == null) return
+        val bb = buffer.data
+        val bytes = ByteArray(bb.remaining())
+        bb.get(bytes)
+        if (buffer.binary) {
+          if (role != "host") {
+            onBinaryPacket(bytes)
+          }
+        } else {
+          handleControlPayload(entry, String(bytes, Charsets.UTF_8))
+        }
+      }
+    })
+    if (role == "listener" && entry.dcOpen) {
+      emitListenerP2pStateIfChanged()
+    }
+  }
+
+  private fun handleControlPayload(entry: PeerEntry, raw: String) {
+    val msg = try {
+      JSONObject(raw)
+    } catch (_: Exception) {
+      return
+    }
+    when (msg.optString("t", "")) {
+      "wjp" -> {
+        if (role != "host" || entry.closed) return
+        val c = msg.optDouble("c", Double.NaN)
+        if (!c.isFinite()) return
+        if (msg.has("rtt") && !msg.isNull("rtt")) {
+          val reported = msg.optDouble("rtt", -1.0)
+          if (reported.isFinite() && reported >= 0.0) {
+            entry.p2pRttMs = reported
+            onHostPeerStatsChange()
+          }
+        }
+        val srvNow = getServerNowMs()
+        if (!srvNow.isFinite()) return
+        val reply = JSONObject().apply {
+          put("t", "wjq")
+          put("c", c)
+          put("r", srvNow)
+          put("s", srvNow)
+        }.toString().toByteArray(Charsets.UTF_8)
+        val dc = entry.dc ?: return
+        if (entry.dcOpen && dc.state() == DataChannel.State.OPEN) {
+          try {
+            dc.send(DataChannel.Buffer(ByteBuffer.wrap(reply), false))
+          } catch (_: Throwable) {
+          }
+        }
+      }
+      "wjq" -> {
+        if (role != "listener") return
+        val c = msg.optDouble("c", Double.NaN)
+        val r = msg.optDouble("r", Double.NaN)
+        val s = msg.optDouble("s", Double.NaN)
+        if (c.isFinite() && r.isFinite() && s.isFinite()) {
+          onP2pClockPong(c, r, s)
+        }
+      }
+    }
+  }
+
+  private fun emitListenerP2pStateIfChanged() {
+    val active = isListenerP2pOpen()
+    if (active != lastListenerP2pActive) {
+      lastListenerP2pActive = active
+      onListenerP2pStateChange(active)
+    }
+  }
+}

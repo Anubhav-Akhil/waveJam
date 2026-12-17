@@ -93,6 +93,12 @@ class WaveJamPlayerEngine(
   @Volatile private var pendingChirpCallback: ((Double) -> Unit)? = null
   private var activeChirpCallback: ((Double) -> Unit)? = null
   @Volatile var autoSyncEnabled: Boolean = true
+  @Volatile var p2pTransportActive: Boolean = false
+  @Volatile private var activeClockSync: ClockSyncClient = clockSync
+
+  fun setActiveClockSync(nextClock: ClockSyncClient) {
+    activeClockSync = nextClock
+  }
   @Volatile var autoResyncRequested: Boolean = false
   @Volatile var autoResyncCount: Int = 0
   @Volatile var lastResyncAtMs: Long = 0L
@@ -631,8 +637,9 @@ class WaveJamPlayerEngine(
           if (useUltraLow != (offlineDirectSync && offlineSourceType != "file")) {
             break
           }
-          val nowMonoMs = clockSync.monoMs()
-          val nowServerMs = nowMonoMs + clockSync.offsetMs
+          val cs = activeClockSync
+          val nowMonoMs = cs.monoMs()
+          val nowServerMs = nowMonoMs + cs.offsetMs
           val hwDelayMs = WaveJamAAudioBridge.nativeGetDelayMs()
           latestHwDelayMs = hwDelayMs
           val speakerOutServerMs = nowServerMs + hwDelayMs
@@ -676,8 +683,9 @@ class WaveJamPlayerEngine(
 
       while (runningFlag.get() && enabledFlag.get()) {
         // Compute exact server time when the *next* sample written to AudioTrack reaches speakers
-        val nowMonoMs = clockSync.monoMs()
-        val nowServerMs = nowMonoMs + clockSync.offsetMs
+        val cs = activeClockSync
+        val nowMonoMs = cs.monoMs()
+        val nowServerMs = nowMonoMs + cs.offsetMs
 
         if (totalFramesWritten >= track.bufferSizeInFrames) {
           val hasTs = try {
@@ -811,7 +819,8 @@ class WaveJamPlayerEngine(
     }
 
     // Do not compute server-relative schedules or 2s hold before initial ClockSync lock
-    val clockReady = clockSync.initialized || abs(clockSync.offsetMs) > 1_000_000.0
+    val cs = activeClockSync
+    val clockReady = cs.initialized || abs(cs.offsetMs) > 1_000_000.0
     if (!clockReady) {
       while (queue.size > 60) {
         queue.pollFirst()
@@ -883,7 +892,8 @@ class WaveJamPlayerEngine(
     val maxAutoCushion = when {
       isOfflineLive -> 45.0
       isOfflineDirect -> 55.0
-      else -> 240.0
+      p2pTransportActive -> 180.0
+      else -> 480.0
     }
     val requestedOffsetMs = when {
       isOfflineLive -> max(0.0, 9.5 + targetLatencyMs + deviceTrimMs)
@@ -912,7 +922,8 @@ class WaveJamPlayerEngine(
       val minResumeMs = when {
         isOfflineLive -> if (wasUnderrun) min(22.0, max(8.0, requestedOffsetMs * 0.42) + autoCushionMs * 0.25) else 4.0
         isOfflineDirect -> min(45.0, 20.0 + autoCushionMs * 0.15)
-        else -> min(125.0, max(65.0, requestedOffsetMs * 0.30) + autoCushionMs * 0.25)
+        p2pTransportActive -> min(60.0, max(26.0, requestedOffsetMs * 0.20) + autoCushionMs * 0.15)
+        else -> min(85.0, max(40.0, requestedOffsetMs * 0.25) + autoCushionMs * 0.20)
       }
       if (bufferedMs < minResumeMs) {
         fillDecayingSilence(outL, outR, 0, blockFrames)
@@ -963,7 +974,7 @@ class WaveJamPlayerEngine(
 
       if (!isOfflineDirect) {
         val freshBufferedMs = computeBufferedMs()
-        if (freshBufferedMs < minResumeMs) {
+        if (freshBufferedMs < 20.0 && freshBufferedMs < minResumeMs) {
           fillDecayingSilence(outL, outR, 0, blockFrames)
           latestStatus = "buffering"
           latestBufferedMs = freshBufferedMs
@@ -1239,7 +1250,9 @@ class WaveJamPlayerEngine(
           return
         }
         val seqGap = if (lastSeq >= 0L && next.generation == pkt.generation) next.seq - lastSeq - 1L else 0L
-        if (seqGap in 1L..4L) {
+        if (seqGap in 1L..2L) {
+          fadeSamplesRemaining = max(fadeSamplesRemaining, min(fadeTotalSamples, 128))
+        } else if (seqGap in 3L..4L) {
           fadeSamplesRemaining = max(fadeSamplesRemaining, min(fadeTotalSamples, 96))
         }
         pkt = next

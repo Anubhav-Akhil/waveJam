@@ -450,7 +450,7 @@ export class SyncAudioEngine {
   }
 
   _maxCushionMs() {
-    return this.targetLatencyMs >= 150 ? 240 : 120;
+    return this.targetLatencyMs >= 150 ? 480 : 120;
   }
 
   _bumpCushion(deltaMs) {
@@ -719,7 +719,7 @@ export class SyncAudioEngine {
     // Prevent rapid chatter after an underrun: online links hold deeper pre-roll (~60-115ms) while LAN stays tight (~22-34ms)
     const isOnlineLatency = this.targetLatencyMs >= 150;
     const resumeMs = isOnlineLatency
-      ? Math.min(0.115, Math.max(0.055, this.targetLatencyMs * 0.00028) + this.autoCushionMs * 0.0002)
+      ? Math.min(0.085, Math.max(0.036, this.targetLatencyMs * 0.00022) + this.autoCushionMs * 0.00018)
       : Math.min(0.034, 0.022 + this.autoCushionMs * 0.0001);
     const resumeFrames = Math.max(4, Math.round(resumeMs * this.sourceSampleRate));
     if (queuedFrames <= 2 || (this.underrunHysteresis && queuedFrames < resumeFrames)) {

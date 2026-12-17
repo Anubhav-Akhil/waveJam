@@ -184,6 +184,7 @@ export class RoomManager {
       name: metaSnapshot?.name || 'Listener',
       deviceType: metaSnapshot?.deviceType || 'browser',
       role: metaSnapshot?.role || null,
+      p2pActive: Boolean(metaSnapshot?.p2pActive),
       stats: metaSnapshot?.stats || {
         rttMs: null,
         syncErrorMs: null,
@@ -192,6 +193,7 @@ export class RoomManager {
         status: 'idle',
         autoSync: true,
         resyncCount: 0,
+        p2pActive: false,
       },
     });
   }
@@ -281,6 +283,9 @@ export class RoomManager {
       if (memberId === client.id) continue;
       const memberMeta = this.clientMeta.get(memberId);
       if (memberMeta) {
+        if (memberMeta.p2pActive) {
+          continue;
+        }
         const bufAmt = Number(memberMeta.client.bufferedAmount) || 0;
         if (bufAmt > maxBufferedBytes) {
           maxBufferedBytes = bufAmt;
@@ -411,6 +416,16 @@ export class RoomManager {
 
       case 'client:rename':
         this._renameClient(client, msg);
+        break;
+
+      case 'rtc:offer':
+      case 'rtc:answer':
+      case 'rtc:ice':
+        this._relaySignaling(client, msg);
+        break;
+
+      case 'rtc:state':
+        this._updateRtcState(client, msg);
         break;
 
       case 'jam:reaction':
@@ -570,6 +585,7 @@ export class RoomManager {
     const meta = this.clientMeta.get(client.id);
     meta.roomCode = code;
     meta.role = 'listener';
+    meta.p2pActive = false;
     meta.name = sanitizeText(msg.name, 28, `Jammer-${client.id.slice(0, 4).toUpperCase()}`);
     meta.deviceType = sanitizeText(msg.deviceType, 16, 'mobile');
     meta.stats = {
@@ -580,6 +596,7 @@ export class RoomManager {
       status: room.streamConfig.active ? 'awaiting-tap' : 'waiting',
       autoSync: true,
       resyncCount: 0,
+      p2pActive: false,
     };
     this._notifyClientMeta(client.id);
     this._notifyRoomMutation(code);
@@ -808,7 +825,10 @@ export class RoomManager {
 
     const now = Date.now();
     const baseMs = Number.isFinite(room.baseTargetLatencyMs) ? room.baseTargetLatencyMs : room.targetLatencyMs;
-    const cushionMs = clampNumber(msg.cushionMs, 0, baseMs >= 150 ? 240 : 120, 0);
+    const cushionMs = clampNumber(msg.cushionMs, 0, baseMs >= 150 ? 480 : 120, 0);
+    if (typeof msg.p2pActive === 'boolean') {
+      meta.p2pActive = msg.p2pActive;
+    }
     meta.stats = {
       rttMs: finiteOrNull(msg.rttMs),
       syncErrorMs: finiteOrNull(msg.syncErrorMs),
@@ -816,6 +836,7 @@ export class RoomManager {
       trimMs: clampNumber(msg.trimMs, -500, 500, meta.stats.trimMs || 0),
       status: sanitizeText(msg.status, 24, meta.stats.status),
       cushionMs,
+      p2pActive: Boolean(meta.p2pActive),
       autoSync: msg.autoSync !== undefined ? Boolean(msg.autoSync) : (meta.stats.autoSync ?? true),
       resyncCount: clampNumber(msg.resyncCount, 0, 999999, meta.stats.resyncCount || 0),
       updatedAt: now,
@@ -849,7 +870,7 @@ export class RoomManager {
 
     if (activeReceivers === 0) return;
 
-    const maxLift = isOnlineBase ? 240 : 110;
+    const maxLift = isOnlineBase ? 480 : 110;
     const desiredLift = maxNeededCushion >= 8 ? Math.min(maxLift, Math.ceil(maxNeededCushion / 10) * 10) : 0;
     const desiredTarget = clampNumber(baseMs + desiredLift, 60, 2000, baseMs);
     const current = room.targetLatencyMs;
@@ -879,6 +900,54 @@ export class RoomManager {
         autoAdjusted: nextTarget !== baseMs,
       });
     }
+  }
+
+  _relaySignaling(client, msg) {
+    const meta = this.clientMeta.get(client.id);
+    if (!meta || !meta.roomCode) return;
+    const room = this.rooms.get(meta.roomCode);
+    if (!room) return;
+
+    const toId = typeof msg.toId === 'string' ? msg.toId.trim() : '';
+    if (!toId || toId === client.id || !room.members.has(toId)) return;
+    const targetMeta = this.clientMeta.get(toId);
+    if (!targetMeta) return;
+
+    if (msg.type === 'rtc:ice') {
+      const cand = msg.candidate && typeof msg.candidate === 'object' ? msg.candidate : null;
+      if (!cand || typeof cand.candidate !== 'string') return;
+      targetMeta.client.sendText({
+        type: 'rtc:ice',
+        fromId: client.id,
+        candidate: {
+          candidate: cand.candidate.slice(0, 1024),
+          sdpMid: typeof cand.sdpMid === 'string' ? cand.sdpMid.slice(0, 64) : null,
+          sdpMLineIndex: Number.isFinite(Number(cand.sdpMLineIndex)) ? Number(cand.sdpMLineIndex) : 0,
+        },
+      });
+      return;
+    }
+
+    const sdp = typeof msg.sdp === 'string' ? msg.sdp : '';
+    if (!sdp || sdp.length > 32768) return;
+    targetMeta.client.sendText({
+      type: msg.type,
+      fromId: client.id,
+      sdp,
+    });
+  }
+
+  _updateRtcState(client, msg) {
+    const meta = this.clientMeta.get(client.id);
+    if (!meta || !meta.roomCode) return;
+    const room = this.rooms.get(meta.roomCode);
+    if (!room) return;
+    const next = Boolean(msg.p2p);
+    if (meta.p2pActive === next) return;
+    meta.p2pActive = next;
+    if (meta.stats) meta.stats.p2pActive = next;
+    this._notifyClientMeta(client.id, { statsOnly: true });
+    this._broadcastRoomState(room);
   }
 
   _renameClient(client, msg) {

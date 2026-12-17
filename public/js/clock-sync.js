@@ -49,6 +49,16 @@ export class ClockSync {
     this._burstTimers = [];
   }
 
+  reset() {
+    this.stop();
+    this.samples = [];
+    this.offsetMs = 0;
+    this.rttMs = null;
+    this.bestRttMs = null;
+    this.jitterMs = 0;
+    this.initialized = false;
+  }
+
   ping() {
     this.sendFn({
       type: 'sync:ping',

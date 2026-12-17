@@ -793,9 +793,10 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/apple-touch-icon\.png\?v=22/);
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=22/);
-    assert.match(html, /\/js\/app\.js\?v=22/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=22/);
-    assert.match(appJs, /\.\/qr-scanner\.js\?v=22/);
+    assert.match(html, /\/js\/app\.js\?v=23/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=23/);
+    assert.match(appJs, /\.\/qr-scanner\.js\?v=23/);
+    assert.match(appJs, /\.\/rtc-peer\.js\?v=23/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
     assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
@@ -1814,7 +1815,7 @@ await test('Online mode engines absorb Cloudflare WAN burst gaps (200-350ms) and
   // 1) SyncAudioEngine with online targetLatencyMs (260ms) scales autoCushion above 120ms and holds deeper recovery pre-roll
   const onlineEngine = new SyncAudioEngine(48000, 4);
   onlineEngine.setParams({ targetLatencyMs: 260, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
-  assert.equal(onlineEngine._maxCushionMs(), 240);
+  assert.equal(onlineEngine._maxCushionMs(), 480);
 
   const pktFrames = 2304; // 48ms online coalesced block @ 48kHz
   const srcL = new Float32Array(pktFrames).fill(0.25);
@@ -1915,7 +1916,7 @@ await test('Online mode engines absorb Cloudflare WAN burst gaps (200-350ms) and
 await test('Online 170ms room target lifts cleanly across RoomManager and SyncAudioEngine without re-buffering', async () => {
   const eng = new SyncAudioEngine(48000, 4);
   eng.setParams({ targetLatencyMs: 170, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
-  assert.equal(eng._maxCushionMs(), 240);
+  assert.equal(eng._maxCushionMs(), 480);
 
   const pktFrames = 1920; // 40ms online packet @ 48kHz
   const srcL = new Float32Array(pktFrames).fill(0.2);
@@ -1943,6 +1944,113 @@ await test('Online 170ms room target lifts cleanly across RoomManager and SyncAu
   }
   eng.render(outL, outR, 1280);
   assert.notEqual(eng.status, 'waiting');
+
+  const sched = new ScheduledAudioEngine(null, null);
+  sched.setParams({ targetLatencyMs: 170, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+  assert.equal(sched._maxCushionMs(), 480);
+  sched.setParams({ targetLatencyMs: 120, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+  assert.equal(sched._maxCushionMs(), 120);
+});
+
+await test('WebRTC P2P signaling relay and rtc:state server binary bypass preserve WS fallback for non-P2P listeners', async () => {
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+  const baseWs = `ws://127.0.0.1:${addr.port}`;
+  try {
+    const connectClient = () =>
+      new Promise((resolve, reject) => {
+        const ws = createTestWebSocket(baseWs);
+        const msgs = [];
+        const bins = [];
+        ws.addEventListener('message', (ev) => {
+          if (typeof ev.data === 'string') {
+            msgs.push(JSON.parse(ev.data));
+          } else {
+            bins.push(ev.data);
+          }
+        });
+        ws.addEventListener('open', () => resolve({ ws, msgs, bins }));
+        ws.addEventListener('error', reject);
+      });
+    const waitMsg = (c, pred) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const poll = () => {
+          const idx = c.msgs.findIndex(pred);
+          if (idx >= 0) return resolve(c.msgs.splice(idx, 1)[0]);
+          if (Date.now() - start > 2500) return reject(new Error('Timeout waiting for msg'));
+          setTimeout(poll, 15);
+        };
+        poll();
+      });
+
+    const host = await connectClient();
+    const p2pGuest = await connectClient();
+    const wsGuest = await connectClient();
+    const hostHello = await waitMsg(host, (m) => m.type === 'hello');
+    const p2pHello = await waitMsg(p2pGuest, (m) => m.type === 'hello');
+    const wsHello = await waitMsg(wsGuest, (m) => m.type === 'hello');
+
+    host.ws.send(JSON.stringify({ type: 'room:create', roomCode: 'P2PR01', name: 'Host', targetLatencyMs: 120 }));
+    await waitMsg(host, (m) => m.type === 'room:joined');
+    p2pGuest.ws.send(JSON.stringify({ type: 'room:join', roomCode: 'P2PR01', name: 'P2P Phone' }));
+    await waitMsg(p2pGuest, (m) => m.type === 'room:joined');
+    wsGuest.ws.send(JSON.stringify({ type: 'room:join', roomCode: 'P2PR01', name: 'Fallback Phone' }));
+    await waitMsg(wsGuest, (m) => m.type === 'room:joined');
+
+    // Targeted offer / answer / ICE signaling relay
+    host.ws.send(JSON.stringify({ type: 'rtc:offer', toId: p2pHello.clientId, sdp: 'v=0\r\no=host-offer' }));
+    const relayedOffer = await waitMsg(p2pGuest, (m) => m.type === 'rtc:offer');
+    assert.equal(relayedOffer.fromId, hostHello.clientId);
+    assert.equal(relayedOffer.sdp, 'v=0\r\no=host-offer');
+
+    p2pGuest.ws.send(JSON.stringify({ type: 'rtc:answer', toId: hostHello.clientId, sdp: 'v=0\r\no=guest-answer' }));
+    const relayedAnswer = await waitMsg(host, (m) => m.type === 'rtc:answer');
+    assert.equal(relayedAnswer.fromId, p2pHello.clientId);
+    assert.equal(relayedAnswer.sdp, 'v=0\r\no=guest-answer');
+
+    host.ws.send(JSON.stringify({
+      type: 'rtc:ice',
+      toId: p2pHello.clientId,
+      candidate: { candidate: 'candidate:1 1 UDP 123 1.2.3.4 5555 typ host', sdpMid: '0', sdpMLineIndex: 0 },
+    }));
+    const relayedIce = await waitMsg(p2pGuest, (m) => m.type === 'rtc:ice');
+    assert.equal(relayedIce.fromId, hostHello.clientId);
+    assert.equal(relayedIce.candidate.sdpMid, '0');
+
+    // p2pGuest switches P2P active -> server stops relaying WS binary frames to p2pGuest, still sends to wsGuest
+    p2pGuest.ws.send(JSON.stringify({ type: 'rtc:state', p2p: true }));
+    await new Promise((r) => setTimeout(r, 40));
+
+    p2pGuest.bins.length = 0;
+    wsGuest.bins.length = 0;
+    const pcm = new Float32Array([0.1, -0.1, 0.2, -0.2]);
+    const pkt = encodeAudioPacket({
+      generation: 1,
+      seq: 7,
+      codec: 'pcm16',
+      sampleRate: 48000,
+      channels: 2,
+      captureServerTimeMs: 5000,
+      left: pcm,
+      right: pcm,
+    });
+    host.ws.send(pkt);
+
+    const startWait = Date.now();
+    while (wsGuest.bins.length === 0 && Date.now() - startWait < 1500) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(wsGuest.bins.length, 1, `Expected fallback WS listener to receive packet, got ${wsGuest.bins.length}`);
+    assert.equal(p2pGuest.bins.length, 0, 'P2P-active listener should not receive duplicate WS binary audio');
+    assert.ok(wsHello.clientId);
+
+    host.ws.close();
+    p2pGuest.ws.close();
+    wsGuest.ws.close();
+  } finally {
+    await srv.close();
+  }
 });
 
 console.log(`\nSummary: ${passed} tests passed.\n`);
