@@ -742,6 +742,8 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(aaudioSrc).toContain('actualRate / 45');
   expect(aaudioSrc).toContain('sampleRate / 42');
   expect(fs.existsSync(path.join(androidJava, 'WaveJamAcousticAligner.kt'))).toBe(false);
+  expect(playerSrc).not.toContain('playingChirpNow');
+  expect(coordinatorSrc).not.toContain('calibrateAcousticSync');
 
   const gradleSrc = fs.readFileSync(path.join(rootDir, 'android/app/build.gradle'), 'utf8');
   const rtcMgrSrc = fs.readFileSync(path.join(androidJava, 'WaveJamRtcManager.kt'), 'utf8');

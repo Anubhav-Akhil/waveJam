@@ -571,7 +571,6 @@ class WaveJamPlayerEngine(
       filteredErrorMs = 0.0
       fadeSamplesRemaining = 0
       holdFramesRemaining = 0
-      playingChirpNow = false
       eqDirty = true
 
       // Primary path: native C++ AAudio low-latency callback engine (API 27+), matching Chrome WebAudio
