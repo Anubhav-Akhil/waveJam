@@ -741,9 +741,12 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(coordinatorSrc).toContain('WaveJamRtcManager');
   expect(coordinatorSrc).toContain('"rtc:offer", "rtc:answer", "rtc:ice"');
   expect(coordinatorSrc).toContain('msg.put("p2pActive", isOnlineMode && p2pActive)');
+  expect(coordinatorSrc).toContain('player.requestManualResync()');
   expect(clockSrc).toContain('backgroundIdleMode');
   expect(playerSrc).toContain('freshBufferedMs < 20.0 && freshBufferedMs < minResumeMs');
   expect(playerSrc).toContain('fun updateTargetLatency');
+  expect(playerSrc).toContain('fun requestManualResync()');
+  expect(playerSrc).toContain('!isOfflineDirect -> 65.0');
   expect(playerSrc).toContain('p2pTransportActive -> 180.0');
   expect(playerSrc).toContain('else -> 480.0');
   expect(playerSrc).toContain('if (doAudit && isOfflineDirect && autoCushionMs > trimFloor)');
@@ -755,6 +758,7 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(gradleSrc).toContain('io.getstream:stream-webrtc-android:1.3.10');
   expect(rtcMgrSrc).toContain('ordered = true');
   expect(rtcMgrSrc).toContain('maxRetransmits = 2');
+  expect(rtcMgrSrc).toContain('!entry.iceHealthy');
   expect(rtcMgrSrc).toContain('DataChannel.Observer');
   expect(rtcMgrSrc).toContain('"wjp"');
   expect(rtcMgrSrc).toContain('"wjq"');

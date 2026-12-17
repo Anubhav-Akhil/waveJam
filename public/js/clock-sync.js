@@ -66,6 +66,19 @@ export class ClockSync {
     });
   }
 
+  recalibrateBurst(resetSamples = false) {
+    if (resetSamples) {
+      this.samples = [];
+      this.initialized = false;
+    } else if (this.samples.length > 6) {
+      this.samples = this.samples.slice(-4);
+    }
+    for (let i = 0; i < 6; i++) {
+      const id = setTimeout(() => this.ping(), i * 45);
+      this._burstTimers.push(id);
+    }
+  }
+
   handlePong(msg) {
     const clientRecvMs = performance.now();
     const clientSendMs = Number(msg.clientSendMs);

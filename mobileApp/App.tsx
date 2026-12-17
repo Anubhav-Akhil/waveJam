@@ -2668,7 +2668,10 @@ function WaveJamApp() {
                           <Pressable
                             testID="receiver-resync-now"
                             style={[styles.chipBtn, { marginRight: 0 }]}
-                            onPress={() => WaveJamNative.resyncNow()}
+                            onPress={() => {
+                              WaveJamNative.resyncNow();
+                              showToast('Resyncing stream & clock…', 'info');
+                            }}
                           >
                             <Text style={styles.chipText}>Resync</Text>
                           </Pressable>

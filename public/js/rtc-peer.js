@@ -141,7 +141,7 @@ export class WaveJamRtcPeer {
     for (const m of members) {
       if (!m?.id || m.id === this.myId || m.role === 'host') continue;
       const entry = this.peers.get(m.id);
-      if (!entry?.dc || entry.dc.readyState !== 'open') {
+      if (!entry?.dc || entry.dc.readyState !== 'open' || !entry.iceHealthy) {
         return true;
       }
     }
@@ -151,7 +151,7 @@ export class WaveJamRtcPeer {
   isListenerP2pOpen() {
     if (this.role !== 'listener' || !this.isOnlineMode) return false;
     for (const entry of this.peers.values()) {
-      if (entry.dc && entry.dc.readyState === 'open') return true;
+      if (entry.dc && entry.dc.readyState === 'open' && entry.iceHealthy) return true;
     }
     return false;
   }
@@ -163,7 +163,7 @@ export class WaveJamRtcPeer {
     let minRtt = Infinity;
     for (const m of listenerIds) {
       const entry = this.peers.get(m.id);
-      if (!entry?.dc || entry.dc.readyState !== 'open') return null;
+      if (!entry?.dc || entry.dc.readyState !== 'open' || !entry.iceHealthy) return null;
       if (Number.isFinite(entry.p2pRttMs) && entry.p2pRttMs >= 0) {
         if (entry.p2pRttMs < minRtt) minRtt = entry.p2pRttMs;
       }
@@ -185,6 +185,7 @@ export class WaveJamRtcPeer {
       dc: null,
       remoteDescSet: false,
       iceQueue: [],
+      iceHealthy: true,
       p2pRttMs: null,
       retryTimer: null,
       closed: false,
@@ -212,9 +213,28 @@ export class WaveJamRtcPeer {
       });
     };
 
+    pc.oniceconnectionstatechange = () => {
+      if (entry.closed) return;
+      const st = pc.iceConnectionState;
+      const healthy = st !== 'disconnected' && st !== 'failed' && st !== 'closed';
+      if (entry.iceHealthy !== healthy) {
+        entry.iceHealthy = healthy;
+        this.onPeerStats?.();
+      }
+      if (st === 'failed' || st === 'closed') {
+        this._scheduleHostRetry(peerId, entry);
+      }
+    };
+
     pc.onconnectionstatechange = () => {
       if (entry.closed) return;
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+      const st = pc.connectionState;
+      const healthy = st !== 'disconnected' && st !== 'failed' && st !== 'closed';
+      if (entry.iceHealthy !== healthy) {
+        entry.iceHealthy = healthy;
+        this.onPeerStats?.();
+      }
+      if (st === 'failed' || st === 'closed') {
         this._scheduleHostRetry(peerId, entry);
       }
     };
@@ -276,11 +296,18 @@ export class WaveJamRtcPeer {
       this._attachDataChannel(entry, event.channel);
     };
 
+    pc.oniceconnectionstatechange = () => {
+      if (entry.closed) return;
+      const st = pc.iceConnectionState;
+      entry.iceHealthy = st !== 'disconnected' && st !== 'failed' && st !== 'closed';
+      this._emitListenerP2pState();
+    };
+
     pc.onconnectionstatechange = () => {
       if (entry.closed) return;
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed' || pc.connectionState === 'disconnected') {
-        this._emitListenerP2pState();
-      }
+      const st = pc.connectionState;
+      entry.iceHealthy = st !== 'disconnected' && st !== 'failed' && st !== 'closed';
+      this._emitListenerP2pState();
     };
 
     try {

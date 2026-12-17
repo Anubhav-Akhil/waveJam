@@ -1,4 +1,4 @@
-import { SyncAudioEngine, decodeAudioPacket } from './dsp-core.js';
+import { SyncAudioEngine, decodeAudioPacket } from './dsp-core.js?v=25';
 
 class SyncPlayerProcessor extends AudioWorkletProcessor {
   constructor(options) {
@@ -23,7 +23,7 @@ class SyncPlayerProcessor extends AudioWorkletProcessor {
       } else if (msg.type === 'params') {
         this.engine.setParams(msg);
       } else if (msg.type === 'resync') {
-        this.engine.resyncNow();
+        this.engine.resyncNow(Boolean(msg.manual));
       } else if (msg.type === 'reset') {
         this.engine.reset(-1, this.engine.sourceSampleRate);
       }

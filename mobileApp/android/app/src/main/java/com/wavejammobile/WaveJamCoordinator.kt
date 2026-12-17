@@ -1080,12 +1080,29 @@ class WaveJamCoordinator(
   }
 
   fun resyncNow() {
-    if (!isOnlineMode && udpVerified) {
-      clockSync.recalibrateBurst()
-    } else {
-      activeClock().ping()
+    clockSync.recalibrateBurst()
+    if (isOnlineMode && p2pActive) {
+      p2pClockSync.recalibrateBurst()
     }
-    player.requestRealtimeAudit()
+    player.requestManualResync()
+    handler.postDelayed({
+      if (player.isEnabled()) {
+        player.requestManualResync()
+      }
+      if (isUiForeground) {
+        emitEvent("wj:telemetry", mapOf(
+          "status" to player.latestStatus,
+          "syncErrorMs" to player.latestSyncErrorMs,
+          "bufferMs" to player.latestBufferedMs,
+          "rttMs" to (displayedRttMs() ?: -1.0),
+          "jitterMs" to displayedJitterMs(),
+          "engine" to activeEngineLabel(),
+          "autoSync" to player.autoSyncEnabled,
+          "resyncCount" to player.autoResyncCount,
+          "lastResyncAtMs" to player.lastResyncAtMs.toDouble(),
+        ))
+      }
+    }, 240L)
   }
 
   fun calibrateAcousticSync(onResult: (Result<WaveJamAcousticAligner.AlignResult>) -> Unit) {

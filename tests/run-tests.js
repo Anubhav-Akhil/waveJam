@@ -793,10 +793,10 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/apple-touch-icon\.png\?v=22/);
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=22/);
-    assert.match(html, /\/js\/app\.js\?v=24/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=24/);
-    assert.match(appJs, /\.\/qr-scanner\.js\?v=24/);
-    assert.match(appJs, /\.\/rtc-peer\.js\?v=24/);
+    assert.match(html, /\/js\/app\.js\?v=25/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=25/);
+    assert.match(appJs, /\.\/qr-scanner\.js\?v=25/);
+    assert.match(appJs, /\.\/rtc-peer\.js\?v=25/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
     assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
@@ -2051,6 +2051,51 @@ await test('WebRTC P2P signaling relay and rtc:state server binary bypass preser
   } finally {
     await srv.close();
   }
+});
+
+await test('Manual resync snaps even with autoSync OFF and Online autoSync avoids silence-hold breakage below -65ms', async () => {
+  // 1) SyncAudioEngine with autoSync=false + targetLatencyMs=260 still honors resyncNow(true)
+  const eng = new SyncAudioEngine(48000, 4);
+  eng.setParams({ targetLatencyMs: 260, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: false });
+  const pktFrames = 1920; // 40ms
+  const srcL = new Float32Array(pktFrames).fill(0.25);
+  const srcR = new Float32Array(pktFrames).fill(-0.25);
+  const outL = new Float32Array(128);
+  const outR = new Float32Array(128);
+
+  let cap = 1000;
+  for (let i = 0; i < 8; i++) {
+    eng.pushPacket(
+      { generation: 1, seq: i, sampleRate: 48000, frameCount: pktFrames, captureServerTimeMs: cap, left: srcL, right: srcR },
+      1260
+    );
+    cap += 40;
+  }
+  // Render at 1278ms -> ~18ms behind -> with autoSync OFF & Online mode, normal render uses smooth PLL (zero hard mute/snap)
+  eng.render(outL, outR, 1278);
+  assert.equal(eng.holdOutputFrames, 0, 'Online moderate lead should not hard-mute output');
+  assert.equal(eng.resyncCount, 0);
+
+  // Trigger manual Resync -> snaps cleanly even with autoSync=false!
+  eng.resyncNow(true);
+  eng.render(outL, outR, 1280);
+  assert.equal(eng.resyncCount, 1, 'Manual resyncNow(true) must snap even when autoSync is OFF');
+
+  // 2) Negative -30ms drift under Online Auto Sync must pull via PLL instead of holdOutputFrames silence cut
+  const onlineAuto = new SyncAudioEngine(48000, 4);
+  onlineAuto.setParams({ targetLatencyMs: 260, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+  cap = 2000;
+  for (let i = 0; i < 8; i++) {
+    onlineAuto.pushPacket(
+      { generation: 1, seq: i, sampleRate: 48000, frameCount: pktFrames, captureServerTimeMs: cap, left: srcL, right: srcR },
+      2260
+    );
+    cap += 40;
+  }
+  onlineAuto.render(outL, outR, 2260);
+  // Simulate -30ms clock jitter
+  onlineAuto.render(outL, outR, 2230);
+  assert.equal(onlineAuto.holdOutputFrames, 0, 'Online Auto Sync must NOT silence-hold on -30ms jitter');
 });
 
 console.log(`\nSummary: ${passed} tests passed.\n`);

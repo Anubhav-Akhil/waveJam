@@ -1,11 +1,11 @@
-import { ClockSync } from './clock-sync.js?v=24';
-import { AudioCaptureEngine } from './capture-engine.js?v=24';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=24';
-import { SyncPlayerEngine } from './player-engine.js?v=24';
-import { WaveJamRtcPeer } from './rtc-peer.js?v=24';
-import { renderQrSvg } from './qrcode.js?v=24';
-import { QrCameraScanner } from './qr-scanner.js?v=24';
-import { AudioVisualizer } from './visualizer.js?v=24';
+import { ClockSync } from './clock-sync.js?v=25';
+import { AudioCaptureEngine } from './capture-engine.js?v=25';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=25';
+import { SyncPlayerEngine } from './player-engine.js?v=25';
+import { WaveJamRtcPeer } from './rtc-peer.js?v=25';
+import { renderQrSvg } from './qrcode.js?v=25';
+import { QrCameraScanner } from './qr-scanner.js?v=25';
+import { AudioVisualizer } from './visualizer.js?v=25';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1864,14 +1864,28 @@ $('autoSyncToggleBtn')?.addEventListener('click', () => {
   state.autoSyncEnabled = next;
   syncAutoSyncUI();
   playerEngine.setAutoSync(next);
-  if (next && playerEngine.enabled) playerEngine.resyncNow();
+  if (next && playerEngine.enabled) playerEngine.resyncNow(false);
   if (state.role === 'host') sendJson({ type: 'host:auto-sync', autoSync: next });
 });
 
 $('resyncNowBtn')?.addEventListener('click', () => {
-  clockSync.ping();
-  playerEngine.resyncNow();
+  clockSync.recalibrateBurst(false);
+  if (p2pActive && p2pClockSync.samples.length > 0) {
+    p2pClockSync.recalibrateBurst(false);
+  }
+  playerEngine.resyncNow(true);
   syncAutoSyncUI();
+  const btn = $('resyncNowBtn');
+  if (btn) {
+    btn.textContent = 'Syncing…';
+    setTimeout(() => {
+      if (playerEngine.enabled) {
+        playerEngine.resyncNow(true);
+      }
+      syncAutoSyncUI();
+      btn.textContent = 'Resync Now';
+    }, 240);
+  }
 });
 
 $('hostLiveCodec').addEventListener('change', (e) => {

@@ -24,12 +24,17 @@ export class ScheduledAudioEngine {
     this.autoSync = false;
     this.resyncCount = 0;
     this._resyncRequested = false;
+    this._manualResyncRequested = false;
 
     this.reset(-1);
   }
 
-  resyncNow() {
-    this._resyncRequested = true;
+  resyncNow(manual = true) {
+    if (manual) {
+      this._manualResyncRequested = true;
+    } else {
+      this._resyncRequested = true;
+    }
   }
 
   setParams({ targetLatencyMs, deviceTrimMs, hardwareLatencyMs, autoSync }) {
@@ -240,11 +245,28 @@ export class ScheduledAudioEngine {
 
     let syncErrorMs = (startCtxTime - targetCtxTime) * 1000;
     let targetRate = 1.0;
+    const isOnlineLatency = this.targetLatencyMs >= 150;
+    const doManual = this._manualResyncRequested;
+    this._manualResyncRequested = false;
     const wantResync = this.autoSync && this._resyncRequested;
     this._resyncRequested = false;
-    const snapLimitMs = wantResync ? 6.5 : this.autoSync ? 16 : 28;
+    const snapLimitMs = doManual
+      ? 6.0
+      : isOnlineLatency
+        ? (this.autoSync ? 28 : 22)
+        : wantResync
+          ? 6.5
+          : this.autoSync
+            ? 16
+            : 28;
+    const minLeadSec = doManual || wantResync ? 0.010 : 0.022;
+    const shouldHardSnap = doManual
+      ? Math.abs(syncErrorMs) > snapLimitMs
+      : isOnlineLatency
+        ? (syncErrorMs > snapLimitMs || syncErrorMs < -65)
+        : Math.abs(syncErrorMs) > snapLimitMs;
 
-    if (Math.abs(syncErrorMs) > snapLimitMs && targetCtxTime >= nowCtx + (wantResync ? 0.012 : 0.022)) {
+    if (shouldHardSnap && targetCtxTime >= nowCtx + minLeadSec) {
       startCtxTime = targetCtxTime;
       syncErrorMs = 0;
       this.filteredErrorMs = 0;
@@ -264,7 +286,6 @@ export class ScheduledAudioEngine {
         }
       } else {
         this.lateStreaks = 0;
-        const isOnlineLatency = this.targetLatencyMs >= 150;
         if (
           syncErrorMs >= -8 &&
           this.autoCushionMs > 0 &&
@@ -275,10 +296,10 @@ export class ScheduledAudioEngine {
         }
       }
 
-      this.filteredErrorMs = this.filteredErrorMs * 0.88 + Math.max(-22, Math.min(22, syncErrorMs)) * 0.12;
+      this.filteredErrorMs = this.filteredErrorMs * 0.88 + Math.max(-28, Math.min(28, syncErrorMs)) * 0.12;
       const errMag = Math.abs(this.filteredErrorMs);
-      const unlockLimit = this.autoSync ? 2.0 : 4.2;
-      const lockLimit = this.autoSync ? 0.8 : 2.0;
+      const unlockLimit = isOnlineLatency ? (this.autoSync ? 1.2 : 3.2) : (this.autoSync ? 2.0 : 4.2);
+      const lockLimit = isOnlineLatency ? (this.autoSync ? 0.45 : 1.6) : (this.autoSync ? 0.8 : 2.0);
       if (this.pitchLocked) {
         if (errMag > unlockLimit) this.pitchLocked = false;
       } else if (errMag <= lockLimit) {
@@ -289,8 +310,9 @@ export class ScheduledAudioEngine {
         targetRate = 1.0;
         this.status = 'synced';
       } else {
-        const slope = this.autoSync ? 0.0005 : 0.00035;
-        const adj = Math.max(-0.0028, Math.min(0.0028, this.filteredErrorMs * slope));
+        const slope = this.autoSync ? (isOnlineLatency ? 0.00065 : 0.0005) : 0.00035;
+        const maxAdj = isOnlineLatency && this.autoSync ? 0.004 : 0.0028;
+        const adj = Math.max(-maxAdj, Math.min(maxAdj, this.filteredErrorMs * slope));
         targetRate = 1.0 + adj;
         this.status = Math.abs(syncErrorMs) <= 12 ? 'synced' : 'syncing';
       }
@@ -485,7 +507,7 @@ export class SyncPlayerEngine {
       let workletReady = false;
       if (window.isSecureContext && ctx.audioWorklet) {
         try {
-          await ctx.audioWorklet.addModule('/js/player-worklet.js');
+          await ctx.audioWorklet.addModule('/js/player-worklet.js?v=25');
           const worklet = new AudioWorkletNode(ctx, 'wavejam-player-processor', {
             numberOfInputs: 0,
             numberOfOutputs: 1,
@@ -863,13 +885,13 @@ export class SyncPlayerEngine {
     }
   }
 
-  resyncNow() {
+  resyncNow(manual = true) {
     if (!this.enabled) return;
-    this._updateAudioEpoch(false);
+    this._updateAudioEpoch(Boolean(manual));
     if (this.useWorklet && this.playNode?.port) {
-      this.playNode.port.postMessage({ type: 'resync' });
+      this.playNode.port.postMessage({ type: 'resync', manual: Boolean(manual) });
     } else if (this.scheduledEngine) {
-      this.scheduledEngine.resyncNow();
+      this.scheduledEngine.resyncNow(Boolean(manual));
     }
   }
 
@@ -880,8 +902,9 @@ export class SyncPlayerEngine {
       if (!this.enabled || !this.autoSync) return;
       this._updateAudioEpoch(false);
       const err = Math.abs(this.latestStats?.syncErrorMs || 0);
-      if (err >= 6.5 && this.latestStats?.status !== 'waiting') {
-        this.resyncNow();
+      const auditLimitMs = this.targetLatencyMs >= 150 ? 28 : 6.5;
+      if (err >= auditLimitMs && this.latestStats?.status !== 'waiting') {
+        this.resyncNow(false);
       }
     }, 1000);
   }

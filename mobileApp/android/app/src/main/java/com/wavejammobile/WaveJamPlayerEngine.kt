@@ -111,6 +111,7 @@ class WaveJamPlayerEngine(
     activeClockSync = nextClock
   }
   @Volatile var autoResyncRequested: Boolean = false
+  @Volatile var manualResyncRequested: Boolean = false
   @Volatile var autoResyncCount: Int = 0
   @Volatile var lastResyncAtMs: Long = 0L
   @Volatile var offlineDirectSync: Boolean = false
@@ -190,12 +191,19 @@ class WaveJamPlayerEngine(
     }
   }
 
+  fun requestManualResync() {
+    if (enabledFlag.get()) {
+      manualResyncRequested = true
+    }
+  }
+
   fun resetBuffer() {
     queue.clear()
     pushGen = -1
     pushLastSeq = -1L
     autoCushionMs = 0.0
     autoResyncRequested = false
+    manualResyncRequested = false
     lastUnderrunAtMs = 0L
     if (runningFlag.get()) {
       resetRequested = true
@@ -1060,6 +1068,8 @@ class WaveJamPlayerEngine(
     latestSyncErrorMs = rawErrorMs
     latestBufferedMs = computeBufferedMs()
 
+    val doManual = manualResyncRequested
+    if (doManual) manualResyncRequested = false
     val doAudit = autoSyncEnabled && autoResyncRequested
     if (autoResyncRequested) autoResyncRequested = false
     val trimFloor = if (isOfflineLive) 0.0 else 2.0
@@ -1076,16 +1086,19 @@ class WaveJamPlayerEngine(
     }
 
     val snapThresh = when {
-      doAudit && isOfflineLive -> 4.5
-      !isOfflineDirect && doAudit -> 18.0
-      doAudit -> 6.5
-      autoSyncEnabled && isOfflineLive -> 10.0
-      !isOfflineDirect && autoSyncEnabled -> 24.0
-      autoSyncEnabled -> 14.0
-      !isOfflineDirect -> 32.0
+      doManual -> if (isOfflineLive) 4.5 else 6.0
+      !isOfflineDirect -> 55.0
+      doAudit -> if (isOfflineLive) 4.5 else 6.5
+      autoSyncEnabled -> if (isOfflineLive) 10.0 else 14.0
       else -> 22.0
     }
+    val negSnapThresh = when {
+      doManual -> if (isOfflineLive) 4.5 else 6.0
+      !isOfflineDirect -> 65.0
+      else -> snapThresh
+    }
     val snapLeadMin = when {
+      doManual -> if (isOfflineLive) 4.0 else 8.0
       !isOfflineDirect -> 42.0
       doAudit -> if (isOfflineLive) 4.0 else 10.0
       else -> 14.0
@@ -1112,7 +1125,7 @@ class WaveJamPlayerEngine(
             lateStreaks = 0
             latestSyncErrorMs = 0.0
             latestStatus = "synced"
-            if (autoSyncEnabled) {
+            if (doManual || autoSyncEnabled) {
               autoResyncCount++
               lastResyncAtMs = System.currentTimeMillis()
             }
@@ -1136,7 +1149,7 @@ class WaveJamPlayerEngine(
         }
         filteredErrorMs = rawErrorMs.coerceAtMost(22.0)
       }
-    } else if (rawErrorMs < -snapThresh) {
+    } else if (rawErrorMs < -negSnapThresh) {
       if (rawErrorMs < -450.0) {
         // Large offset jump (e.g. reconnect / clock rebase): re-anchor smoothly instead of stalling
         fillDecayingSilence(outL, outR, 0, blockFrames)
@@ -1145,13 +1158,13 @@ class WaveJamPlayerEngine(
         fadeSamplesRemaining = fadeTotalSamples
         latestSyncErrorMs = 0.0
         latestStatus = "syncing"
-        if (autoSyncEnabled) {
+        if (doManual || autoSyncEnabled) {
           autoResyncCount++
           lastResyncAtMs = System.currentTimeMillis()
         }
         return
       }
-      // Playing slightly early: fade cleanly to silence and hold exact delta
+      // Playing early beyond hold limit: fade cleanly to silence and hold exact delta
       val rawHold = ((-rawErrorMs * trackSampleRate) / 1000.0).roundToInt()
       val alignedBlocks = ((rawHold + blockFrames / 2) / blockFrames).coerceAtLeast(1)
       holdFramesRemaining = ((alignedBlocks - 1) * blockFrames).coerceAtLeast(0).coerceAtMost(trackSampleRate / 2)
@@ -1163,7 +1176,7 @@ class WaveJamPlayerEngine(
       lateStreaks = 0
       latestSyncErrorMs = 0.0
       latestStatus = "synced"
-      if (autoSyncEnabled) {
+      if (doManual || autoSyncEnabled) {
         autoResyncCount++
         lastResyncAtMs = System.currentTimeMillis()
       }
@@ -1194,19 +1207,21 @@ class WaveJamPlayerEngine(
       }
     }
 
-    val errFilterAlpha = if (isOfflineLive && autoSyncEnabled) 0.28 else if (isOfflineLive) 0.15 else 0.10
-    filteredErrorMs = filteredErrorMs * (1.0 - errFilterAlpha) + rawErrorMs.coerceIn(-22.0, 22.0) * errFilterAlpha
+    val errFilterAlpha = if (isOfflineLive && autoSyncEnabled) 0.28 else if (isOfflineLive) 0.15 else 0.12
+    filteredErrorMs = filteredErrorMs * (1.0 - errFilterAlpha) + rawErrorMs.coerceIn(-28.0, 28.0) * errFilterAlpha
     val errMag = abs(filteredErrorMs)
     val unlockThresh = when {
       isOfflineLive && autoSyncEnabled -> 0.25
       isOfflineLive -> 1.0
-      autoSyncEnabled -> 2.2
+      !isOfflineDirect -> if (autoSyncEnabled) 1.2 else 3.2
+      autoSyncEnabled -> 2.0
       else -> 4.2
     }
     val lockThresh = when {
       isOfflineLive && autoSyncEnabled -> 0.08
       isOfflineLive -> 0.3
-      autoSyncEnabled -> 0.9
+      !isOfflineDirect -> if (autoSyncEnabled) 0.45 else 1.6
+      autoSyncEnabled -> 0.8
       else -> 2.0
     }
     if (pitchLocked) {
@@ -1220,14 +1235,19 @@ class WaveJamPlayerEngine(
       1.0
     } else {
       latestStatus = if (abs(rawErrorMs) <= 12.0) "synced" else "syncing"
-      // Strictly inaudible micro-drift trim (pulls 1-3ms error down inside <700ms without audible pitch shift)
+      // Strictly inaudible micro-drift trim (pulls drift down inside <2.5s without audio breakage)
       val pllSlope = when {
         isOfflineLive && autoSyncEnabled -> 0.0025
         isOfflineLive -> 0.0005
-        autoSyncEnabled -> 0.00045
+        !isOfflineDirect && autoSyncEnabled -> 0.00065
+        autoSyncEnabled -> 0.0005
         else -> 0.00035
       }
-      val maxAdj = if (isOfflineLive && autoSyncEnabled) 0.0045 else 0.0028
+      val maxAdj = when {
+        isOfflineLive && autoSyncEnabled -> 0.0045
+        !isOfflineDirect && autoSyncEnabled -> 0.0040
+        else -> 0.0028
+      }
       val adj = (filteredErrorMs * pllSlope).coerceIn(-maxAdj, maxAdj)
       1.0 + adj
     }

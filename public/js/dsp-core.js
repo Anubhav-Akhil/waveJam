@@ -408,6 +408,7 @@ export class SyncAudioEngine {
     this.autoSync = false;
     this.resyncCount = 0;
     this._resyncRequested = false;
+    this._manualResyncRequested = false;
   }
 
   _allocateBuffer(sampleRate) {
@@ -497,8 +498,12 @@ export class SyncAudioEngine {
     }
   }
 
-  resyncNow() {
-    this._resyncRequested = true;
+  resyncNow(manual = true) {
+    if (manual) {
+      this._manualResyncRequested = true;
+    } else {
+      this._resyncRequested = true;
+    }
   }
 
   pushPacket(packet, nowServerMs) {
@@ -756,11 +761,26 @@ export class SyncAudioEngine {
     const rawErrorMs = nowServerMs - scheduledReadServerMs;
     this.syncErrorMs = rawErrorMs;
 
-    // Snap immediately with crossfade when drift exceeds limit (tighter when Auto Sync requests real-time correction)
+    // Explicit manual Resync always snaps tightly; periodic Auto Sync uses smooth inaudible PLL on Online links (<55ms)
+    const doManual = this._manualResyncRequested;
+    this._manualResyncRequested = false;
     const wantAutoSnap = this.autoSync && this._resyncRequested;
     this._resyncRequested = false;
-    const snapThresholdMs = wantAutoSnap ? 6.5 : this.autoSync ? 14 : 22;
-    const minSafeSnapFrames = Math.max(128, Math.round((wantAutoSnap ? 0.008 : 0.022) * this.sourceSampleRate));
+    const snapThresholdMs = doManual
+      ? 6.0
+      : isOnlineLatency
+        ? (this.autoSync ? 28 : 22)
+        : wantAutoSnap
+          ? 6.5
+          : this.autoSync
+            ? 14
+            : 22;
+    const negSnapThresholdMs = doManual
+      ? 6.0
+      : isOnlineLatency
+        ? 65
+        : snapThresholdMs;
+    const minSafeSnapFrames = Math.max(128, Math.round((doManual || wantAutoSnap ? 0.008 : 0.022) * this.sourceSampleRate));
     let effectiveRawErrorMs = rawErrorMs;
     if (rawErrorMs > snapThresholdMs) {
       const idealQueuedFrames = ((this.writePosServerMs - nowServerMs) / 1000) * this.sourceSampleRate;
@@ -784,7 +804,7 @@ export class SyncAudioEngine {
         }
         effectiveRawErrorMs = Math.min(20, rawErrorMs);
       }
-    } else if (rawErrorMs < -snapThresholdMs) {
+    } else if (rawErrorMs < -negSnapThresholdMs) {
       this.lateStreaks = 0;
       this.holdOutputFrames = Math.round((-rawErrorMs / 1000) * this.outputSampleRate);
       this.fadeSamplesRemaining = this.fadeTotalSamples;
@@ -809,13 +829,13 @@ export class SyncAudioEngine {
     }
 
     // Smooth error with low-pass EMA + tight hysteresis deadband.
-    // Clamp micro-tracking speed trim to ±0.28% (<5 cents) so playback never sounds slow or distorted.
-    this.filteredErrorMs = this.filteredErrorMs * 0.90 + effectiveRawErrorMs * 0.10;
+    // Clamp micro-tracking speed trim cleanly so drift pulls back inside <2.5s without audible pitch artifacts.
+    this.filteredErrorMs = this.filteredErrorMs * 0.88 + Math.max(-28, Math.min(28, effectiveRawErrorMs)) * 0.12;
     const errMag = Math.abs(this.filteredErrorMs);
     let targetRatio = 1.0;
 
-    const unlockLimit = this.autoSync ? 2.0 : 4.2;
-    const lockLimit = this.autoSync ? 0.8 : 2.0;
+    const unlockLimit = isOnlineLatency ? (this.autoSync ? 1.2 : 3.2) : (this.autoSync ? 2.0 : 4.2);
+    const lockLimit = isOnlineLatency ? (this.autoSync ? 0.45 : 1.6) : (this.autoSync ? 0.8 : 2.0);
     if (this.pitchLocked) {
       if (errMag > unlockLimit) {
         this.pitchLocked = false;
@@ -828,8 +848,9 @@ export class SyncAudioEngine {
       targetRatio = 1.0;
       this.status = 'synced';
     } else {
-      const slope = this.autoSync ? 0.0005 : 0.00035;
-      const adj = Math.max(-0.0028, Math.min(0.0028, this.filteredErrorMs * slope));
+      const slope = this.autoSync ? (isOnlineLatency ? 0.00065 : 0.0005) : 0.00035;
+      const maxAdj = isOnlineLatency && this.autoSync ? 0.004 : 0.0028;
+      const adj = Math.max(-maxAdj, Math.min(maxAdj, this.filteredErrorMs * slope));
       targetRatio = 1.0 + adj;
       this.status = Math.abs(rawErrorMs) <= 12 ? 'synced' : 'syncing';
     }
@@ -847,6 +868,14 @@ export class SyncAudioEngine {
     for (let i = 0; i < outLen; i++) {
       if (this.readPos >= maxReadable) {
         this._fillDecayingSilence(outL, outR, i);
+        if (!this.underrunHysteresis && i >= Math.floor(outLen * 0.5)) {
+          this.fadeSamplesRemaining = Math.min(this.fadeTotalSamples, 64);
+          const sinceLastMs = this.engineSampleMs - this.lastUnderrunAtSampleMs;
+          this._bumpCushion(sinceLastMs <= 3000 ? 12 : 8);
+          this.lastUnderrunAtSampleMs = this.engineSampleMs;
+          this.status = 'synced';
+          return;
+        }
         this.fadeSamplesRemaining = this.fadeTotalSamples;
         if (!this.underrunHysteresis) {
           const sinceLastMs = this.engineSampleMs - this.lastUnderrunAtSampleMs;

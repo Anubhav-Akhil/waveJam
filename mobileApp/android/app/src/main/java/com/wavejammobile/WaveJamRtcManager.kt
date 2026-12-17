@@ -49,6 +49,7 @@ class WaveJamRtcManager(
     @Volatile var dcOpen: Boolean = false
     @Volatile var remoteDescSet: Boolean = false
     val iceQueue = ArrayList<IceCandidate>(16)
+    @Volatile var iceHealthy: Boolean = true
     @Volatile var p2pRttMs: Double? = null
     @Volatile var closed: Boolean = false
     var retryFuture: ScheduledFuture<*>? = null
@@ -212,7 +213,7 @@ class WaveJamRtcManager(
     if (factoryFailed || role != "host" || !isOnlineMode) return true
     for (id in listenerIds) {
       val entry = peers[id]
-      if (entry == null || entry.closed || !entry.dcOpen || entry.dc == null) return true
+      if (entry == null || entry.closed || !entry.dcOpen || !entry.iceHealthy || entry.dc == null) return true
     }
     return false
   }
@@ -220,7 +221,7 @@ class WaveJamRtcManager(
   fun isListenerP2pOpen(): Boolean {
     if (role != "listener" || !isOnlineMode) return false
     for (entry in peers.values) {
-      if (!entry.closed && entry.dcOpen && entry.dc != null) {
+      if (!entry.closed && entry.dcOpen && entry.iceHealthy && entry.dc != null) {
         return true
       }
     }
@@ -232,7 +233,7 @@ class WaveJamRtcManager(
     var minRtt = Double.POSITIVE_INFINITY
     for (id in listenerIds) {
       val entry = peers[id] ?: return null
-      if (entry.closed || !entry.dcOpen || entry.dc == null) return null
+      if (entry.closed || !entry.dcOpen || !entry.iceHealthy || entry.dc == null) return null
       val rtt = entry.p2pRttMs
       if (rtt != null && rtt.isFinite() && rtt >= 0.0 && rtt < minRtt) {
         minRtt = rtt
@@ -457,19 +458,24 @@ class WaveJamRtcManager(
       override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
         val entry = entryProvider() ?: return
         if (entry.closed) return
-        if (
-          newState == PeerConnection.IceConnectionState.FAILED ||
-          newState == PeerConnection.IceConnectionState.CLOSED ||
-          newState == PeerConnection.IceConnectionState.DISCONNECTED
-        ) {
-          executor.execute {
-            if (entry.closed) return@execute
-            if (role == "host" && newState == PeerConnection.IceConnectionState.FAILED) {
+        val healthy =
+          newState != PeerConnection.IceConnectionState.DISCONNECTED &&
+          newState != PeerConnection.IceConnectionState.FAILED &&
+          newState != PeerConnection.IceConnectionState.CLOSED
+        executor.execute {
+          if (entry.closed) return@execute
+          val changed = entry.iceHealthy != healthy
+          entry.iceHealthy = healthy
+          if (role == "host") {
+            if (changed) onHostPeerStatsChange()
+            if (newState == PeerConnection.IceConnectionState.FAILED) {
               scheduleHostRetry(peerId, entry)
-            } else if (role == "listener") {
-              entry.dcOpen = false
-              emitListenerP2pStateIfChanged()
             }
+          } else if (role == "listener") {
+            if (!healthy && (newState == PeerConnection.IceConnectionState.FAILED || newState == PeerConnection.IceConnectionState.CLOSED)) {
+              entry.dcOpen = false
+            }
+            emitListenerP2pStateIfChanged()
           }
         }
       }
@@ -477,19 +483,24 @@ class WaveJamRtcManager(
       override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
         val entry = entryProvider() ?: return
         if (entry.closed) return
-        if (
-          newState == PeerConnection.PeerConnectionState.FAILED ||
-          newState == PeerConnection.PeerConnectionState.CLOSED ||
-          newState == PeerConnection.PeerConnectionState.DISCONNECTED
-        ) {
-          executor.execute {
-            if (entry.closed) return@execute
-            if (role == "host" && newState == PeerConnection.PeerConnectionState.FAILED) {
+        val healthy =
+          newState != PeerConnection.PeerConnectionState.DISCONNECTED &&
+          newState != PeerConnection.PeerConnectionState.FAILED &&
+          newState != PeerConnection.PeerConnectionState.CLOSED
+        executor.execute {
+          if (entry.closed) return@execute
+          val changed = entry.iceHealthy != healthy
+          entry.iceHealthy = healthy
+          if (role == "host") {
+            if (changed) onHostPeerStatsChange()
+            if (newState == PeerConnection.PeerConnectionState.FAILED) {
               scheduleHostRetry(peerId, entry)
-            } else if (role == "listener") {
-              entry.dcOpen = false
-              emitListenerP2pStateIfChanged()
             }
+          } else if (role == "listener") {
+            if (!healthy && (newState == PeerConnection.PeerConnectionState.FAILED || newState == PeerConnection.PeerConnectionState.CLOSED)) {
+              entry.dcOpen = false
+            }
+            emitListenerP2pStateIfChanged()
           }
         }
       }
