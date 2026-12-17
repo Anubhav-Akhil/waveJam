@@ -495,33 +495,6 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   }
 
   @ReactMethod
-  fun calibrateAcousticSync(promise: Promise) {
-    val activity = reactCtx.currentActivity
-    if (activity == null) {
-      promise.reject("NO_ACTIVITY", "App UI is not active.")
-      return
-    }
-    ensurePermissions(activity) { granted ->
-      if (!granted) {
-        promise.reject("PERMISSION_DENIED", "Microphone permission is required for Mic Align.")
-        return@ensurePermissions
-      }
-      coordinator.calibrateAcousticSync { res ->
-        res.onSuccess { aligned ->
-          val map = Arguments.createMap()
-          map.putInt("trimMs", aligned.trimMs)
-          map.putDouble("measuredDiffMs", aligned.measuredDiffMs)
-          map.putInt("confidencePct", aligned.confidencePct)
-          map.putString("message", aligned.message)
-          promise.resolve(map)
-        }.onFailure { err ->
-          promise.reject("CALIBRATE_FAILED", err.localizedMessage ?: "Acoustic alignment failed.")
-        }
-      }
-    }
-  }
-
-  @ReactMethod
   fun sendChat(text: String) {
     val clean = text.trim()
     if (clean.isEmpty()) return

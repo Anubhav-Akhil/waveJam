@@ -401,7 +401,7 @@ class WaveJamCaptureService : Service() {
     val chunkFrames = when {
       isOfflineSystem -> 192 // 4ms aligned with Android FastMixer burst for glitch-free audio
       isOfflineLive -> 480   // 10ms over LAN/Hotspot mic
-      else -> 1920           // 40ms Online (25 pkt/s cuts Cloudflare WebSocket jitter)
+      else -> 960            // 20ms Online (~990 B ADPCM fits inside 1 unfragmented cellular UDP packet)
     }
     val readBuf = ShortArray(chunkFrames * channels)
     val stereoInterleaved = ShortArray(chunkFrames * 2)

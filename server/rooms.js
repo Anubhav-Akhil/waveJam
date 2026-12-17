@@ -825,7 +825,7 @@ export class RoomManager {
 
     const now = Date.now();
     const baseMs = Number.isFinite(room.baseTargetLatencyMs) ? room.baseTargetLatencyMs : room.targetLatencyMs;
-    const cushionMs = clampNumber(msg.cushionMs, 0, baseMs >= 150 ? 480 : 120, 0);
+    const cushionMs = clampNumber(msg.cushionMs, 0, baseMs >= 150 ? 240 : 120, 0);
     if (typeof msg.p2pActive === 'boolean') {
       meta.p2pActive = msg.p2pActive;
     }
@@ -870,9 +870,9 @@ export class RoomManager {
 
     if (activeReceivers === 0) return;
 
-    const maxLift = isOnlineBase ? 480 : 110;
-    const minNeededForLift = isOnlineBase ? 24 : 8;
-    const minLiftIntervalMs = isOnlineBase ? 1800 : 800;
+    const maxLift = isOnlineBase ? 240 : 110;
+    const minNeededForLift = isOnlineBase ? 18 : 8;
+    const minLiftIntervalMs = isOnlineBase ? 1500 : 800;
     const desiredLift = maxNeededCushion >= minNeededForLift ? Math.min(maxLift, Math.ceil(maxNeededCushion / 10) * 10) : 0;
     const desiredTarget = clampNumber(baseMs + desiredLift, 60, 2000, baseMs);
     const current = room.targetLatencyMs;
@@ -885,7 +885,7 @@ export class RoomManager {
     } else if (
       desiredLift === 0 &&
       current > baseMs &&
-      sinceAdjust >= (isOnlineBase ? 8000 : room.autoSync !== false ? 2000 : 6000)
+      sinceAdjust >= (isOnlineBase ? 2000 : room.autoSync !== false ? 2000 : 6000)
     ) {
       // Relax gently (-10ms steps) back to the host's base setting once every receiver has 0 cushion
       nextTarget = Math.max(baseMs, current - 10);

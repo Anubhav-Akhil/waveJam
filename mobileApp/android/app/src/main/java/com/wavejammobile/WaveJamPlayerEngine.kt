@@ -42,12 +42,6 @@ class WaveJamPlayerEngine(
     const val ULTRA_LOW_BLOCK_FRAMES = 192 // 4ms @ 48kHz (matches FastMixer burst & capture chunks cleanly)
   }
 
-  data class RefChunk(
-    val sampleRate: Int,
-    val captureServerMs: Double,
-    val mono: FloatArray,
-  )
-
   private val queue = ConcurrentLinkedDeque<JamProtocol.DecodedPacket>()
   private val enabledFlag = AtomicBoolean(false)
   private val runningFlag = AtomicBoolean(false)
@@ -92,17 +86,6 @@ class WaveJamPlayerEngine(
   @Volatile var latestEffectiveOffsetMs: Double = 0.0
   @Volatile var latestHwDelayMs: Double = 0.0
   @Volatile var activeOutputEngine: String = "AAudio"
-  @Volatile var calibrationMute: Boolean = false
-  @Volatile var refRecordingEnabled: Boolean = false
-
-  private val refLock = Any()
-  private val refChunks = ArrayDeque<RefChunk>()
-  @Volatile private var pendingChirp48k: FloatArray? = null
-  private var activeChirp48k: FloatArray? = null
-  private var activeChirpPos: Int = 0
-  private var playingChirpNow: Boolean = false
-  @Volatile private var pendingChirpCallback: ((Double) -> Unit)? = null
-  private var activeChirpCallback: ((Double) -> Unit)? = null
   @Volatile var autoSyncEnabled: Boolean = true
   @Volatile var p2pTransportActive: Boolean = false
   @Volatile private var activeClockSync: ClockSyncClient = clockSync
@@ -132,7 +115,11 @@ class WaveJamPlayerEngine(
   private var lastStatsReportMs: Long = 0L
   private var lastLevelsReportMs: Long = 0L
   private var fadeSamplesRemaining: Int = 0
+  private var fadeDenomSamples: Int = 240
   private val fadeTotalSamples: Int = 240
+  private var crossfadeBlend: Boolean = false
+  private var crossfadeFromL: Float = 0f
+  private var crossfadeFromR: Float = 0f
   private var holdFramesRemaining: Int = 0
   private var autoCushionMs: Double = 0.0
   private var lateStreaks: Int = 0
@@ -357,56 +344,11 @@ class WaveJamPlayerEngine(
       }
       if (pkt.seq <= pushLastSeq) return
       pushLastSeq = pkt.seq
-      if (refRecordingEnabled) {
-        recordRefChunk(pkt)
-      }
       queue.addLast(pkt)
       while (queue.size > 140) {
         queue.pollFirst()
       }
     }
-  }
-
-  private fun recordRefChunk(pkt: JamProtocol.DecodedPacket) {
-    if (pkt.frameCount <= 0 || pkt.sampleRate <= 0) return
-    val ratio = max(1.0, pkt.sampleRate.toDouble() / 16000.0)
-    val outLen = max(1, (pkt.frameCount / ratio).toInt())
-    val mono = FloatArray(outLen)
-    for (i in 0 until outLen) {
-      val s0 = floor(i * ratio).toInt().coerceIn(0, pkt.frameCount - 1)
-      val s1 = min(pkt.frameCount, floor((i + 1) * ratio).toInt().coerceAtLeast(s0 + 1))
-      var acc = 0f
-      var cnt = 0
-      for (k in s0 until s1) {
-        val m = if (pkt.right !== pkt.left) 0.5f * (pkt.left[k] + pkt.right[k]) else pkt.left[k]
-        acc += m
-        cnt++
-      }
-      mono[i] = if (cnt > 0) acc / cnt else 0f
-    }
-    synchronized(refLock) {
-      refChunks.addLast(RefChunk(16000, pkt.captureServerTimeMs, mono))
-      while (refChunks.size > 320) {
-        refChunks.removeFirst()
-      }
-    }
-  }
-
-  fun clearRefChunks() {
-    synchronized(refLock) {
-      refChunks.clear()
-    }
-  }
-
-  fun snapshotRefChunks(): List<RefChunk> {
-    synchronized(refLock) {
-      return refChunks.toList()
-    }
-  }
-
-  fun queueCalibrationChirp(chirp48k: FloatArray, onPlayedAt: (Double) -> Unit) {
-    pendingChirpCallback = onPlayedAt
-    pendingChirp48k = chirp48k
   }
 
   private fun startAudioThread() {
@@ -567,11 +509,7 @@ class WaveJamPlayerEngine(
       highShelf.configureHighShelf(fs, 5500.0, eqTrebleDb.toDouble())
       eqDirty = false
     }
-    val effGain = when {
-      playingChirpNow -> 0.55f
-      muted || calibrationMute -> 0f
-      else -> volume * masterVolume
-    }
+    val effGain = if (muted) 0f else volume * masterVolume
     var blockPeak = 0f
     for (i in 0 until blockFrames) {
       var l = floatL[i] * effGain
@@ -789,39 +727,6 @@ class WaveJamPlayerEngine(
     outL.fill(0f)
     outR.fill(0f)
 
-    // Inject acoustic calibration chirp when scheduled by WaveJamAcousticAligner
-    val queuedChirp = pendingChirp48k
-    if (queuedChirp != null) {
-      pendingChirp48k = null
-      activeChirp48k = queuedChirp
-      activeChirpPos = 0
-      activeChirpCallback = pendingChirpCallback
-      pendingChirpCallback = null
-    }
-    val ac = activeChirp48k
-    if (ac != null) {
-      playingChirpNow = true
-      if (activeChirpPos == 0) {
-        activeChirpCallback?.invoke(speakerOutServerMs)
-        activeChirpCallback = null
-      }
-      val toCopy = min(blockFrames, ac.size - activeChirpPos)
-      for (i in 0 until toCopy) {
-        val s = ac[activeChirpPos + i]
-        outL[i] = s
-        outR[i] = s
-      }
-      activeChirpPos += toCopy
-      if (activeChirpPos >= ac.size) {
-        activeChirp48k = null
-      }
-      latestBufferedMs = computeBufferedMs()
-      latestSyncErrorMs = 0.0
-      latestStatus = "syncing"
-      return
-    }
-    playingChirpNow = false
-
     if (resetRequested) {
       resetRequested = false
       currPacket = null
@@ -922,8 +827,8 @@ class WaveJamPlayerEngine(
     val maxAutoCushion = when {
       isOfflineLive -> 45.0
       isOfflineDirect -> 55.0
-      p2pTransportActive -> 180.0
-      else -> 480.0
+      p2pTransportActive -> 120.0
+      else -> 240.0
     }
     val requestedOffsetMs = when {
       isOfflineLive -> max(0.0, 9.5 + targetLatencyMs + deviceTrimMs)
@@ -952,8 +857,8 @@ class WaveJamPlayerEngine(
       val minResumeMs = when {
         isOfflineLive -> if (wasUnderrun) min(22.0, max(8.0, requestedOffsetMs * 0.42) + autoCushionMs * 0.25) else 4.0
         isOfflineDirect -> min(45.0, 20.0 + autoCushionMs * 0.15)
-        p2pTransportActive -> min(36.0, max(16.0, requestedOffsetMs * 0.12) + autoCushionMs * 0.10)
-        else -> min(48.0, max(22.0, requestedOffsetMs * 0.14) + autoCushionMs * 0.12)
+        p2pTransportActive -> min(28.0, max(12.0, requestedOffsetMs * 0.08) + autoCushionMs * 0.08)
+        else -> min(38.0, max(16.0, requestedOffsetMs * 0.10) + autoCushionMs * 0.10)
       }
       if (bufferedMs < minResumeMs) {
         fillDecayingSilence(outL, outR, 0, blockFrames)
@@ -1057,6 +962,8 @@ class WaveJamPlayerEngine(
       speedRatio = 1.0
       filteredErrorMs = 0.0
       lateStreaks = 0
+      crossfadeBlend = false
+      fadeDenomSamples = fadeTotalSamples
       fadeSamplesRemaining = fadeTotalSamples
     }
 
@@ -1087,19 +994,19 @@ class WaveJamPlayerEngine(
 
     val snapThresh = when {
       doManual -> if (isOfflineLive) 4.5 else 6.0
-      !isOfflineDirect -> 55.0
+      !isOfflineDirect -> if (autoSyncEnabled) (if (doAudit) 8.0 else 10.0) else 22.0
       doAudit -> if (isOfflineLive) 4.5 else 6.5
       autoSyncEnabled -> if (isOfflineLive) 10.0 else 14.0
       else -> 22.0
     }
     val negSnapThresh = when {
       doManual -> if (isOfflineLive) 4.5 else 6.0
-      !isOfflineDirect -> 65.0
+      !isOfflineDirect -> 40.0
       else -> snapThresh
     }
     val snapLeadMin = when {
       doManual -> if (isOfflineLive) 4.0 else 8.0
-      !isOfflineDirect -> 42.0
+      !isOfflineDirect -> if (autoSyncEnabled) 12.0 else 24.0
       doAudit -> if (isOfflineLive) 4.0 else 10.0
       else -> 14.0
     }
@@ -1118,7 +1025,11 @@ class WaveJamPlayerEngine(
             val safeCap = max(0.0, (targetPkt.frameCount - 16).toDouble())
             currPos = max(0.0, (desiredCaptureMs - targetPkt.captureServerTimeMs) * targetPkt.sampleRate / 1000.0)
             currPos = min(safeCap, currPos)
-            fadeSamplesRemaining = if (isOfflineLive) 48 else fadeTotalSamples
+            crossfadeFromL = lastOutL
+            crossfadeFromR = lastOutR
+            crossfadeBlend = true
+            fadeDenomSamples = 64
+            fadeSamplesRemaining = 64
             filteredErrorMs = 0.0
             speedRatio = 1.0
             pitchLocked = true
@@ -1135,19 +1046,25 @@ class WaveJamPlayerEngine(
           targetPkt = queue.pollFirst()
         }
       } else {
-        lateStreaks++
-        if (lateStreaks >= 24 && autoCushionMs < maxAutoCushion) {
-          val bump = when {
-            isOfflineLive -> 6.0
-            isOfflineDirect -> 8.0
-            else -> 12.0
-          }
-          autoCushionMs = min(maxAutoCushion, autoCushionMs + bump)
-          lastUnderrunAtMs = System.currentTimeMillis()
+        if (!isOfflineDirect && autoSyncEnabled && autoCushionMs > 0.0) {
+          // Excess cushion blocked catching up -> trim softly so desiredCaptureMs returns toward stream
+          autoCushionMs = max(0.0, autoCushionMs - 4.0)
           latestAutoCushionMs = autoCushionMs
-          lateStreaks = 0
+        } else {
+          lateStreaks++
+          if (lateStreaks >= 24 && autoCushionMs < maxAutoCushion) {
+            val bump = when {
+              isOfflineLive -> 6.0
+              isOfflineDirect -> 8.0
+              else -> 12.0
+            }
+            autoCushionMs = min(maxAutoCushion, autoCushionMs + bump)
+            lastUnderrunAtMs = System.currentTimeMillis()
+            latestAutoCushionMs = autoCushionMs
+            lateStreaks = 0
+          }
         }
-        filteredErrorMs = rawErrorMs.coerceAtMost(22.0)
+        filteredErrorMs = rawErrorMs.coerceAtMost(28.0)
       }
     } else if (rawErrorMs < -negSnapThresh) {
       if (rawErrorMs < -450.0) {
@@ -1155,6 +1072,8 @@ class WaveJamPlayerEngine(
         fillDecayingSilence(outL, outR, 0, blockFrames)
         currPacket = null
         wasUnderrun = true
+        crossfadeBlend = false
+        fadeDenomSamples = fadeTotalSamples
         fadeSamplesRemaining = fadeTotalSamples
         latestSyncErrorMs = 0.0
         latestStatus = "syncing"
@@ -1169,7 +1088,9 @@ class WaveJamPlayerEngine(
       val alignedBlocks = ((rawHold + blockFrames / 2) / blockFrames).coerceAtLeast(1)
       holdFramesRemaining = ((alignedBlocks - 1) * blockFrames).coerceAtLeast(0).coerceAtMost(trackSampleRate / 2)
       fillDecayingSilence(outL, outR, 0, blockFrames)
-      fadeSamplesRemaining = if (isOfflineLive) 48 else fadeTotalSamples
+      crossfadeBlend = false
+      fadeDenomSamples = if (isOfflineLive) 48 else fadeTotalSamples
+      fadeSamplesRemaining = fadeDenomSamples
       filteredErrorMs = 0.0
       speedRatio = 1.0
       pitchLocked = true
@@ -1184,20 +1105,20 @@ class WaveJamPlayerEngine(
     } else {
       lateStreaks = 0
       if (autoCushionMs > 0.0) {
-        val canDecayNow = isOfflineDirect || (System.currentTimeMillis() - lastUnderrunAtMs >= 7500L)
+        val canDecayNow = System.currentTimeMillis() - lastUnderrunAtMs >= 1500L
         if (canDecayNow) {
           val tail = queue.peekLast()
           val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else playedServerTimeMs
           val recoveryThreshold = when {
             isOfflineLive -> 1.5
             isOfflineDirect -> 5.0
-            else -> 50.0
+            else -> 28.0
           }
-          val minBufOk = isOfflineDirect || latestBufferedMs > 65.0
+          val minBufOk = isOfflineDirect || latestBufferedMs > 38.0
           val decayStep = when {
             isOfflineLive -> 0.08
             isOfflineDirect -> 0.05
-            else -> 0.004
+            else -> 0.045
           }
           if (minBufOk && tailEndMs - desiredCaptureMs > recoveryThreshold) {
             autoCushionMs = max(0.0, autoCushionMs - decayStep)
@@ -1207,22 +1128,22 @@ class WaveJamPlayerEngine(
       }
     }
 
-    val errFilterAlpha = if (isOfflineLive && autoSyncEnabled) 0.28 else if (isOfflineLive) 0.15 else 0.12
-    filteredErrorMs = filteredErrorMs * (1.0 - errFilterAlpha) + rawErrorMs.coerceIn(-28.0, 28.0) * errFilterAlpha
+    val errFilterAlpha = if (isOfflineLive && autoSyncEnabled) 0.28 else if (isOfflineLive) 0.15 else 0.15
+    filteredErrorMs = filteredErrorMs * (1.0 - errFilterAlpha) + rawErrorMs.coerceIn(-35.0, 35.0) * errFilterAlpha
     val errMag = abs(filteredErrorMs)
     val unlockThresh = when {
       isOfflineLive && autoSyncEnabled -> 0.25
       isOfflineLive -> 1.0
-      !isOfflineDirect -> if (autoSyncEnabled) 1.2 else 3.2
-      autoSyncEnabled -> 2.0
-      else -> 4.2
+      !isOfflineDirect -> if (autoSyncEnabled) 1.0 else 3.0
+      autoSyncEnabled -> 1.5
+      else -> 4.0
     }
     val lockThresh = when {
       isOfflineLive && autoSyncEnabled -> 0.08
       isOfflineLive -> 0.3
-      !isOfflineDirect -> if (autoSyncEnabled) 0.45 else 1.6
-      autoSyncEnabled -> 0.8
-      else -> 2.0
+      !isOfflineDirect -> if (autoSyncEnabled) 0.4 else 1.5
+      autoSyncEnabled -> 0.6
+      else -> 1.8
     }
     if (pitchLocked) {
       if (errMag > unlockThresh) pitchLocked = false
@@ -1234,19 +1155,19 @@ class WaveJamPlayerEngine(
       latestStatus = "synced"
       1.0
     } else {
-      latestStatus = if (abs(rawErrorMs) <= 12.0) "synced" else "syncing"
-      // Strictly inaudible micro-drift trim (pulls drift down inside <2.5s without audio breakage)
+      latestStatus = if (abs(rawErrorMs) <= 10.0) "synced" else "syncing"
+      // Smooth fast micro-drift trim pulls -1..-40ms errors into lock inside 1-2s with zero audio cuts
       val pllSlope = when {
         isOfflineLive && autoSyncEnabled -> 0.0025
         isOfflineLive -> 0.0005
-        !isOfflineDirect && autoSyncEnabled -> 0.00065
-        autoSyncEnabled -> 0.0005
-        else -> 0.00035
+        !isOfflineDirect && autoSyncEnabled -> 0.0012
+        autoSyncEnabled -> 0.0008
+        else -> 0.00045
       }
       val maxAdj = when {
         isOfflineLive && autoSyncEnabled -> 0.0045
-        !isOfflineDirect && autoSyncEnabled -> 0.0040
-        else -> 0.0028
+        autoSyncEnabled -> 0.0080
+        else -> 0.0035
       }
       val adj = (filteredErrorMs * pllSlope).coerceIn(-maxAdj, maxAdj)
       1.0 + adj
@@ -1269,7 +1190,9 @@ class WaveJamPlayerEngine(
           currPacket = null
           val minorTailMiss = (isOfflineLive && i >= (blockFrames * 7 / 10)) || (!isOfflineDirect && i >= (blockFrames / 2))
           wasUnderrun = !minorTailMiss
-          fadeSamplesRemaining = if (minorTailMiss) 72 else fadeTotalSamples
+          crossfadeBlend = false
+          fadeDenomSamples = if (minorTailMiss) 72 else fadeTotalSamples
+          fadeSamplesRemaining = fadeDenomSamples
           latestStatus = if (minorTailMiss) "synced" else "buffering"
           val nowWallMs = System.currentTimeMillis()
           val shouldBump = if (!isOfflineDirect) {
@@ -1293,8 +1216,12 @@ class WaveJamPlayerEngine(
         }
         val seqGap = if (lastSeq >= 0L && next.generation == pkt.generation) next.seq - lastSeq - 1L else 0L
         if (seqGap in 1L..2L) {
+          crossfadeBlend = false
+          fadeDenomSamples = fadeTotalSamples
           fadeSamplesRemaining = max(fadeSamplesRemaining, min(fadeTotalSamples, 128))
         } else if (seqGap in 3L..4L) {
+          crossfadeBlend = false
+          fadeDenomSamples = fadeTotalSamples
           fadeSamplesRemaining = max(fadeSamplesRemaining, min(fadeTotalSamples, 96))
         }
         pkt = next
@@ -1323,10 +1250,18 @@ class WaveJamPlayerEngine(
       var l = pkt.left[idx] + (nextL - pkt.left[idx]) * frac
       var r = pkt.right[idx] + (nextR - pkt.right[idx]) * frac
       if (fadeSamplesRemaining > 0) {
-        val fg = 1f - (fadeSamplesRemaining.toFloat() / fadeTotalSamples.toFloat())
-        l *= fg
-        r *= fg
+        val fg = 1f - (fadeSamplesRemaining.toFloat() / fadeDenomSamples.toFloat().coerceAtLeast(1f))
+        if (crossfadeBlend) {
+          l = crossfadeFromL * (1f - fg) + l * fg
+          r = crossfadeFromR * (1f - fg) + r * fg
+        } else {
+          l *= fg
+          r *= fg
+        }
         fadeSamplesRemaining--
+        if (fadeSamplesRemaining <= 0) {
+          crossfadeBlend = false
+        }
       }
       outL[i] = l
       outR[i] = r

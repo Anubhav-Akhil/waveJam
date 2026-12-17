@@ -241,7 +241,6 @@ test('Auto Sync (Every 1s) controls toggle room auto-sync and trigger immediate 
   const origCheck = WaveJamNative.checkAppUpdate;
   const origSetAutoSync = WaveJamNative.setAutoSync;
   const origResyncNow = WaveJamNative.resyncNow;
-  const origCalibrateMic = WaveJamNative.calibrateAcousticSync;
   const origEnableRecv = WaveJamNative.enableReceiverAudio;
   const origSetLatency = WaveJamNative.setHostTargetLatency;
   const origSetPref = WaveJamNative.setPref;
@@ -264,12 +263,6 @@ test('Auto Sync (Every 1s) controls toggle room auto-sync and trigger immediate 
   WaveJamNative.setHostTargetLatency = jest.fn();
   WaveJamNative.setAutoSync = jest.fn();
   WaveJamNative.resyncNow = jest.fn();
-  WaveJamNative.calibrateAcousticSync = jest.fn().mockResolvedValue({
-    trimMs: -6,
-    measuredDiffMs: 6.0,
-    confidencePct: 88,
-    message: 'Aligned speakers (-6ms trim)',
-  });
   WaveJamNative.enableReceiverAudio = jest.fn();
 
   let tree: ReactTestRenderer.ReactTestRenderer | undefined;
@@ -352,18 +345,14 @@ test('Auto Sync (Every 1s) controls toggle room auto-sync and trigger immediate 
 
     const recvToggle = tree!.root.findByProps({ testID: 'receiver-auto-sync-toggle' });
     const resyncBtn = tree!.root.findByProps({ testID: 'receiver-resync-now' });
-    const micAlignBtn = tree!.root.findByProps({ testID: 'receiver-mic-align' });
     await ReactTestRenderer.act(async () => {
       recvToggle.props.onPress();
       resyncBtn.props.onPress();
-      await micAlignBtn.props.onPress();
     });
 
     expect(WaveJamNative.setAutoSync).toHaveBeenCalledWith(false, false);
     expect(WaveJamNative.resyncNow).toHaveBeenCalledTimes(1);
-    expect(WaveJamNative.calibrateAcousticSync).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(tree!.toJSON())).toContain('Auto Sync (Every 1s)');
-    expect(JSON.stringify(tree!.toJSON())).toContain('-6ms');
   } finally {
     WaveJamNative.isAvailable = prevAvailable;
     WaveJamNative.addListener = origAddListener;
@@ -371,7 +360,6 @@ test('Auto Sync (Every 1s) controls toggle room auto-sync and trigger immediate 
     WaveJamNative.checkAppUpdate = origCheck;
     WaveJamNative.setAutoSync = origSetAutoSync;
     WaveJamNative.resyncNow = origResyncNow;
-    WaveJamNative.calibrateAcousticSync = origCalibrateMic;
     WaveJamNative.enableReceiverAudio = origEnableRecv;
     WaveJamNative.setHostTargetLatency = origSetLatency;
     WaveJamNative.setPref = origSetPref;
@@ -746,12 +734,14 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(playerSrc).toContain('freshBufferedMs < 20.0 && freshBufferedMs < minResumeMs');
   expect(playerSrc).toContain('fun updateTargetLatency');
   expect(playerSrc).toContain('fun requestManualResync()');
-  expect(playerSrc).toContain('!isOfflineDirect -> 65.0');
-  expect(playerSrc).toContain('p2pTransportActive -> 180.0');
-  expect(playerSrc).toContain('else -> 480.0');
+  expect(playerSrc).toContain('p2pTransportActive -> 120.0');
+  expect(playerSrc).toContain('else -> 240.0');
+  expect(playerSrc).toContain('crossfadeBlend = true');
+  expect(playerSrc).toContain('!isOfflineDirect -> 40.0');
   expect(playerSrc).toContain('if (doAudit && isOfflineDirect && autoCushionMs > trimFloor)');
   expect(aaudioSrc).toContain('actualRate / 45');
   expect(aaudioSrc).toContain('sampleRate / 42');
+  expect(fs.existsSync(path.join(androidJava, 'WaveJamAcousticAligner.kt'))).toBe(false);
 
   const gradleSrc = fs.readFileSync(path.join(rootDir, 'android/app/build.gradle'), 'utf8');
   const rtcMgrSrc = fs.readFileSync(path.join(androidJava, 'WaveJamRtcManager.kt'), 'utf8');

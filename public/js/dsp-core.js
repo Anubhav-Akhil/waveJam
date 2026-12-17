@@ -409,6 +409,10 @@ export class SyncAudioEngine {
     this.resyncCount = 0;
     this._resyncRequested = false;
     this._manualResyncRequested = false;
+    this.crossfadeActive = false;
+    this.crossfadeFromL = 0;
+    this.crossfadeFromR = 0;
+    this.crossfadeTotal = 64;
   }
 
   _allocateBuffer(sampleRate) {
@@ -451,7 +455,7 @@ export class SyncAudioEngine {
   }
 
   _maxCushionMs() {
-    return this.targetLatencyMs >= 150 ? 480 : 120;
+    return this.targetLatencyMs >= 150 ? 240 : 120;
   }
 
   _bumpCushion(deltaMs) {
@@ -484,9 +488,14 @@ export class SyncAudioEngine {
     if (Number.isFinite(targetLatencyMs)) {
       const nextTarget = Math.min(2500, Math.max(60, targetLatencyMs));
       const delta = nextTarget - this.targetLatencyMs;
-      // When shared room target rises to match a listener's cushion, absorb it instead of double-delaying
-      if (delta > 0 && this.autoCushionMs > 0) {
-        this.autoCushionMs = Math.max(0, this.autoCushionMs - delta);
+      if (delta > 0) {
+        const usedCushion = Math.min(this.autoCushionMs, delta);
+        this.autoCushionMs -= usedCushion;
+        if (this.initialized) {
+          this.writePosServerMs += delta - usedCushion;
+        }
+      } else if (delta < 0 && this.initialized) {
+        this.writePosServerMs += delta;
       }
       this.targetLatencyMs = nextTarget;
     }
@@ -769,7 +778,7 @@ export class SyncAudioEngine {
     const snapThresholdMs = doManual
       ? 6.0
       : isOnlineLatency
-        ? (this.autoSync ? 28 : 22)
+        ? (this.autoSync ? 10 : 22)
         : wantAutoSnap
           ? 6.5
           : this.autoSync
@@ -778,16 +787,21 @@ export class SyncAudioEngine {
     const negSnapThresholdMs = doManual
       ? 6.0
       : isOnlineLatency
-        ? 65
+        ? 40
         : snapThresholdMs;
-    const minSafeSnapFrames = Math.max(128, Math.round((doManual || wantAutoSnap ? 0.008 : 0.022) * this.sourceSampleRate));
+    const minSafeSnapFrames = Math.max(128, Math.round((doManual || this.autoSync ? 0.008 : 0.022) * this.sourceSampleRate));
     let effectiveRawErrorMs = rawErrorMs;
     if (rawErrorMs > snapThresholdMs) {
       const idealQueuedFrames = ((this.writePosServerMs - nowServerMs) / 1000) * this.sourceSampleRate;
       if (idealQueuedFrames >= minSafeSnapFrames && idealQueuedFrames < queuedFrames) {
+        const oldIdx = Math.floor(this.readPos) % this.capacity;
+        this.crossfadeFromL = Number.isFinite(this.leftBuf[oldIdx]) ? this.leftBuf[oldIdx] : this.lastOutL;
+        this.crossfadeFromR = Number.isFinite(this.rightBuf[oldIdx]) ? this.rightBuf[oldIdx] : this.lastOutR;
+        this.crossfadeActive = true;
+        this.crossfadeTotal = 64;
         this.readPos = this.writePos - idealQueuedFrames;
         queuedFrames = idealQueuedFrames;
-        this.fadeSamplesRemaining = this.fadeTotalSamples;
+        this.fadeSamplesRemaining = 64;
         this.syncErrorMs = 0;
         this.filteredErrorMs = 0;
         this.speedRatio = 1.0;
@@ -807,6 +821,7 @@ export class SyncAudioEngine {
     } else if (rawErrorMs < -negSnapThresholdMs) {
       this.lateStreaks = 0;
       this.holdOutputFrames = Math.round((-rawErrorMs / 1000) * this.outputSampleRate);
+      this.crossfadeActive = false;
       this.fadeSamplesRemaining = this.fadeTotalSamples;
       this._fillDecayingSilence(outL, outR, 0);
       this.syncErrorMs = 0;
@@ -818,24 +833,24 @@ export class SyncAudioEngine {
       return;
     } else {
       this.lateStreaks = 0;
-      const decayWaitMs = isOnlineLatency ? 7500 : 2800;
+      const decayWaitMs = isOnlineLatency ? 2200 : 2800;
       if (this.autoCushionMs > 0 && this.engineSampleMs - this.lastUnderrunAtSampleMs > decayWaitMs) {
         const headroomMs = this.writePosServerMs - nowServerMs;
-        // Return temporary local cushion smoothly once jitter settles while keeping healthy headroom
-        if (headroomMs > (isOnlineLatency ? 45 : 20) && this.bufferedMs > (isOnlineLatency ? 60 : 22)) {
-          this._decayCushion(isOnlineLatency ? 0.003 : 0.008);
+        // Return temporary cushion smoothly once network settles so buffer stays lean
+        if (headroomMs > (isOnlineLatency ? 32 : 20) && this.bufferedMs > (isOnlineLatency ? 40 : 22)) {
+          this._decayCushion(isOnlineLatency ? 0.02 : 0.008);
         }
       }
     }
 
-    // Smooth error with low-pass EMA + tight hysteresis deadband.
-    // Clamp micro-tracking speed trim cleanly so drift pulls back inside <2.5s without audible pitch artifacts.
-    this.filteredErrorMs = this.filteredErrorMs * 0.88 + Math.max(-28, Math.min(28, effectiveRawErrorMs)) * 0.12;
+    // Fast smooth PLL pulls moderate drift (-1..-40ms) back into alignment on Online while preserving crisp LAN pitch lock
+    const emaAlpha = isOnlineLatency && this.autoSync ? 0.15 : 0.10;
+    this.filteredErrorMs = this.filteredErrorMs * (1 - emaAlpha) + Math.max(-35, Math.min(35, effectiveRawErrorMs)) * emaAlpha;
     const errMag = Math.abs(this.filteredErrorMs);
     let targetRatio = 1.0;
 
-    const unlockLimit = isOnlineLatency ? (this.autoSync ? 1.2 : 3.2) : (this.autoSync ? 2.0 : 4.2);
-    const lockLimit = isOnlineLatency ? (this.autoSync ? 0.45 : 1.6) : (this.autoSync ? 0.8 : 2.0);
+    const unlockLimit = isOnlineLatency ? (this.autoSync ? 1.0 : 3.0) : (this.autoSync ? 2.0 : 4.2);
+    const lockLimit = isOnlineLatency ? (this.autoSync ? 0.4 : 1.5) : (this.autoSync ? 0.8 : 2.0);
     if (this.pitchLocked) {
       if (errMag > unlockLimit) {
         this.pitchLocked = false;
@@ -848,11 +863,11 @@ export class SyncAudioEngine {
       targetRatio = 1.0;
       this.status = 'synced';
     } else {
-      const slope = this.autoSync ? (isOnlineLatency ? 0.00065 : 0.0005) : 0.00035;
-      const maxAdj = isOnlineLatency && this.autoSync ? 0.004 : 0.0028;
+      const slope = this.autoSync ? (isOnlineLatency ? 0.0012 : 0.0008) : 0.00045;
+      const maxAdj = this.autoSync ? 0.008 : 0.0035;
       const adj = Math.max(-maxAdj, Math.min(maxAdj, this.filteredErrorMs * slope));
       targetRatio = 1.0 + adj;
-      this.status = Math.abs(rawErrorMs) <= 12 ? 'synced' : 'syncing';
+      this.status = Math.abs(rawErrorMs) <= 10 ? 'synced' : 'syncing';
     }
 
     // Slew speedRatio smoothly to prevent audible pitch jumps
@@ -896,10 +911,19 @@ export class SyncAudioEngine {
       let r = this.rightBuf[c0] + (this.rightBuf[c1] - this.rightBuf[c0]) * frac;
 
       if (this.fadeSamplesRemaining > 0) {
-        const gain = 1 - this.fadeSamplesRemaining / this.fadeTotalSamples;
-        l *= gain;
-        r *= gain;
+        const denom = this.crossfadeActive ? this.crossfadeTotal : this.fadeTotalSamples;
+        const gain = 1 - this.fadeSamplesRemaining / denom;
+        if (this.crossfadeActive) {
+          l = this.crossfadeFromL * (1 - gain) + l * gain;
+          r = this.crossfadeFromR * (1 - gain) + r * gain;
+        } else {
+          l *= gain;
+          r *= gain;
+        }
         this.fadeSamplesRemaining--;
+        if (this.fadeSamplesRemaining <= 0) {
+          this.crossfadeActive = false;
+        }
       }
 
       outL[i] = l;

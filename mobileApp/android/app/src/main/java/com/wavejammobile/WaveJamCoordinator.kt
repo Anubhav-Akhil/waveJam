@@ -1105,10 +1105,6 @@ class WaveJamCoordinator(
     }, 240L)
   }
 
-  fun calibrateAcousticSync(onResult: (Result<WaveJamAcousticAligner.AlignResult>) -> Unit) {
-    WaveJamAcousticAligner.runCalibration(player, activeClock(), onResult)
-  }
-
   fun setCodec(codecSelection: String, isOnline: Boolean = false) {
     isOnlineMode = isOnline
     player.offlineDirectSync = !isOnline

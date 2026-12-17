@@ -478,11 +478,11 @@ export class AudioCaptureEngine {
     this.captureSampleCount += frameCount;
 
     const profile = getStreamProfile(this.codec);
-    // Coalesce 16ms worklet blocks into 32ms (2x) or 48ms (3x) frames to cut WebSocket proxy jitter on Cloudflare/WAN
+    // Keep every Online packet comfortably below cellular/VPN UDP MTU (~1100 bytes) for zero IP fragmentation
     const onlineMultiple =
       profile.id === 'adpcm-eco' || profile.id === 'adpcm-low' || profile.id === 'adpcm-ultra'
-        ? 3
-        : 2;
+        ? 2
+        : 1;
     const targetMultiple = Math.max(profile.chunkMultiple || 1, onlineMultiple);
     if (targetMultiple > 1) {
       if (this._coalesceFrames === 0) {

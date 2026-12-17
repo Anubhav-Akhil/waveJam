@@ -793,10 +793,10 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/apple-touch-icon\.png\?v=22/);
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=22/);
-    assert.match(html, /\/js\/app\.js\?v=25/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=25/);
-    assert.match(appJs, /\.\/qr-scanner\.js\?v=25/);
-    assert.match(appJs, /\.\/rtc-peer\.js\?v=25/);
+    assert.match(html, /\/js\/app\.js\?v=26/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=26/);
+    assert.match(appJs, /\.\/qr-scanner\.js\?v=26/);
+    assert.match(appJs, /\.\/rtc-peer\.js\?v=26/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
     assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
@@ -1815,7 +1815,7 @@ await test('Online mode engines absorb Cloudflare WAN burst gaps (200-350ms) and
   // 1) SyncAudioEngine with online targetLatencyMs (260ms) scales autoCushion above 120ms and holds deeper recovery pre-roll
   const onlineEngine = new SyncAudioEngine(48000, 4);
   onlineEngine.setParams({ targetLatencyMs: 260, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
-  assert.equal(onlineEngine._maxCushionMs(), 480);
+  assert.equal(onlineEngine._maxCushionMs(), 240);
 
   const pktFrames = 2304; // 48ms online coalesced block @ 48kHz
   const srcL = new Float32Array(pktFrames).fill(0.25);
@@ -1916,7 +1916,7 @@ await test('Online mode engines absorb Cloudflare WAN burst gaps (200-350ms) and
 await test('Online 170ms room target lifts cleanly across RoomManager and SyncAudioEngine without re-buffering', async () => {
   const eng = new SyncAudioEngine(48000, 4);
   eng.setParams({ targetLatencyMs: 170, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
-  assert.equal(eng._maxCushionMs(), 480);
+  assert.equal(eng._maxCushionMs(), 240);
 
   const pktFrames = 1920; // 40ms online packet @ 48kHz
   const srcL = new Float32Array(pktFrames).fill(0.2);
@@ -1947,7 +1947,7 @@ await test('Online 170ms room target lifts cleanly across RoomManager and SyncAu
 
   const sched = new ScheduledAudioEngine(null, null);
   sched.setParams({ targetLatencyMs: 170, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
-  assert.equal(sched._maxCushionMs(), 480);
+  assert.equal(sched._maxCushionMs(), 240);
   sched.setParams({ targetLatencyMs: 120, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
   assert.equal(sched._maxCushionMs(), 120);
 });
