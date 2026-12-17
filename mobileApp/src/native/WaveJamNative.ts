@@ -40,7 +40,7 @@ export function parseScannedQrPayload(rawText: string): ParsedQrPayload | null {
 
 export function normalizeServerUrl(raw: string): string {
   const clean = raw.trim().replace(/\/+$/, '');
-  if (!clean) return 'https://wavejam.meanubhavakhil.workers.dev';
+  if (!clean) return 'https://wavejam.anubhavakhil.workers.dev';
   if (/^https?:\/\//i.test(clean) || /^wss?:\/\//i.test(clean)) return clean;
   if (
     /^(localhost|127\.|10\.|172\.|192\.168\.)/i.test(clean) ||
