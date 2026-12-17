@@ -8,6 +8,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import okhttp3.Dns
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -18,11 +20,18 @@ import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import javax.net.SocketFactory
 
 /**
  * Native WebSocket, clock-sync, audio capture, and audio playout coordinator shared between
@@ -36,11 +45,115 @@ class WaveJamCoordinator(
     @Volatile var shared: WaveJamCoordinator? = null
   }
 
+  private val onlineRouteCache = ConcurrentHashMap<String, Pair<InetAddress, Long>>()
+
+  private val onlineFastDns = object : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+      val resolved = Dns.SYSTEM.lookup(hostname)
+      if (resolved.size <= 1) return resolved
+
+      val now = System.currentTimeMillis()
+      val cached = onlineRouteCache[hostname]
+      if (cached != null && now - cached.second < 90_000L && resolved.contains(cached.first)) {
+        return listOf(cached.first) + resolved.filter { it != cached.first }
+      }
+
+      val v4 = resolved.filterIsInstance<Inet4Address>()
+      val v6 = resolved.filter { it !is Inet4Address }
+      val candidates = ArrayList<InetAddress>(4)
+      val maxPairs = maxOf(v4.size, v6.size)
+      for (i in 0 until maxPairs) {
+        if (i < v4.size && candidates.size < 4) candidates.add(v4[i])
+        if (i < v6.size && candidates.size < 4) candidates.add(v6[i])
+      }
+
+      val winnerRef = AtomicReference<InetAddress?>(null)
+      val latch = CountDownLatch(candidates.size)
+      val sockets = ArrayList<Socket>(candidates.size)
+      for (addr in candidates) {
+        val sock = Socket()
+        sockets.add(sock)
+        val t = Thread({
+          try {
+            sock.connect(InetSocketAddress(addr, 443), 450)
+            if (winnerRef.compareAndSet(null, addr)) {
+              onlineRouteCache[hostname] = addr to System.currentTimeMillis()
+            }
+          } catch (_: Exception) {
+          } finally {
+            try { sock.close() } catch (_: Exception) {}
+            latch.countDown()
+          }
+        }, "WaveJamRouteProbe")
+        t.isDaemon = true
+        t.start()
+      }
+      val waitDeadline = System.currentTimeMillis() + 500L
+      while (winnerRef.get() == null && latch.count > 0 && System.currentTimeMillis() < waitDeadline) {
+        try {
+          latch.await(30L, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+          break
+        }
+      }
+      for (s in sockets) {
+        try { s.close() } catch (_: Exception) {}
+      }
+
+      val winner = winnerRef.get() ?: v4.firstOrNull()
+      return if (winner != null) {
+        listOf(winner) + resolved.filter { it != winner }
+      } else {
+        resolved
+      }
+    }
+  }
+
+  private fun createLowLatencySocketFactory(base: SocketFactory = SocketFactory.getDefault()): SocketFactory {
+    return object : SocketFactory() {
+      private fun tune(s: Socket): Socket {
+        try { s.tcpNoDelay = true } catch (_: Exception) {}
+        try { s.trafficClass = 0x10 } catch (_: Exception) {}
+        return s
+      }
+      override fun createSocket(): Socket = tune(base.createSocket())
+      override fun createSocket(host: String, port: Int): Socket = tune(base.createSocket(host, port))
+      override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+        tune(base.createSocket(host, port, localHost, localPort))
+      override fun createSocket(host: InetAddress, port: Int): Socket = tune(base.createSocket(host, port))
+      override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+        tune(base.createSocket(address, port, localAddress, localPort))
+    }
+  }
+
+  private val onlineLowLatencyInterceptor = Interceptor { chain ->
+    try {
+      chain.connection()?.socket()?.let { s ->
+        try { s.tcpNoDelay = true } catch (_: Exception) {}
+        try { s.trafficClass = 0x10 } catch (_: Exception) {}
+      }
+    } catch (_: Exception) {
+    }
+    // Strip permessage-deflate so Cloudflare Workers & OkHttp avoid compression buffering on pings and audio
+    val req = chain.request().newBuilder()
+      .removeHeader("Sec-WebSocket-Extensions")
+      .build()
+    chain.proceed(req)
+  }
+
   private val client = OkHttpClient.Builder()
     .pingInterval(15, TimeUnit.SECONDS)
     .connectTimeout(12, TimeUnit.SECONDS)
     .readTimeout(0, TimeUnit.MILLISECONDS)
     .build()
+
+  private val onlineClient: OkHttpClient by lazy {
+    client.newBuilder()
+      .dns(onlineFastDns)
+      .socketFactory(createLowLatencySocketFactory())
+      .addNetworkInterceptor(onlineLowLatencyInterceptor)
+      .build()
+  }
 
   private val handler = Handler(Looper.getMainLooper())
   private val generationGen = AtomicInteger(((System.currentTimeMillis() and 0x7fffL).toInt()).coerceAtLeast(1))
@@ -148,7 +261,7 @@ class WaveJamCoordinator(
           msg.put("status", if (player.isEnabled()) player.latestStatus else "awaiting-tap")
           msg.put("autoSync", player.autoSyncEnabled)
           msg.put("resyncCount", player.autoResyncCount)
-          if (!isOnlineMode && player.isEnabled()) {
+          if (player.isEnabled()) {
             msg.put("cushionMs", player.latestAutoCushionMs)
           }
         } else {
@@ -273,6 +386,16 @@ class WaveJamCoordinator(
     }
   }
 
+  fun onUiForegroundChanged(foreground: Boolean) {
+    isUiForeground = foreground
+    clockSync.backgroundIdleMode = !foreground
+    if (foreground && isOnlineMode && ws != null) {
+      acquireRoomWifiLock()
+    } else if (!foreground && roomCode == null && !isCapturing && !player.isEnabled()) {
+      releaseRoomKeepAlive()
+    }
+  }
+
   fun connect(serverUrl: String) {
     stopOfflineUdpTransport()
     val wsUrl = toWebSocketUrl(serverUrl)
@@ -280,7 +403,12 @@ class WaveJamCoordinator(
     isOnlineMode = !offlineSocket
     player.offlineDirectSync = offlineSocket
     clockSync.lowLatencyLanMode = offlineSocket
-    if (offlineSocket) acquireRoomWifiLock() else if (roomCode == null) releaseRoomKeepAlive()
+    clockSync.backgroundIdleMode = !isUiForeground
+    if (offlineSocket || (isOnlineMode && isUiForeground)) {
+      acquireRoomWifiLock()
+    } else if (roomCode == null) {
+      releaseRoomKeepAlive()
+    }
     currentServerUrl = wsUrl
     shouldReconnect = true
     backoffMs = 1600L
@@ -328,6 +456,9 @@ class WaveJamCoordinator(
       if (wifiNet != null) {
         return client.newBuilder().socketFactory(wifiNet.socketFactory).build()
       }
+    }
+    if (wsUrl.startsWith("wss://", ignoreCase = true)) {
+      return onlineClient
     }
     return client
   }
@@ -393,6 +524,7 @@ class WaveJamCoordinator(
   }
 
   private fun handleSocketDown() {
+    onlineRouteCache.clear()
     clockSync.stop()
     handler.removeCallbacks(statsRunnable)
     handler.removeCallbacks(autoSyncAuditRunnable)
@@ -414,8 +546,18 @@ class WaveJamCoordinator(
       return
     }
     val socket = ws ?: return
-    val maxQueueBytes = if (isOnlineMode) 10 * 1024L else 48 * 1024L
-    if (socket.queueSize() > maxQueueBytes) {
+    val maxQueueBytes = when {
+      !isOnlineMode -> 48 * 1024L
+      effectiveCodec == "adpcm-ultra" -> 1200L
+      effectiveCodec == "adpcm-low" -> 1800L
+      effectiveCodec == "adpcm-eco" -> 2800L
+      else -> 4400L
+    }
+    val queued = socket.queueSize()
+    if (isOnlineMode && queued > (maxQueueBytes * 55L) / 100L) {
+      maybeAdaptQuality("moderate", "adpcm-low")
+    }
+    if (queued > maxQueueBytes) {
       maybeAdaptQuality("poor", "adpcm-low")
       return
     }
@@ -588,7 +730,7 @@ class WaveJamCoordinator(
           msg.optDouble("serverSendMs"),
         )
         val now = System.currentTimeMillis()
-        if (isUiForeground && now - lastRttEmitAt >= 600L) {
+        if (isUiForeground && now - lastRttEmitAt >= 250L) {
           lastRttEmitAt = now
           emitEvent("wj:clock", mapOf(
             "rttMs" to (clockSync.rttMs ?: 0.0),

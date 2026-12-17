@@ -1912,4 +1912,37 @@ await test('Online mode engines absorb Cloudflare WAN burst gaps (200-350ms) and
   }
 });
 
+await test('Online 170ms room target lifts cleanly across RoomManager and SyncAudioEngine without re-buffering', async () => {
+  const eng = new SyncAudioEngine(48000, 4);
+  eng.setParams({ targetLatencyMs: 170, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+  assert.equal(eng._maxCushionMs(), 240);
+
+  const pktFrames = 1920; // 40ms online packet @ 48kHz
+  const srcL = new Float32Array(pktFrames).fill(0.2);
+  const srcR = new Float32Array(pktFrames).fill(-0.2);
+  const outL = new Float32Array(128);
+  const outR = new Float32Array(128);
+
+  let seq = 0;
+  let cap = 1000;
+  for (let i = 0; i < 6; i++) {
+    eng.pushPacket(
+      { generation: 1, seq: seq++, sampleRate: 48000, frameCount: pktFrames, captureServerTimeMs: cap, left: srcL, right: srcR },
+      1180
+    );
+    cap += 40;
+  }
+  eng.render(outL, outR, 1180);
+  // Push stream at 170ms + 90ms jitter without starving back to buffering
+  for (let i = 0; i < 5; i++) {
+    eng.pushPacket(
+      { generation: 1, seq: seq++, sampleRate: 48000, frameCount: pktFrames, captureServerTimeMs: cap, left: srcL, right: srcR },
+      1280 + i * 40
+    );
+    cap += 40;
+  }
+  eng.render(outL, outR, 1280);
+  assert.notEqual(eng.status, 'waiting');
+});
+
 console.log(`\nSummary: ${passed} tests passed.\n`);

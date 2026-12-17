@@ -497,13 +497,14 @@ class WaveJamCaptureService : Service() {
             val tsMonoMs = recTs.nanoTime / 1_000_000.0
             val frameDiffMs = ((totalSrcFrames - recTs.framePosition) * 1000.0) / sampleRate
             val candMonoMs = tsMonoMs + frameDiffMs
-            if (abs(candMonoMs - (monoNowMs - chunkDurMs)) < 180.0) {
+            val tsGateMs = if (c.isOnlineMode) 45.0 else 180.0
+            if (abs(candMonoMs - (monoNowMs - chunkDurMs)) < tsGateMs) {
               candMonoMs + c.clockSync.offsetMs
             } else {
-              clockNowMs - chunkDurMs - (if (c.isOnlineMode) 18.0 else 10.0)
+              clockNowMs - chunkDurMs - 10.0
             }
           } else {
-            clockNowMs - chunkDurMs - (if (c.isOnlineMode) 18.0 else 10.0)
+            clockNowMs - chunkDurMs - 10.0
           }
         }
 

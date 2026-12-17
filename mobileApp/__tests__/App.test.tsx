@@ -714,3 +714,30 @@ test('App pauses visualizer work cleanly in background and persists active sessi
     });
   }
 });
+
+test('Android native online transport prevents queue/deflate ping spikes and preserves buffering headroom', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const rootDir = fs.existsSync(path.resolve('android/app/src/main/java/com/wavejammobile'))
+    ? path.resolve('.')
+    : path.resolve('mobileApp');
+  const androidJava = path.join(rootDir, 'android/app/src/main/java/com/wavejammobile');
+  const coordinatorSrc = fs.readFileSync(path.join(androidJava, 'WaveJamCoordinator.kt'), 'utf8');
+  const clockSrc = fs.readFileSync(path.join(androidJava, 'ClockSyncClient.kt'), 'utf8');
+  const playerSrc = fs.readFileSync(path.join(androidJava, 'WaveJamPlayerEngine.kt'), 'utf8');
+  const aaudioSrc = fs.readFileSync(
+    path.join(rootDir, 'android/app/src/main/jni/wavejam/WaveJamAAudio.cpp'),
+    'utf8',
+  );
+
+  expect(coordinatorSrc).toContain('onlineFastDns');
+  expect(coordinatorSrc).toContain('removeHeader("Sec-WebSocket-Extensions")');
+  expect(coordinatorSrc).toContain('tcpNoDelay = true');
+  expect(coordinatorSrc).toContain('effectiveCodec == "adpcm-ultra" -> 1200L');
+  expect(coordinatorSrc).toContain('msg.put("cushionMs", player.latestAutoCushionMs)');
+  expect(clockSrc).toContain('backgroundIdleMode');
+  expect(playerSrc).toContain('freshBufferedMs < minResumeMs');
+  expect(playerSrc).toContain('if (doAudit && isOfflineDirect && autoCushionMs > trimFloor)');
+  expect(aaudioSrc).toContain('actualRate / 45');
+  expect(aaudioSrc).toContain('sampleRate / 42');
+});

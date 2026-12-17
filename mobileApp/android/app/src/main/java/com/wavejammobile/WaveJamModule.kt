@@ -416,7 +416,7 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
 
   @ReactMethod
   fun setUiForeground(foreground: Boolean) {
-    coordinator.isUiForeground = foreground
+    coordinator.onUiForegroundChanged(foreground)
   }
 
   @ReactMethod

@@ -37,6 +37,7 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
   @Volatile var localHostMode: Boolean = false
     private set
   @Volatile var lowLatencyLanMode: Boolean = false
+  @Volatile var backgroundIdleMode: Boolean = false
 
   private val burstRunnables = ArrayList<Runnable>(8)
 
@@ -44,11 +45,10 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     override fun run() {
       if (!running) return
       ping()
-      val rtt = rttMs
       pingIntervalMs = when {
         lowLatencyLanMode -> 800L
-        rtt != null && rtt > 350.0 -> 1500L
-        else -> 1000L
+        backgroundIdleMode -> 1800L
+        else -> 800L
       }
       handler.postDelayed(this, pingIntervalMs)
     }
@@ -106,7 +106,7 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     initialized = false
     // Fast initial 8-ping burst for lock inside ~450ms
     scheduleBurst(count = 8, stepMs = 55L)
-    pingIntervalMs = if (lowLatencyLanMode) 800L else 1000L
+    pingIntervalMs = if (lowLatencyLanMode) 800L else if (backgroundIdleMode) 1800L else 800L
     handler.postDelayed(loopRunnable, pingIntervalMs)
   }
 
