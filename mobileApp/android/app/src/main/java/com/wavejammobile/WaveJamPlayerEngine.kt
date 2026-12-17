@@ -136,6 +136,7 @@ class WaveJamPlayerEngine(
 
   private var lastOutL = 0f
   private var lastOutR = 0f
+  private var smoothedOnlineHwDelayMs: Double = Double.NaN
   private val spectrumSmooth = FloatArray(32)
 
   fun isEnabled(): Boolean = enabledFlag.get()
@@ -342,7 +343,25 @@ class WaveJamPlayerEngine(
           queue.pollFirst()
         }
       }
-      if (pkt.seq <= pushLastSeq) return
+      if (pkt.seq <= pushLastSeq) {
+        if (!offlineDirectSync && pkt.generation == pushGen && pushLastSeq - pkt.seq in 1L..6L) {
+          // Insert slightly out-of-order UDP retransmitted packet in ascending seq order without dropping
+          val snapshot = queue.toList()
+          if (snapshot.none { it.generation == pkt.generation && it.seq == pkt.seq }) {
+            queue.clear()
+            var inserted = false
+            for (existing in snapshot) {
+              if (!inserted && pkt.seq < existing.seq) {
+                queue.addLast(pkt)
+                inserted = true
+              }
+              queue.addLast(existing)
+            }
+            if (!inserted) queue.addLast(pkt)
+          }
+        }
+        return
+      }
       pushLastSeq = pkt.seq
       queue.addLast(pkt)
       while (queue.size > 140) {
@@ -598,7 +617,17 @@ class WaveJamPlayerEngine(
           val cs = activeClockSync
           val nowMonoMs = cs.monoMs()
           val nowServerMs = nowMonoMs + cs.offsetMs
-          val hwDelayMs = WaveJamAAudioBridge.nativeGetDelayMs()
+          val rawHwMs = WaveJamAAudioBridge.nativeGetDelayMs()
+          val hwDelayMs = if (!offlineDirectSync) {
+            if (!smoothedOnlineHwDelayMs.isFinite()) {
+              smoothedOnlineHwDelayMs = rawHwMs
+            } else {
+              smoothedOnlineHwDelayMs += (rawHwMs - smoothedOnlineHwDelayMs).coerceIn(-1.5, 1.5) * 0.25
+            }
+            smoothedOnlineHwDelayMs
+          } else {
+            rawHwMs
+          }
           latestHwDelayMs = hwDelayMs
           val speakerOutServerMs = nowServerMs + hwDelayMs
 
@@ -741,6 +770,7 @@ class WaveJamPlayerEngine(
       autoCushionMs = 0.0
       lateStreaks = 0
       lastUnderrunAtMs = 0L
+      smoothedOnlineHwDelayMs = Double.NaN
     }
 
     // Do not compute server-relative schedules or 2s hold before initial ClockSync lock
@@ -826,8 +856,8 @@ class WaveJamPlayerEngine(
     val maxAutoCushion = when {
       isOfflineLive -> 45.0
       isOfflineDirect -> 55.0
-      p2pTransportActive -> 120.0
-      else -> 240.0
+      p2pTransportActive -> 90.0
+      else -> 160.0
     }
     val requestedOffsetMs = when {
       isOfflineLive -> max(0.0, 9.5 + targetLatencyMs + deviceTrimMs)
@@ -856,8 +886,8 @@ class WaveJamPlayerEngine(
       val minResumeMs = when {
         isOfflineLive -> if (wasUnderrun) min(22.0, max(8.0, requestedOffsetMs * 0.42) + autoCushionMs * 0.25) else 4.0
         isOfflineDirect -> min(45.0, 20.0 + autoCushionMs * 0.15)
-        p2pTransportActive -> min(28.0, max(12.0, requestedOffsetMs * 0.08) + autoCushionMs * 0.08)
-        else -> min(38.0, max(16.0, requestedOffsetMs * 0.10) + autoCushionMs * 0.10)
+        p2pTransportActive -> min(34.0, max(20.0, requestedOffsetMs * 0.08) + autoCushionMs * 0.08)
+        else -> min(42.0, max(24.0, requestedOffsetMs * 0.10) + autoCushionMs * 0.08)
       }
       if (bufferedMs < minResumeMs) {
         fillDecayingSilence(outL, outR, 0, blockFrames)
@@ -872,18 +902,18 @@ class WaveJamPlayerEngine(
       val bumpThreshold = when {
         isOfflineLive -> -2.0
         isOfflineDirect -> -2.5
-        else -> 24.0
+        else -> 14.0
       }
       if (tail != null && headroomMs < bumpThreshold && autoCushionMs < maxAutoCushion) {
         val maxStep = when {
           isOfflineLive -> 8.0
           isOfflineDirect -> 14.0
-          else -> 24.0
+          else -> 14.0
         }
         val targetHead = when {
           isOfflineLive -> 5.0
           isOfflineDirect -> 6.5
-          else -> 36.0
+          else -> 22.0
         }
         val bump = (targetHead - headroomMs).coerceIn(2.0, maxStep)
         autoCushionMs = min(maxAutoCushion, autoCushionMs + bump)
@@ -906,12 +936,15 @@ class WaveJamPlayerEngine(
         }
       }
 
-      if (!isOfflineDirect) {
-        val freshBufferedMs = computeBufferedMs()
-        if (freshBufferedMs < 20.0 && freshBufferedMs < minResumeMs) {
+      val firstCheck = queue.peekFirst()
+      if (!isOfflineDirect && firstCheck != null) {
+        val firstDurMs = (firstCheck.frameCount * 1000.0) / firstCheck.sampleRate
+        val skipMs = max(0.0, desiredCaptureMs - firstCheck.captureServerTimeMs)
+        val remAfterSkipMs = computeBufferedMs() - min(firstDurMs, skipMs)
+        if (remAfterSkipMs < minResumeMs) {
           fillDecayingSilence(outL, outR, 0, blockFrames)
           latestStatus = "buffering"
-          latestBufferedMs = freshBufferedMs
+          latestBufferedMs = max(0.0, remAfterSkipMs)
           return
         }
       }
@@ -993,19 +1026,19 @@ class WaveJamPlayerEngine(
 
     val snapThresh = when {
       doManual -> if (isOfflineLive) 4.5 else 6.0
-      !isOfflineDirect -> if (autoSyncEnabled) (if (doAudit) 8.0 else 10.0) else 22.0
+      !isOfflineDirect -> if (autoSyncEnabled) (if (doAudit) 14.0 else 18.0) else 24.0
       doAudit -> if (isOfflineLive) 4.5 else 6.5
       autoSyncEnabled -> if (isOfflineLive) 10.0 else 14.0
       else -> 22.0
     }
     val negSnapThresh = when {
       doManual -> if (isOfflineLive) 4.5 else 6.0
-      !isOfflineDirect -> 40.0
+      !isOfflineDirect -> 45.0
       else -> snapThresh
     }
     val snapLeadMin = when {
       doManual -> if (isOfflineLive) 4.0 else 8.0
-      !isOfflineDirect -> if (autoSyncEnabled) 12.0 else 24.0
+      !isOfflineDirect -> if (autoSyncEnabled) 18.0 else 24.0
       doAudit -> if (isOfflineLive) 4.0 else 10.0
       else -> 14.0
     }
@@ -1117,7 +1150,7 @@ class WaveJamPlayerEngine(
           val decayStep = when {
             isOfflineLive -> 0.08
             isOfflineDirect -> 0.05
-            else -> 0.045
+            else -> 0.06
           }
           if (minBufOk && tailEndMs - desiredCaptureMs > recoveryThreshold) {
             autoCushionMs = max(0.0, autoCushionMs - decayStep)
@@ -1159,13 +1192,13 @@ class WaveJamPlayerEngine(
       val pllSlope = when {
         isOfflineLive && autoSyncEnabled -> 0.0025
         isOfflineLive -> 0.0005
-        !isOfflineDirect && autoSyncEnabled -> 0.0012
+        !isOfflineDirect && autoSyncEnabled -> 0.0014
         autoSyncEnabled -> 0.0008
         else -> 0.00045
       }
       val maxAdj = when {
         isOfflineLive && autoSyncEnabled -> 0.0045
-        autoSyncEnabled -> 0.0080
+        autoSyncEnabled -> 0.0085
         else -> 0.0035
       }
       val adj = (filteredErrorMs * pllSlope).coerceIn(-maxAdj, maxAdj)
@@ -1204,8 +1237,8 @@ class WaveJamPlayerEngine(
             val bump = when {
               isOfflineLive -> 4.0
               isOfflineDirect -> 8.0
-              recent -> 20.0
-              else -> 12.0
+              recent -> 12.0
+              else -> 8.0
             }
             autoCushionMs = min(maxAutoCushion, autoCushionMs + bump)
             latestAutoCushionMs = autoCushionMs

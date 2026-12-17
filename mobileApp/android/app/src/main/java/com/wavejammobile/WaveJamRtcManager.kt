@@ -34,6 +34,7 @@ class WaveJamRtcManager(
 ) {
   companion object {
     private const val CHANNEL_LABEL = "wavejam-audio"
+    private const val CTRL_CHANNEL_LABEL = "wavejam-ctrl"
     private const val MAX_DC_BUFFER_BYTES = 64L * 1024L
     private const val RETRY_DELAY_MS = 6000L
 
@@ -47,6 +48,8 @@ class WaveJamRtcManager(
   ) {
     @Volatile var dc: DataChannel? = null
     @Volatile var dcOpen: Boolean = false
+    @Volatile var ctrlDc: DataChannel? = null
+    @Volatile var ctrlDcOpen: Boolean = false
     @Volatile var remoteDescSet: Boolean = false
     val iceQueue = ArrayList<IceCandidate>(16)
     @Volatile var iceHealthy: Boolean = true
@@ -194,13 +197,12 @@ class WaveJamRtcManager(
     }.toString()
     val payload = json.toByteArray(Charsets.UTF_8)
     for (entry in peers.values) {
-      if (!entry.dcOpen || entry.closed) continue
+      if (entry.closed) continue
       synchronized(entry.dcLock) {
-        val dc = entry.dc ?: return@synchronized
-        if (!entry.dcOpen || entry.closed) return@synchronized
+        val activeCtrl = entry.ctrlDc?.takeIf { entry.ctrlDcOpen && it.state() == DataChannel.State.OPEN }
+        val activeDc = activeCtrl ?: entry.dc?.takeIf { entry.dcOpen && it.state() == DataChannel.State.OPEN } ?: return@synchronized
         return try {
-          dc.state() == DataChannel.State.OPEN &&
-            dc.send(DataChannel.Buffer(ByteBuffer.wrap(payload), false))
+          activeDc.send(DataChannel.Buffer(ByteBuffer.wrap(payload), false))
         } catch (_: Throwable) {
           false
         }
@@ -259,6 +261,7 @@ class WaveJamRtcManager(
     val entry = peers.remove(peerId) ?: return
     entry.closed = true
     entry.dcOpen = false
+    entry.ctrlDcOpen = false
     try { entry.retryFuture?.cancel(false) } catch (_: Throwable) {}
     entry.retryFuture = null
     synchronized(entry.dcLock) {
@@ -268,6 +271,13 @@ class WaveJamRtcManager(
         try { dc.unregisterObserver() } catch (_: Throwable) {}
         try { dc.close() } catch (_: Throwable) {}
         try { dc.dispose() } catch (_: Throwable) {}
+      }
+      val cdc = entry.ctrlDc
+      entry.ctrlDc = null
+      if (cdc != null) {
+        try { cdc.unregisterObserver() } catch (_: Throwable) {}
+        try { cdc.close() } catch (_: Throwable) {}
+        try { cdc.dispose() } catch (_: Throwable) {}
       }
     }
     try {
@@ -297,12 +307,20 @@ class WaveJamRtcManager(
     peers[peerId] = entry
 
     val dcInit = DataChannel.Init().apply {
-      ordered = true
-      maxRetransmits = 2
+      ordered = false
+      maxRetransmits = 1
     }
     val dc = pc.createDataChannel(CHANNEL_LABEL, dcInit)
     if (dc != null) {
       attachDataChannel(entry, dc)
+    }
+    val ctrlInit = DataChannel.Init().apply {
+      ordered = false
+      maxRetransmits = 0
+    }
+    val ctrlDc = pc.createDataChannel(CTRL_CHANNEL_LABEL, ctrlInit)
+    if (ctrlDc != null) {
+      attachCtrlDataChannel(entry, ctrlDc)
     }
 
     pc.createOffer(object : SdpObserver {
@@ -528,10 +546,16 @@ class WaveJamRtcManager(
 
       override fun onDataChannel(dc: DataChannel?) {
         val entry = entryProvider() ?: return
-        if (entry.closed || dc == null || dc.label() != CHANNEL_LABEL) return
+        if (entry.closed || dc == null) return
+        val label = dc.label()
+        if (label != CHANNEL_LABEL && label != CTRL_CHANNEL_LABEL) return
         executor.execute {
           if (!entry.closed) {
-            attachDataChannel(entry, dc)
+            if (label == CTRL_CHANNEL_LABEL) {
+              attachCtrlDataChannel(entry, dc)
+            } else {
+              attachDataChannel(entry, dc)
+            }
           }
         }
       }
@@ -605,8 +629,8 @@ class WaveJamRtcManager(
           put("r", srvNow)
           put("s", srvNow)
         }.toString().toByteArray(Charsets.UTF_8)
-        val dc = entry.dc ?: return
-        if (entry.dcOpen && dc.state() == DataChannel.State.OPEN) {
+        val dc = entry.ctrlDc?.takeIf { entry.ctrlDcOpen && it.state() == DataChannel.State.OPEN } ?: entry.dc ?: return
+        if ((dc === entry.ctrlDc || entry.dcOpen) && dc.state() == DataChannel.State.OPEN) {
           try {
             dc.send(DataChannel.Buffer(ByteBuffer.wrap(reply), false))
           } catch (_: Throwable) {
@@ -623,6 +647,27 @@ class WaveJamRtcManager(
         }
       }
     }
+  }
+
+  private fun attachCtrlDataChannel(entry: PeerEntry, dc: DataChannel) {
+    entry.ctrlDc = dc
+    entry.ctrlDcOpen = dc.state() == DataChannel.State.OPEN
+    dc.registerObserver(object : DataChannel.Observer {
+      override fun onBufferedAmountChange(previousAmount: Long) {}
+
+      override fun onStateChange() {
+        val state = try { dc.state() } catch (_: Throwable) { DataChannel.State.CLOSED }
+        entry.ctrlDcOpen = !entry.closed && state == DataChannel.State.OPEN
+      }
+
+      override fun onMessage(buffer: DataChannel.Buffer?) {
+        if (entry.closed || buffer == null || buffer.binary) return
+        val bb = buffer.data
+        val bytes = ByteArray(bb.remaining())
+        bb.get(bytes)
+        handleControlPayload(entry, String(bytes, Charsets.UTF_8))
+      }
+    })
   }
 
   private fun emitListenerP2pStateIfChanged() {

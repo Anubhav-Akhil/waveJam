@@ -9,9 +9,12 @@ const ICE_SERVERS = [
 ];
 
 const CHANNEL_LABEL = 'wavejam-audio';
-const DATA_CHANNEL_OPTIONS = { ordered: true, maxRetransmits: 2 };
+const CTRL_CHANNEL_LABEL = 'wavejam-ctrl';
+const DATA_CHANNEL_OPTIONS = { ordered: false, maxRetransmits: 1 };
+const CTRL_CHANNEL_OPTIONS = { ordered: false, maxRetransmits: 0 };
 const MAX_DC_BUFFER_BYTES = 64 * 1024;
 const RETRY_DELAY_MS = 6000;
+const OOO_HOLD_MS = 28;
 
 /**
  * WebRTC DataChannel peer manager for low-latency direct P2P audio & P2P clock sync.
@@ -104,9 +107,15 @@ export class WaveJamRtcPeer {
       rtt: this._getLocalP2pRttMs(),
     });
     for (const entry of this.peers.values()) {
-      if (entry.dc && entry.dc.readyState === 'open') {
+      const targetDc =
+        entry.ctrlDc && entry.ctrlDc.readyState === 'open'
+          ? entry.ctrlDc
+          : entry.dc && entry.dc.readyState === 'open'
+            ? entry.dc
+            : null;
+      if (targetDc) {
         try {
-          entry.dc.send(payload);
+          targetDc.send(payload);
           return true;
         } catch {
           return false;
@@ -183,11 +192,16 @@ export class WaveJamRtcPeer {
       peerId,
       pc,
       dc: null,
+      ctrlDc: null,
       remoteDescSet: false,
       iceQueue: [],
       iceHealthy: true,
       p2pRttMs: null,
       retryTimer: null,
+      reorderGen: -1,
+      reorderExpectedSeq: -1,
+      reorderStash: new Map(),
+      reorderTimer: null,
       closed: false,
     };
     this.peers.set(peerId, entry);
@@ -199,6 +213,8 @@ export class WaveJamRtcPeer {
     const entry = this._createEntry(peerId, pc);
     const dc = pc.createDataChannel(CHANNEL_LABEL, DATA_CHANNEL_OPTIONS);
     this._attachDataChannel(entry, dc);
+    const ctrlDc = pc.createDataChannel(CTRL_CHANNEL_LABEL, CTRL_CHANNEL_OPTIONS);
+    this._attachCtrlDataChannel(entry, ctrlDc);
 
     pc.onicecandidate = (event) => {
       if (entry.closed || !event.candidate?.candidate) return;
@@ -291,9 +307,12 @@ export class WaveJamRtcPeer {
     };
 
     pc.ondatachannel = (event) => {
-      if (entry.closed) return;
-      if (!event.channel || event.channel.label !== CHANNEL_LABEL) return;
-      this._attachDataChannel(entry, event.channel);
+      if (entry.closed || !event.channel) return;
+      if (event.channel.label === CHANNEL_LABEL) {
+        this._attachDataChannel(entry, event.channel);
+      } else if (event.channel.label === CTRL_CHANNEL_LABEL) {
+        this._attachCtrlDataChannel(entry, event.channel);
+      }
     };
 
     pc.oniceconnectionstatechange = () => {
@@ -399,12 +418,12 @@ export class WaveJamRtcPeer {
       if (entry.closed) return;
       const data = event.data;
       if (data instanceof ArrayBuffer) {
-        this.onBinaryPacket?.(data);
+        this._handleIncomingBinary(entry, data);
         return;
       }
       if (data instanceof Blob) {
         data.arrayBuffer().then((buf) => {
-          if (!entry.closed) this.onBinaryPacket?.(buf);
+          if (!entry.closed) this._handleIncomingBinary(entry, buf);
         }).catch(() => {});
         return;
       }
@@ -412,6 +431,93 @@ export class WaveJamRtcPeer {
         this._handleControlMessage(entry, data);
       }
     };
+  }
+
+  _attachCtrlDataChannel(entry, dc) {
+    entry.ctrlDc = dc;
+    dc.onmessage = (event) => {
+      if (entry.closed) return;
+      if (typeof event.data === 'string') {
+        this._handleControlMessage(entry, event.data);
+      }
+    };
+  }
+
+  _handleIncomingBinary(entry, buf) {
+    if (!(buf instanceof ArrayBuffer) || buf.byteLength < 12) return;
+    const view = new DataView(buf);
+    if (view.getUint32(0, true) !== 0x4a414d31) {
+      this.onBinaryPacket?.(buf);
+      return;
+    }
+    const gen = view.getUint16(6, true);
+    const seq = view.getUint32(8, true);
+
+    if (entry.reorderGen !== gen || (entry.reorderExpectedSeq >= 0 && seq + 8 < entry.reorderExpectedSeq)) {
+      this._clearReorder(entry);
+      entry.reorderGen = gen;
+      entry.reorderExpectedSeq = seq + 1;
+      this.onBinaryPacket?.(buf);
+      return;
+    }
+
+    if (entry.reorderExpectedSeq < 0 || seq === entry.reorderExpectedSeq) {
+      entry.reorderExpectedSeq = seq + 1;
+      this.onBinaryPacket?.(buf);
+      while (entry.reorderStash.has(entry.reorderExpectedSeq)) {
+        const nextBuf = entry.reorderStash.get(entry.reorderExpectedSeq);
+        entry.reorderStash.delete(entry.reorderExpectedSeq);
+        entry.reorderExpectedSeq++;
+        this.onBinaryPacket?.(nextBuf);
+      }
+      if (entry.reorderStash.size === 0 && entry.reorderTimer) {
+        clearTimeout(entry.reorderTimer);
+        entry.reorderTimer = null;
+      }
+      return;
+    }
+
+    if (seq < entry.reorderExpectedSeq) {
+      return; // Late duplicate already skipped or delivered
+    }
+
+    // Out-of-order future packet inside small window -> briefly wait for retransmitted missing packet
+    if (seq - entry.reorderExpectedSeq <= 4) {
+      entry.reorderStash.set(seq, buf);
+      if (!entry.reorderTimer) {
+        entry.reorderTimer = setTimeout(() => {
+          entry.reorderTimer = null;
+          this._flushReorder(entry);
+        }, OOO_HOLD_MS);
+      }
+      return;
+    }
+
+    // Larger jump -> flush stash and advance cleanly
+    this._flushReorder(entry);
+    entry.reorderExpectedSeq = seq + 1;
+    this.onBinaryPacket?.(buf);
+  }
+
+  _flushReorder(entry) {
+    if (entry.closed || entry.reorderStash.size === 0) return;
+    const seqs = Array.from(entry.reorderStash.keys()).sort((a, b) => a - b);
+    for (const s of seqs) {
+      const b = entry.reorderStash.get(s);
+      entry.reorderStash.delete(s);
+      this.onBinaryPacket?.(b);
+      if (s >= entry.reorderExpectedSeq) {
+        entry.reorderExpectedSeq = s + 1;
+      }
+    }
+  }
+
+  _clearReorder(entry) {
+    if (entry.reorderTimer) {
+      clearTimeout(entry.reorderTimer);
+      entry.reorderTimer = null;
+    }
+    entry.reorderStash.clear();
   }
 
   _handleControlMessage(entry, raw) {
@@ -425,13 +531,19 @@ export class WaveJamRtcPeer {
 
     if (msg.t === 'wjp' && this.role === 'host') {
       const srvNow = this.getServerNowMs?.();
-      if (!Number.isFinite(srvNow) || !entry.dc || entry.dc.readyState !== 'open') return;
+      const targetDc =
+        entry.ctrlDc && entry.ctrlDc.readyState === 'open'
+          ? entry.ctrlDc
+          : entry.dc && entry.dc.readyState === 'open'
+            ? entry.dc
+            : null;
+      if (!Number.isFinite(srvNow) || !targetDc) return;
       if (Number.isFinite(msg.rtt) && msg.rtt >= 0) {
         entry.p2pRttMs = Number(msg.rtt);
         this.onPeerStats?.();
       }
       try {
-        entry.dc.send(JSON.stringify({
+        targetDc.send(JSON.stringify({
           t: 'wjq',
           c: msg.c,
           r: srvNow,
@@ -462,9 +574,18 @@ export class WaveJamRtcPeer {
     if (!entry) return;
     entry.closed = true;
     this.peers.delete(peerId);
+    this._clearReorder(entry);
     if (entry.retryTimer) {
       clearTimeout(entry.retryTimer);
       entry.retryTimer = null;
+    }
+    try {
+      if (entry.ctrlDc) {
+        entry.ctrlDc.onmessage = null;
+        entry.ctrlDc.close();
+      }
+    } catch {
+      // ignore
     }
     try {
       if (entry.dc) {

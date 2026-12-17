@@ -121,6 +121,7 @@ struct AAudioEngineState {
   int16_t lastL = 0;
   int16_t lastR = 0;
   double smoothedHalMs = 18.0;
+  double smoothedRingMs = 15.0;
 };
 
 AAudioEngineState gState;
@@ -303,7 +304,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
                          (gState.lib.getSharingMode(s) == AAUDIO_SHARING_MODE_EXCLUSIVE);
   const int32_t targetHal = ultraLowLatency
     ? std::min(cap, std::max<int32_t>(burst * 2, actualRate / 220))
-    : std::min(cap, std::max<int32_t>(burst * 3, actualRate / 45));
+    : std::min(cap, std::max<int32_t>(burst * 2, actualRate / 55));
   gState.lib.setBufferSizeInFrames(s, targetHal);
 
   gState.stream = s;
@@ -314,8 +315,9 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   gState.halBufferFrames = std::max(1, gState.lib.getBufferSizeInFrames(s));
   gState.targetLeadFrames = ultraLowLatency
     ? std::min(gState.sampleRate / 65, std::max<int32_t>(burst * 3 / 2, 192)) // 4-6ms glitch-free SPSC headroom
-    : std::max<int32_t>(burst * 3, gState.sampleRate / 42); // ~24ms SPSC ring headroom for Online Anywhere
+    : std::max<int32_t>(burst * 2, gState.sampleRate / 65); // ~15ms SPSC ring headroom for Online Anywhere
   gState.smoothedHalMs = (static_cast<double>(gState.halBufferFrames) * 1000.0) / gState.sampleRate;
+  gState.smoothedRingMs = (static_cast<double>(gState.targetLeadFrames) * 500.0) / gState.sampleRate;
   gState.writeIdx.store(0, std::memory_order_relaxed);
   gState.readIdx.store(0, std::memory_order_relaxed);
   gState.active.store(true, std::memory_order_release);
@@ -381,7 +383,9 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeGetDelayMs(JNIEnv* /*env*/, jcl
   const uint64_t r = gState.readIdx.load(std::memory_order_acquire);
   const uint64_t w = gState.writeIdx.load(std::memory_order_relaxed);
   const uint64_t ringQueued = (w >= r) ? (w - r) : 0;
-  const double ringMs = (static_cast<double>(ringQueued) * 1000.0) / gState.sampleRate;
+  const double instantRingMs = (static_cast<double>(ringQueued) * 1000.0) / gState.sampleRate;
+  const double ringAlpha = gState.ultraLow ? 0.28 : 0.14;
+  gState.smoothedRingMs = gState.smoothedRingMs * (1.0 - ringAlpha) + instantRingMs * ringAlpha;
 
   const int64_t written = gState.lib.getFramesWritten(s);
   int64_t halPos = 0;
@@ -406,9 +410,9 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeGetDelayMs(JNIEnv* /*env*/, jcl
     }
   }
 
-  // Keep SmartPA DAC offset tight so minFeasibleOffsetMs does not push Receiver late
+  // Keep SmartPA DAC offset tight & return smoothed ring delay so callback burst sawtooth never triggers false snaps
   const double dacBiasMs = gState.isExclusive ? 1.5 : (gState.ultraLow ? 3.0 : 5.0);
-  return ringMs + gState.smoothedHalMs + dacBiasMs;
+  return gState.smoothedRingMs + gState.smoothedHalMs + dacBiasMs;
 }
 
 JNIEXPORT void JNICALL

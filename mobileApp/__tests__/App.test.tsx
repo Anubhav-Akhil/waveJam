@@ -203,6 +203,21 @@ test('App surfaces available update in header and prominently at top of Home wit
     const dump = JSON.stringify(tree!.toJSON());
     expect(dump).toContain('v1.0.21');
     expect(dump).toContain('UPDATE AVAILABLE');
+    expect(tree!.root.findByProps({ testID: 'topbar-update-3d-dropdown' })).toBeTruthy();
+
+    // Tapping topbar connection pill switches to the topbar 3D server dropdown cleanly
+    const connPill = tree!.root.findByProps({ testID: 'topbar-connection-pill' });
+    await ReactTestRenderer.act(async () => {
+      connPill.props.onPress();
+    });
+    expect(tree!.root.findByProps({ testID: 'topbar-server-3d-dropdown' })).toBeTruthy();
+
+    // Tapping Update pill in topbar re-opens the exact same 3D update dropdown UI
+    const topUpdatePill = tree!.root.findByProps({ testID: 'topbar-update-pill' });
+    await ReactTestRenderer.act(async () => {
+      topUpdatePill.props.onPress();
+    });
+    expect(tree!.root.findByProps({ testID: 'topbar-update-3d-dropdown' })).toBeTruthy();
 
     // Dismiss auto modal via "Later" and switch to "Home" tab to inspect Home App Updates card
     const pressByText = (text: string) => {
@@ -731,16 +746,19 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(coordinatorSrc).toContain('msg.put("p2pActive", isOnlineMode && p2pActive)');
   expect(coordinatorSrc).toContain('player.requestManualResync()');
   expect(clockSrc).toContain('backgroundIdleMode');
-  expect(playerSrc).toContain('freshBufferedMs < 20.0 && freshBufferedMs < minResumeMs');
+  expect(playerSrc).toContain('remAfterSkipMs < minResumeMs');
   expect(playerSrc).toContain('fun updateTargetLatency');
   expect(playerSrc).toContain('fun requestManualResync()');
-  expect(playerSrc).toContain('p2pTransportActive -> 120.0');
-  expect(playerSrc).toContain('else -> 240.0');
+  expect(playerSrc).toContain('p2pTransportActive -> 90.0');
+  expect(playerSrc).toContain('else -> 160.0');
   expect(playerSrc).toContain('crossfadeBlend = true');
-  expect(playerSrc).toContain('!isOfflineDirect -> 40.0');
+  expect(playerSrc).toContain('remAfterSkipMs < minResumeMs');
+  expect(playerSrc).toContain('!isOfflineDirect -> 45.0');
+  expect(playerSrc).toContain('smoothedOnlineHwDelayMs');
   expect(playerSrc).toContain('if (doAudit && isOfflineDirect && autoCushionMs > trimFloor)');
-  expect(aaudioSrc).toContain('actualRate / 45');
-  expect(aaudioSrc).toContain('sampleRate / 42');
+  expect(aaudioSrc).toContain('actualRate / 55');
+  expect(aaudioSrc).toContain('sampleRate / 65');
+  expect(aaudioSrc).toContain('smoothedRingMs');
   expect(fs.existsSync(path.join(androidJava, 'WaveJamAcousticAligner.kt'))).toBe(false);
   expect(playerSrc).not.toContain('playingChirpNow');
   expect(coordinatorSrc).not.toContain('calibrateAcousticSync');
@@ -748,8 +766,9 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   const gradleSrc = fs.readFileSync(path.join(rootDir, 'android/app/build.gradle'), 'utf8');
   const rtcMgrSrc = fs.readFileSync(path.join(androidJava, 'WaveJamRtcManager.kt'), 'utf8');
   expect(gradleSrc).toContain('io.getstream:stream-webrtc-android:1.3.10');
-  expect(rtcMgrSrc).toContain('ordered = true');
-  expect(rtcMgrSrc).toContain('maxRetransmits = 2');
+  expect(rtcMgrSrc).toContain('ordered = false');
+  expect(rtcMgrSrc).toContain('maxRetransmits = 1');
+  expect(rtcMgrSrc).toContain('CTRL_CHANNEL_LABEL = "wavejam-ctrl"');
   expect(rtcMgrSrc).toContain('!entry.iceHealthy');
   expect(rtcMgrSrc).toContain('DataChannel.Observer');
   expect(rtcMgrSrc).toContain('"wjp"');

@@ -429,7 +429,7 @@ class WaveJamCaptureService : Service() {
       var prevReadEndMonoMs = System.nanoTime() / 1_000_000.0
       var flushedChunks = 0
       var realTimeStreak = 0
-      var warmupFlushing = isOfflineSystem
+      var warmupFlushing = sourceType == "system"
       var lockChunks = 0
       var lastLevelEmit = 0L
       var readErrors = 0
@@ -472,10 +472,19 @@ class WaveJamCaptureService : Service() {
 
         if (warmupFlushing) {
           flushedChunks++
-          if (flushedChunks >= 8) {
-            if (readElapsedMs >= 2.2) realTimeStreak++ else realTimeStreak = 0
-            if (realTimeStreak >= 2 || flushedChunks >= 28) {
-              warmupFlushing = false
+          if (isOfflineSystem) {
+            if (flushedChunks >= 8) {
+              if (readElapsedMs >= 2.2) realTimeStreak++ else realTimeStreak = 0
+              if (realTimeStreak >= 2 || flushedChunks >= 28) {
+                warmupFlushing = false
+              }
+            }
+          } else {
+            if (flushedChunks >= 3) {
+              if (readElapsedMs >= 10.0) realTimeStreak++ else realTimeStreak = 0
+              if (realTimeStreak >= 2 || flushedChunks >= 8) {
+                warmupFlushing = false
+              }
             }
           }
           continue
