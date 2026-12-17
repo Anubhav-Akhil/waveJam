@@ -871,13 +871,15 @@ export class RoomManager {
     if (activeReceivers === 0) return;
 
     const maxLift = isOnlineBase ? 480 : 110;
-    const desiredLift = maxNeededCushion >= 8 ? Math.min(maxLift, Math.ceil(maxNeededCushion / 10) * 10) : 0;
+    const minNeededForLift = isOnlineBase ? 24 : 8;
+    const minLiftIntervalMs = isOnlineBase ? 1800 : 800;
+    const desiredLift = maxNeededCushion >= minNeededForLift ? Math.min(maxLift, Math.ceil(maxNeededCushion / 10) * 10) : 0;
     const desiredTarget = clampNumber(baseMs + desiredLift, 60, 2000, baseMs);
     const current = room.targetLatencyMs;
     const sinceAdjust = now - (room.lastLatencyAdjustAt || 0);
 
     let nextTarget = current;
-    if (desiredTarget >= current + 10 && sinceAdjust >= 800) {
+    if (desiredTarget >= current + 10 && sinceAdjust >= minLiftIntervalMs) {
       // Lift shared room target to match the highest active browser cushion so phones + browsers stay locked together
       nextTarget = desiredTarget;
     } else if (

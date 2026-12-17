@@ -716,10 +716,10 @@ export class SyncAudioEngine {
     let queuedFrames = this.writePos - this.readPos;
     this.bufferedMs = Math.max(0, (queuedFrames / this.sourceSampleRate) * 1000);
 
-    // Prevent rapid chatter after an underrun: online links hold deeper pre-roll (~60-115ms) while LAN stays tight (~22-34ms)
+    // Keep post-underrun recovery brisk so transient WAN/P2P jitter never causes prolonged silence blackouts
     const isOnlineLatency = this.targetLatencyMs >= 150;
     const resumeMs = isOnlineLatency
-      ? Math.min(0.085, Math.max(0.036, this.targetLatencyMs * 0.00022) + this.autoCushionMs * 0.00018)
+      ? Math.min(0.056, Math.max(0.028, this.targetLatencyMs * 0.00016) + this.autoCushionMs * 0.00014)
       : Math.min(0.034, 0.022 + this.autoCushionMs * 0.0001);
     const resumeFrames = Math.max(4, Math.round(resumeMs * this.sourceSampleRate));
     if (queuedFrames <= 2 || (this.underrunHysteresis && queuedFrames < resumeFrames)) {
@@ -727,12 +727,12 @@ export class SyncAudioEngine {
       if (!this.underrunHysteresis) {
         // Keep underrun cushion bumps minimal and bounded so browsers stay close to room target
         const sinceLastMs = this.engineSampleMs - this.lastUnderrunAtSampleMs;
-        this._bumpCushion(sinceLastMs <= 3000 ? 14 : 10);
+        this._bumpCushion(sinceLastMs <= 3000 ? 12 : 8);
         this.lastUnderrunAtSampleMs = this.engineSampleMs;
       }
       this.status = 'buffering';
       this.underrunHysteresis = true;
-      this.fadeSamplesRemaining = this.fadeTotalSamples;
+      this.fadeSamplesRemaining = Math.min(this.fadeTotalSamples, 96);
       return;
     }
 

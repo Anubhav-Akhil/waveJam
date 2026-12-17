@@ -1,11 +1,11 @@
-import { ClockSync } from './clock-sync.js?v=23';
-import { AudioCaptureEngine } from './capture-engine.js?v=23';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=23';
-import { SyncPlayerEngine } from './player-engine.js?v=23';
-import { WaveJamRtcPeer } from './rtc-peer.js?v=23';
-import { renderQrSvg } from './qrcode.js?v=23';
-import { QrCameraScanner } from './qr-scanner.js?v=23';
-import { AudioVisualizer } from './visualizer.js?v=23';
+import { ClockSync } from './clock-sync.js?v=24';
+import { AudioCaptureEngine } from './capture-engine.js?v=24';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=24';
+import { SyncPlayerEngine } from './player-engine.js?v=24';
+import { WaveJamRtcPeer } from './rtc-peer.js?v=24';
+import { renderQrSvg } from './qrcode.js?v=24';
+import { QrCameraScanner } from './qr-scanner.js?v=24';
+import { AudioVisualizer } from './visualizer.js?v=24';
 
 const $ = (id) => document.getElementById(id);
 
@@ -117,7 +117,7 @@ rtcPeer = new WaveJamRtcPeer({
   },
   onP2pClockPong: (pong) => {
     p2pClockSync.handlePong(pong);
-    if (p2pActive && p2pClockSync.initialized) {
+    if (p2pActive && p2pClockSync.initialized && p2pClockSync.samples.length >= 4) {
       playerEngine.setClockSync(p2pClockSync);
       playerEngine.setP2pTransport(true);
     }
@@ -156,10 +156,11 @@ const captureEngine = new AudioCaptureEngine({
     }
     const needWs = state.networkMode !== 'online' || rtcPeer.needsWsFallback(members);
     if (needWs && state.ws && state.ws.readyState === WebSocket.OPEN) {
-      // Tight 16KB backpressure guard: avoids queueing multi-second backlog or stalling pings on congested uplinks
-      if (state.ws.bufferedAmount > 16 * 1024) {
-        maybeAdaptStreamQuality('poor', 'adpcm-low');
-      } else {
+      const queued = state.ws.bufferedAmount;
+      if (queued > 12 * 1024) {
+        maybeAdaptStreamQuality(queued > 48 * 1024 ? 'poor' : 'moderate', 'adpcm-low');
+      }
+      if (queued <= 64 * 1024) {
         state.ws.send(buffer);
       }
     }

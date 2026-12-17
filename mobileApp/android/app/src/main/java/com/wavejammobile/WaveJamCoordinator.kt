@@ -264,7 +264,7 @@ class WaveJamCoordinator(
       },
       onP2pClockPong = { cs, sr, ss ->
         p2pClockSync.handlePong(cs, sr, ss)
-        if (isOnlineMode && p2pActive && p2pClockSync.initialized) {
+        if (isOnlineMode && p2pActive && p2pClockSync.initialized && p2pClockSync.sampleCount() >= 4) {
           player.p2pTransportActive = true
           player.setActiveClockSync(p2pClockSync)
         }
@@ -705,10 +705,10 @@ class WaveJamCoordinator(
       }
     }
     val socket = ws ?: return
-    val maxQueueBytes = if (!isOnlineMode) 48 * 1024L else 16 * 1024L
+    val maxQueueBytes = if (!isOnlineMode) 48 * 1024L else 64 * 1024L
     val queued = socket.queueSize()
-    if (isOnlineMode && queued > 6 * 1024L) {
-      maybeAdaptQuality("moderate", "adpcm-low")
+    if (isOnlineMode && queued > 16 * 1024L) {
+      maybeAdaptQuality(if (queued > 40 * 1024L) "poor" else "moderate", "adpcm-low")
     }
     if (queued > maxQueueBytes) {
       maybeAdaptQuality("poor", "adpcm-low")
@@ -899,7 +899,7 @@ class WaveJamCoordinator(
           roomCode = room.optString("code")
           roomTitle = room.optString("title")
           targetLatencyMs = room.optInt("targetLatencyMs", if (offlineFlag) 0 else 120)
-          player.targetLatencyMs = targetLatencyMs.toDouble()
+          player.updateTargetLatency(targetLatencyMs.toDouble())
           roomAutoSync = room.optBoolean("autoSync", true)
           player.autoSyncEnabled = roomAutoSync
           player.masterVolume = room.optDouble("masterVolume", 1.0).toFloat()
@@ -936,7 +936,7 @@ class WaveJamCoordinator(
           roomCode = room.optString("code")
           roomTitle = room.optString("title")
           targetLatencyMs = room.optInt("targetLatencyMs", if (offlineFlag) 0 else 120)
-          player.targetLatencyMs = targetLatencyMs.toDouble()
+          player.updateTargetLatency(targetLatencyMs.toDouble())
           roomAutoSync = room.optBoolean("autoSync", roomAutoSync)
           player.autoSyncEnabled = roomAutoSync
           player.masterVolume = room.optDouble("masterVolume", 1.0).toFloat()
@@ -981,7 +981,7 @@ class WaveJamCoordinator(
       }
       "host:stream-config" -> {
         targetLatencyMs = msg.optInt("targetLatencyMs", targetLatencyMs)
-        player.targetLatencyMs = targetLatencyMs.toDouble()
+        player.updateTargetLatency(targetLatencyMs.toDouble())
         val offlineFlag = msg.optBoolean("offline", currentServerUrl.startsWith("ws://", ignoreCase = true))
         isOnlineMode = !offlineFlag
         player.offlineDirectSync = offlineFlag
@@ -999,7 +999,7 @@ class WaveJamCoordinator(
       }
       "room:target-latency" -> {
         targetLatencyMs = msg.optInt("targetLatencyMs", if (!isOnlineMode) 0 else 120)
-        player.targetLatencyMs = targetLatencyMs.toDouble()
+        player.updateTargetLatency(targetLatencyMs.toDouble())
         emitEvent("wj:room", mapOf("json" to rawText))
       }
       "room:master-volume" -> {
@@ -1162,7 +1162,7 @@ class WaveJamCoordinator(
     player.offlineSourceType = sourceType
     if (sourceType == "file") {
       if (hostFileMonitor && !player.isEnabled()) {
-        player.targetLatencyMs = targetLatencyMs.toDouble()
+        player.updateTargetLatency(targetLatencyMs.toDouble())
         player.enable()
       }
     } else if (role == "host" && player.isEnabled()) {
@@ -1271,7 +1271,7 @@ class WaveJamCoordinator(
     hostFileMonitor = enabled
     if (role == "host" && isCapturing && captureSourceType == "file") {
       if (enabled) {
-        player.targetLatencyMs = targetLatencyMs.toDouble()
+        player.updateTargetLatency(targetLatencyMs.toDouble())
         player.enable()
       } else {
         player.disable()

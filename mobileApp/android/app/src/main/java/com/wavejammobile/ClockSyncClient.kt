@@ -122,6 +122,9 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
   }
 
   @Synchronized
+  fun sampleCount(): Int = samples.size
+
+  @Synchronized
   fun clearSamplesForUdpLock() {
     samples.clear()
     initialized = false

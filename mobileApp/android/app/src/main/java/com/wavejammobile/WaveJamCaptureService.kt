@@ -425,6 +425,7 @@ class WaveJamCaptureService : Service() {
       val adpcmState = intArrayOf(0, 0)
       var originServerMs: Double? = null
       var totalSrcFrames = 0L
+      var totalHardwareFrames = 0L
       var prevReadEndMonoMs = System.nanoTime() / 1_000_000.0
       var flushedChunks = 0
       var realTimeStreak = 0
@@ -495,7 +496,7 @@ class WaveJamCaptureService : Service() {
           }
           if (hasRecTs) {
             val tsMonoMs = recTs.nanoTime / 1_000_000.0
-            val frameDiffMs = ((totalSrcFrames - recTs.framePosition) * 1000.0) / sampleRate
+            val frameDiffMs = ((totalHardwareFrames - recTs.framePosition) * 1000.0) / sampleRate
             val candMonoMs = tsMonoMs + frameDiffMs
             val tsGateMs = if (c.isOnlineMode) 45.0 else 180.0
             if (abs(candMonoMs - (monoNowMs - chunkDurMs)) < tsGateMs) {
@@ -542,6 +543,7 @@ class WaveJamCaptureService : Service() {
           }
         }
         totalSrcFrames += framesRead
+        totalHardwareFrames += framesRead
 
         val profile = JamProtocol.getProfile(c.effectiveCodec)
         if (c.consumeGenerationReset()) {

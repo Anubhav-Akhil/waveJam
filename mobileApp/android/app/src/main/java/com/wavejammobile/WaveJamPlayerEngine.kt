@@ -62,14 +62,25 @@ class WaveJamPlayerEngine(
   @Volatile private var listenerServiceStarted: Boolean = false
   private var trackSampleRate: Int = 48000
 
-  // Producer state (owned strictly by OkHttp thread inside pushPacketBytes)
+  private val pushLock = Any()
+  // Producer state (protected by pushLock across OkHttp & WebRTC threads)
   private var pushGen: Int = -1
   private var pushLastSeq: Long = -1L
   @Volatile private var resetRequested: Boolean = false
+  @Volatile private var pendingCushionCreditMs: Double = 0.0
 
   // Synchronization & DSP parameters
   @Volatile var targetLatencyMs: Double = 120.0
   @Volatile var deviceTrimMs: Double = 0.0
+
+  fun updateTargetLatency(nextMs: Double) {
+    val clamped = nextMs.coerceIn(if (offlineDirectSync) 0.0 else 60.0, 2500.0)
+    val delta = clamped - targetLatencyMs
+    targetLatencyMs = clamped
+    if (delta > 0.0) {
+      pendingCushionCreditMs += delta
+    }
+  }
   @Volatile var volume: Float = 1.4f
   @Volatile var masterVolume: Float = 1.0f
   @Volatile var muted: Boolean = false
@@ -321,28 +332,30 @@ class WaveJamPlayerEngine(
   fun pushPacketBytes(bytes: ByteArray) {
     if (!enabledFlag.get()) return
     val pkt = JamProtocol.decodePacket(bytes) ?: return
-    val last = queue.peekLast()
-    val seqWentBackwards = pushLastSeq >= 0L && (pkt.seq + 8L < pushLastSeq)
-    val timeWentBackwards = last != null && (pkt.captureServerTimeMs + 500.0 < last.captureServerTimeMs)
-    val streamRestarted = pkt.generation != pushGen || seqWentBackwards || timeWentBackwards
-    if (streamRestarted) {
-      pushGen = pkt.generation
-      pushLastSeq = -1L
-      // Drop stale packets from any previous generation while preserving audio-thread isolation
-      while (true) {
-        val head = queue.peekFirst() ?: break
-        if (head.generation == pkt.generation && head.seq >= pkt.seq && head.captureServerTimeMs + 500.0 >= pkt.captureServerTimeMs) break
+    synchronized(pushLock) {
+      val last = queue.peekLast()
+      val seqWentBackwards = pushLastSeq >= 0L && (pkt.seq + 8L < pushLastSeq)
+      val timeWentBackwards = last != null && (pkt.captureServerTimeMs + 500.0 < last.captureServerTimeMs)
+      val streamRestarted = pkt.generation != pushGen || seqWentBackwards || timeWentBackwards
+      if (streamRestarted) {
+        pushGen = pkt.generation
+        pushLastSeq = -1L
+        // Drop stale packets from any previous generation while preserving audio-thread isolation
+        while (true) {
+          val head = queue.peekFirst() ?: break
+          if (head.generation == pkt.generation && head.seq >= pkt.seq && head.captureServerTimeMs + 500.0 >= pkt.captureServerTimeMs) break
+          queue.pollFirst()
+        }
+      }
+      if (pkt.seq <= pushLastSeq) return
+      pushLastSeq = pkt.seq
+      if (refRecordingEnabled) {
+        recordRefChunk(pkt)
+      }
+      queue.addLast(pkt)
+      while (queue.size > 140) {
         queue.pollFirst()
       }
-    }
-    if (pkt.seq <= pushLastSeq) return
-    pushLastSeq = pkt.seq
-    if (refRecordingEnabled) {
-      recordRefChunk(pkt)
-    }
-    queue.addLast(pkt)
-    while (queue.size > 140) {
-      queue.pollFirst()
     }
   }
 
@@ -886,6 +899,15 @@ class WaveJamPlayerEngine(
       return
     }
 
+    val cushionCredit = pendingCushionCreditMs
+    if (cushionCredit > 0.0) {
+      pendingCushionCreditMs = 0.0
+      if (autoCushionMs > 0.0) {
+        autoCushionMs = max(0.0, autoCushionMs - cushionCredit)
+        latestAutoCushionMs = autoCushionMs
+      }
+    }
+
     val isOfflineDirect = offlineDirectSync
     val isOfflineLive = isOfflineDirect && (offlineSourceType == "system" || offlineSourceType == "mic")
     val isOfflineFile = isOfflineDirect && offlineSourceType == "file"
@@ -922,8 +944,8 @@ class WaveJamPlayerEngine(
       val minResumeMs = when {
         isOfflineLive -> if (wasUnderrun) min(22.0, max(8.0, requestedOffsetMs * 0.42) + autoCushionMs * 0.25) else 4.0
         isOfflineDirect -> min(45.0, 20.0 + autoCushionMs * 0.15)
-        p2pTransportActive -> min(60.0, max(26.0, requestedOffsetMs * 0.20) + autoCushionMs * 0.15)
-        else -> min(85.0, max(40.0, requestedOffsetMs * 0.25) + autoCushionMs * 0.20)
+        p2pTransportActive -> min(36.0, max(16.0, requestedOffsetMs * 0.12) + autoCushionMs * 0.10)
+        else -> min(48.0, max(22.0, requestedOffsetMs * 0.14) + autoCushionMs * 0.12)
       }
       if (bufferedMs < minResumeMs) {
         fillDecayingSilence(outL, outR, 0, blockFrames)
@@ -938,18 +960,18 @@ class WaveJamPlayerEngine(
       val bumpThreshold = when {
         isOfflineLive -> -2.0
         isOfflineDirect -> -2.5
-        else -> 36.0
+        else -> 24.0
       }
       if (tail != null && headroomMs < bumpThreshold && autoCushionMs < maxAutoCushion) {
         val maxStep = when {
           isOfflineLive -> 8.0
           isOfflineDirect -> 14.0
-          else -> 60.0
+          else -> 24.0
         }
         val targetHead = when {
           isOfflineLive -> 5.0
           isOfflineDirect -> 6.5
-          else -> 48.0
+          else -> 36.0
         }
         val bump = (targetHead - headroomMs).coerceIn(2.0, maxStep)
         autoCushionMs = min(maxAutoCushion, autoCushionMs + bump)
@@ -961,7 +983,7 @@ class WaveJamPlayerEngine(
       }
 
       // Drop stale packets ONLY while newer packets exist in queue — never wipe queue empty!
-      val staleDropTol = if (isOfflineLive) 2.5 else 6.0
+      val staleDropTol = if (isOfflineLive) 2.5 else if (isOfflineDirect) 6.0 else 12.0
       while (queue.size > 1) {
         val head = queue.peekFirst() ?: break
         val headDurMs = (head.frameCount * 1000.0) / head.sampleRate
@@ -1222,12 +1244,12 @@ class WaveJamPlayerEngine(
         currPos -= pkt.frameCount
         val next = queue.pollFirst()
         if (next == null) {
-          // Soft fade out on gap; avoid multi-block starvation after a tiny <1ms tail miss in offline live
+          // Soft fade out on gap; avoid multi-block silence stalls on tiny tail misses in offline live & online
           fillDecayingSilence(outL, outR, i, blockFrames)
           currPacket = null
-          val minorTailMiss = isOfflineLive && i >= (blockFrames * 7 / 10)
+          val minorTailMiss = (isOfflineLive && i >= (blockFrames * 7 / 10)) || (!isOfflineDirect && i >= (blockFrames / 2))
           wasUnderrun = !minorTailMiss
-          fadeSamplesRemaining = if (minorTailMiss) 96 else fadeTotalSamples
+          fadeSamplesRemaining = if (minorTailMiss) 72 else fadeTotalSamples
           latestStatus = if (minorTailMiss) "synced" else "buffering"
           val nowWallMs = System.currentTimeMillis()
           val shouldBump = if (!isOfflineDirect) {

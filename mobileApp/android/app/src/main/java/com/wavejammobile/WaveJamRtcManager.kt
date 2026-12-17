@@ -34,7 +34,7 @@ class WaveJamRtcManager(
 ) {
   companion object {
     private const val CHANNEL_LABEL = "wavejam-audio"
-    private const val MAX_DC_BUFFER_BYTES = 16L * 1024L
+    private const val MAX_DC_BUFFER_BYTES = 64L * 1024L
     private const val RETRY_DELAY_MS = 6000L
 
     @Volatile private var webrtcInitialized = false
@@ -296,8 +296,8 @@ class WaveJamRtcManager(
     peers[peerId] = entry
 
     val dcInit = DataChannel.Init().apply {
-      ordered = false
-      maxRetransmits = 0
+      ordered = true
+      maxRetransmits = 2
     }
     val dc = pc.createDataChannel(CHANNEL_LABEL, dcInit)
     if (dc != null) {

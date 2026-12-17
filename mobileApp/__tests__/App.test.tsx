@@ -734,13 +734,16 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(coordinatorSrc).toContain('removeHeader("Sec-WebSocket-Extensions")');
   expect(coordinatorSrc).toContain('tcpNoDelay = true');
   expect(coordinatorSrc).toContain('val candidates = if (v4.isNotEmpty()) v4.take(4) else v6.take(4)');
-  expect(coordinatorSrc).toContain('val maxQueueBytes = if (!isOnlineMode) 48 * 1024L else 16 * 1024L');
+  expect(coordinatorSrc).toContain('val maxQueueBytes = if (!isOnlineMode) 48 * 1024L else 64 * 1024L');
+  expect(coordinatorSrc).toContain('player.updateTargetLatency(targetLatencyMs.toDouble())');
+  expect(coordinatorSrc).toContain('p2pClockSync.sampleCount() >= 4');
   expect(coordinatorSrc).toContain('msg.put("cushionMs", player.latestAutoCushionMs)');
   expect(coordinatorSrc).toContain('WaveJamRtcManager');
   expect(coordinatorSrc).toContain('"rtc:offer", "rtc:answer", "rtc:ice"');
   expect(coordinatorSrc).toContain('msg.put("p2pActive", isOnlineMode && p2pActive)');
   expect(clockSrc).toContain('backgroundIdleMode');
   expect(playerSrc).toContain('freshBufferedMs < 20.0 && freshBufferedMs < minResumeMs');
+  expect(playerSrc).toContain('fun updateTargetLatency');
   expect(playerSrc).toContain('p2pTransportActive -> 180.0');
   expect(playerSrc).toContain('else -> 480.0');
   expect(playerSrc).toContain('if (doAudit && isOfflineDirect && autoCushionMs > trimFloor)');
@@ -750,8 +753,8 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   const gradleSrc = fs.readFileSync(path.join(rootDir, 'android/app/build.gradle'), 'utf8');
   const rtcMgrSrc = fs.readFileSync(path.join(androidJava, 'WaveJamRtcManager.kt'), 'utf8');
   expect(gradleSrc).toContain('io.getstream:stream-webrtc-android:1.3.10');
-  expect(rtcMgrSrc).toContain('ordered = false');
-  expect(rtcMgrSrc).toContain('maxRetransmits = 0');
+  expect(rtcMgrSrc).toContain('ordered = true');
+  expect(rtcMgrSrc).toContain('maxRetransmits = 2');
   expect(rtcMgrSrc).toContain('DataChannel.Observer');
   expect(rtcMgrSrc).toContain('"wjp"');
   expect(rtcMgrSrc).toContain('"wjq"');

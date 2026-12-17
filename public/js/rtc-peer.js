@@ -9,8 +9,8 @@ const ICE_SERVERS = [
 ];
 
 const CHANNEL_LABEL = 'wavejam-audio';
-const DATA_CHANNEL_OPTIONS = { ordered: false, maxRetransmits: 0 };
-const MAX_DC_BUFFER_BYTES = 16 * 1024;
+const DATA_CHANNEL_OPTIONS = { ordered: true, maxRetransmits: 2 };
+const MAX_DC_BUFFER_BYTES = 64 * 1024;
 const RETRY_DELAY_MS = 6000;
 
 /**

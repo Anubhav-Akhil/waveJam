@@ -161,10 +161,10 @@ export class ScheduledAudioEngine {
 
       const isOnlineLatency = this.targetLatencyMs >= 150;
       const minResumeMs = isOnlineLatency
-        ? Math.min(85, Math.max(36, this.targetLatencyMs * 0.22) + this.autoCushionMs * 0.18)
+        ? Math.min(56, Math.max(28, this.targetLatencyMs * 0.16) + this.autoCushionMs * 0.14)
         : Math.min(34, 22 + this.autoCushionMs * 0.10);
       // Wait for pre-roll unless the first packet already holds healthy future lead
-      if (firstTargetCtx < nowCtx + (isOnlineLatency ? 0.045 : 0.022) && queuedAudioMs < minResumeMs) {
+      if (firstTargetCtx < nowCtx + (isOnlineLatency ? 0.032 : 0.022) && queuedAudioMs < minResumeMs) {
         this.status = 'buffering';
         this.bufferedMs = queuedAudioMs;
         return;
@@ -648,7 +648,7 @@ export class SyncPlayerEngine {
     this._clockLockedAtEpoch = Boolean(clockSync.initialized);
     this._epochOutlierStreak = 0;
     if (this.enabled && this.audioCtx) {
-      this._updateAudioEpoch(true);
+      this._updateAudioEpoch(false);
     }
   }
 

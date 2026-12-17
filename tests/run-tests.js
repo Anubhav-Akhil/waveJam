@@ -793,10 +793,10 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/apple-touch-icon\.png\?v=22/);
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=22/);
-    assert.match(html, /\/js\/app\.js\?v=23/);
-    assert.match(appJs, /\.\/visualizer\.js\?v=23/);
-    assert.match(appJs, /\.\/qr-scanner\.js\?v=23/);
-    assert.match(appJs, /\.\/rtc-peer\.js\?v=23/);
+    assert.match(html, /\/js\/app\.js\?v=24/);
+    assert.match(appJs, /\.\/visualizer\.js\?v=24/);
+    assert.match(appJs, /\.\/qr-scanner\.js\?v=24/);
+    assert.match(appJs, /\.\/rtc-peer\.js\?v=24/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
     assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
