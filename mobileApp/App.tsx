@@ -194,16 +194,24 @@ export function pickNextOfflineIndex(
   return null;
 }
 
-export default function App() {
+type AppProps = {
+  notificationTimeoutMs?: number;
+  updateNotificationTimeoutMs?: number;
+};
+
+export default function App(props: AppProps = {}) {
   return (
     <SafeAreaProvider>
       <StatusBar barStyle="dark-content" />
-      <WaveJamApp />
+      <WaveJamApp {...props} />
     </SafeAreaProvider>
   );
 }
 
-function WaveJamApp() {
+function WaveJamApp({
+  notificationTimeoutMs = 4000,
+  updateNotificationTimeoutMs = 5500,
+}: AppProps) {
   const insets = useSafeAreaInsets();
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const chatScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
@@ -458,14 +466,14 @@ function WaveJamApp() {
           setBanner((cur) => (cur === activeBanner ? null : cur));
         }
       });
-    }, 4000);
+    }, notificationTimeoutMs);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
       bannerAnim.stopAnimation();
     };
-  }, [banner, bannerAnim]);
+  }, [banner, bannerAnim, notificationTimeoutMs]);
 
   useEffect(() => {
     if (!(updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen)) return;
@@ -490,14 +498,14 @@ function WaveJamApp() {
           setUpdatePopupVisible(false);
         }
       });
-    }, 5500);
+    }, updateNotificationTimeoutMs);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
       updatePopupAnim.stopAnimation();
     };
-  }, [updatePopupVisible, updateInfo, updateModalOpen, updatePopupAnim]);
+  }, [updatePopupVisible, updateInfo, updateModalOpen, updatePopupAnim, updateNotificationTimeoutMs]);
 
   useEffect(() => {
     let mounted = true;

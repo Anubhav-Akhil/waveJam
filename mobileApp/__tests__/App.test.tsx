@@ -820,7 +820,6 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
 });
 
 test('3D pill notifications automatically animate out backwards when not dismissed manually', async () => {
-  jest.useFakeTimers();
   const prevAvailable = WaveJamNative.isAvailable;
   const origCheck = WaveJamNative.checkAppUpdate;
   const origVer = WaveJamNative.getAppVersionInfo;
@@ -845,7 +844,9 @@ test('3D pill notifications automatically animate out backwards when not dismiss
   let tree: ReactTestRenderer.ReactTestRenderer | undefined;
   try {
     await ReactTestRenderer.act(async () => {
-      tree = ReactTestRenderer.create(<App />);
+      tree = ReactTestRenderer.create(
+        <App updateNotificationTimeoutMs={40} notificationTimeoutMs={40} />,
+      );
     });
     await ReactTestRenderer.act(async () => {
       await Promise.resolve();
@@ -853,16 +854,15 @@ test('3D pill notifications automatically animate out backwards when not dismiss
 
     expect(tree!.root.findByProps({ testID: 'update-pill-popup' })).toBeTruthy();
 
-    // Advance past 5500ms hold + 260ms backward exit animation
+    // Wait for 40ms timeout + 260ms backward exit animation cleanly on real timers
     await ReactTestRenderer.act(async () => {
-      jest.advanceTimersByTime(6200);
+      await new Promise<void>((r) => setTimeout(() => r(), 480));
     });
 
     expect(() => tree!.root.findByProps({ testID: 'update-pill-popup' })).toThrow();
     // Topbar badge still allows opening classic update menu on tap
     expect(tree!.root.findByProps({ testID: 'topbar-update-pill' })).toBeTruthy();
   } finally {
-    jest.useRealTimers();
     WaveJamNative.isAvailable = prevAvailable;
     WaveJamNative.checkAppUpdate = origCheck;
     WaveJamNative.getAppVersionInfo = origVer;
