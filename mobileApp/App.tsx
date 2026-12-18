@@ -289,8 +289,9 @@ function WaveJamApp() {
   const [appVersionInfo, setAppVersionInfo] = useState({ versionCode: 19, versionName: '1.0.19' });
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
-  const [topbarHeight, setTopbarHeight] = useState(52);
-  const dropdownAnim = useRef(new Animated.Value(0)).current;
+  const [updatePopupVisible, setUpdatePopupVisible] = useState(false);
+  const bannerAnim = useRef(new Animated.Value(0)).current;
+  const updatePopupAnim = useRef(new Animated.Value(0)).current;
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateState, setUpdateState] = useState<UpdateProgressEvent | null>(null);
   const [downloadedApkPath, setDownloadedApkPath] = useState('');
@@ -414,7 +415,7 @@ function WaveJamApp() {
         autoPromptedVersionRef.current < info.latestVersionCode
       ) {
         autoPromptedVersionRef.current = info.latestVersionCode;
-        setUpdateModalOpen(true);
+        setUpdatePopupVisible(true);
       }
     } catch {
       // Transient launch network failure is retried automatically when online or returning to foreground
@@ -434,17 +435,30 @@ function WaveJamApp() {
   }, [miniDockVisible, miniDockAnim]);
 
   useEffect(() => {
-    if (showServerConfig || updateModalOpen) {
-      dropdownAnim.setValue(0);
-      Animated.spring(dropdownAnim, {
+    if (banner) {
+      bannerAnim.setValue(0);
+      Animated.spring(bannerAnim, {
         toValue: 1,
         useNativeDriver: true,
-        damping: 18,
-        stiffness: 240,
-        mass: 0.78,
+        damping: 16,
+        stiffness: 250,
+        mass: 0.72,
       }).start();
     }
-  }, [showServerConfig, updateModalOpen, dropdownAnim]);
+  }, [banner, bannerAnim]);
+
+  useEffect(() => {
+    if (updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen) {
+      updatePopupAnim.setValue(0);
+      Animated.spring(updatePopupAnim, {
+        toValue: 1,
+        useNativeDriver: true,
+        damping: 15,
+        stiffness: 245,
+        mass: 0.74,
+      }).start();
+    }
+  }, [updatePopupVisible, updateInfo, updateModalOpen, updatePopupAnim]);
 
   useEffect(() => {
     let mounted = true;
@@ -982,6 +996,7 @@ function WaveJamApp() {
   const handleCheckForUpdates = async (openModal = true) => {
     if (openModal) {
       setShowServerConfig(false);
+      setUpdatePopupVisible(false);
       setUpdateModalOpen(true);
     }
     setUpdateChecking(true);
@@ -1446,25 +1461,27 @@ function WaveJamApp() {
     inputRange: [0, 1],
     outputRange: [110, 0],
   });
-  const dropdownTranslateY = dropdownAnim.interpolate({
+  const bannerTranslateY = bannerAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [-16, 0],
+    outputRange: [-28, 0],
   });
-  const dropdownScale = dropdownAnim.interpolate({
+  const bannerScale = bannerAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.95, 1],
+    outputRange: [0.92, 1],
+  });
+  const updatePopupTranslateY = updatePopupAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-32, 0],
+  });
+  const updatePopupScale = updatePopupAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.9, 1],
   });
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       {/* Top Header */}
-      <View
-        style={styles.topbar}
-        onLayout={(e) => {
-          const h = Math.round(e.nativeEvent.layout.height);
-          if (h > 0 && Math.abs(h - topbarHeight) > 1) setTopbarHeight(h);
-        }}
-      >
+      <View style={styles.topbar}>
         <View style={styles.brand}>
           <View style={styles.brandBadge}>
             <PrismLogoIcon size={17} color="#ffffff" />
@@ -1478,10 +1495,7 @@ function WaveJamApp() {
         <View style={styles.topPills}>
           <Pressable
             testID="topbar-connection-pill"
-            onPress={() => {
-              setUpdateModalOpen(false);
-              setShowServerConfig((v) => !v);
-            }}
+            onPress={() => setShowServerConfig((v) => !v)}
             style={[
               styles.pill,
               styles.pillHeaderCompact,
@@ -1524,8 +1538,8 @@ function WaveJamApp() {
               testID="topbar-update-pill"
               style={styles.updateHeaderPill}
               onPress={() => {
-                setShowServerConfig(false);
-                setUpdateModalOpen((v) => !v);
+                setUpdatePopupVisible(false);
+                setUpdateModalOpen(true);
               }}
               accessibilityLabel="App update available"
             >
@@ -1538,13 +1552,84 @@ function WaveJamApp() {
         </View>
       </View>
 
-      {/* Alert Banner */}
-      {banner && (
-        <View style={[styles.banner, banner.kind === 'info' ? styles.bannerInfo : styles.bannerErr]}>
-          <Text style={styles.bannerText}>{banner.text}</Text>
-          <Pressable onPress={() => setBanner(null)} hitSlop={10}>
-            <Text style={styles.bannerClose}>✕</Text>
-          </Pressable>
+      {/* Collapsible Server URL / Offline Status Switcher */}
+      {showServerConfig && (
+        <View style={styles.serverBar} testID="topbar-server-bar">
+          {netMode === 'offline' ? (
+            <>
+              <View style={styles.sectionHead}>
+                <Text style={[styles.fieldLabel, { flex: 1, flexShrink: 1 }]}>
+                  Offline Wi-Fi / Hotspot IPs (No Internet Needed)
+                </Text>
+                <Pressable style={[styles.chipBtn, { flexShrink: 0, marginRight: 0 }]} onPress={refreshOfflineIps}>
+                  <Text style={styles.chipText}>Refresh IPs</Text>
+                </Pressable>
+              </View>
+              {offlineIps.length > 0 ? (
+                <Text style={styles.monoSm}>
+                  {offlineIps.map((i) => `${i.name}: ${i.address}`).join('  •  ')}
+                </Text>
+              ) : (
+                <Text style={styles.mutedSm}>
+                  Turn on Android Mobile Hotspot or connect devices to the same Wi-Fi network.
+                </Text>
+              )}
+              <Pressable style={[styles.chipBtn, { alignSelf: 'flex-start' }]} onPress={() => switchAppMode('online')}>
+                <Text style={styles.chipText}>Switch to Online Anywhere</Text>
+              </Pressable>
+            </>
+          ) : (
+            <>
+              <Text style={styles.fieldLabel}>Online Anywhere Server URL</Text>
+              <View style={styles.serverInputRow}>
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  value={serverDraft}
+                  onChangeText={setServerDraft}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholder="https://wavejam.anubhavakhil.workers.dev"
+                  placeholderTextColor={COLORS.muted}
+                />
+                <Pressable style={styles.btnDarkSm} onPress={handleSaveServerUrl}>
+                  <Text style={styles.btnDarkText}>Connect</Text>
+                </Pressable>
+              </View>
+              <View style={styles.quickUrlRow}>
+                <Pressable
+                  style={styles.chipBtn}
+                  onPress={() => setServerDraft(DEFAULT_SERVER_URL)}
+                >
+                  <Text style={styles.chipText}>Online (Cloudflare)</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.chipBtn}
+                  onPress={() => switchAppMode('offline')}
+                >
+                  <Text style={styles.chipText}>Go Offline (Hotspot)</Text>
+                </Pressable>
+              </View>
+            </>
+          )}
+
+          <View style={styles.serverUpdateRow}>
+            <Text style={[styles.mutedXs, { flex: 1, minWidth: 135, flexShrink: 1 }]}>
+              App v{appVersionInfo.versionName} •{' '}
+              {updateInfo?.hasUpdate ? `Update v${updateInfo.latestVersionName} ready` : 'Up to date'}
+            </Text>
+            <Pressable
+              style={[
+                styles.chipBtn,
+                updateInfo?.hasUpdate && styles.chipBtnActive,
+                { flexShrink: 0, marginRight: 0 },
+              ]}
+              onPress={() => handleCheckForUpdates(true)}
+            >
+              <Text style={[styles.chipText, updateInfo?.hasUpdate && styles.chipTextActive]}>
+                {updateInfo?.hasUpdate ? 'Update Available' : 'Check Updates'}
+              </Text>
+            </Pressable>
+          </View>
         </View>
       )}
 
@@ -3209,296 +3294,267 @@ function WaveJamApp() {
           </View>
         </View>
       </Modal>
-      {/* Topbar 3D Floating Dropdown (Server Config & Update Notification UI) */}
+      {/* In-App Software Update Modal */}
       <Modal
-        visible={showServerConfig || updateModalOpen}
+        visible={updateModalOpen}
         transparent
-        animationType="none"
+        animationType="fade"
         onRequestClose={() => {
-          if (updateState?.phase === 'downloading' || updateState?.phase === 'verifying') return;
-          setShowServerConfig(false);
-          setUpdateModalOpen(false);
+          if (updateState?.phase !== 'downloading' && updateState?.phase !== 'verifying') {
+            setUpdateModalOpen(false);
+          }
         }}
       >
-        <View style={styles.dropdownOverlay}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => {
-              if (updateState?.phase === 'downloading' || updateState?.phase === 'verifying') return;
-              setShowServerConfig(false);
-              setUpdateModalOpen(false);
-            }}
-          />
-          <Animated.View
-            style={[
-              styles.dropdownWrap,
-              {
-                marginTop: insets.top + topbarHeight + 4,
-                opacity: dropdownAnim,
-                transform: [{ translateY: dropdownTranslateY }, { scale: dropdownScale }],
-              },
-            ]}
-          >
-            <View
-              style={[
-                styles.dropdownPointer,
-                updateModalOpen ? styles.dropdownPointerRight : styles.dropdownPointerMid,
-              ]}
-            />
-            {showServerConfig && !updateModalOpen ? (
-              <View style={styles.dropdown3dCard} testID="topbar-server-3d-dropdown">
-                <View style={styles.dropdown3dAccent} />
-                <View style={styles.sectionHead}>
-                  <View style={styles.badgeDark}>
-                    <Text style={styles.badgeDarkText}>
-                      {netMode === 'offline' ? 'OFFLINE HOTSPOT' : 'CONNECTION & SERVER'}
-                    </Text>
-                  </View>
-                  <Pressable style={styles.circleIconBtnSm} onPress={() => setShowServerConfig(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxHeight: '90%' }]} testID="update-classic-modal">
+            <ScrollView bounces={false} showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
+              <View style={styles.sectionHead}>
+                <View
+                  style={[
+                    styles.badgeDark,
+                    { flexShrink: 1, maxWidth: '82%' },
+                    !updateInfo?.hasUpdate && { backgroundColor: COLORS.surfaceMuted },
+                  ]}
+                >
+                  <Text
+                    style={[styles.badgeDarkText, !updateInfo?.hasUpdate && { color: COLORS.ink }]}
+                    numberOfLines={1}
+                  >
+                    {updateInfo?.hasUpdate ? 'UPDATE AVAILABLE' : 'APP STATUS'}
+                  </Text>
+                </View>
+                {updateState?.phase !== 'downloading' && updateState?.phase !== 'verifying' && (
+                  <Pressable style={[styles.circleIconBtnSm, { flexShrink: 0 }]} onPress={() => setUpdateModalOpen(false)}>
                     <Text style={{ color: COLORS.ink, fontWeight: '700' }}>✕</Text>
                   </Pressable>
-                </View>
-
-                {netMode === 'offline' ? (
-                  <View style={styles.dropdown3dWell}>
-                    <View style={styles.sectionHead}>
-                      <Text style={[styles.fieldLabel, { marginTop: 0, flex: 1, flexShrink: 1 }]}>
-                        Offline Wi-Fi / Hotspot IPs
-                      </Text>
-                      <Pressable style={[styles.chipBtn, { flexShrink: 0, marginRight: 0 }]} onPress={refreshOfflineIps}>
-                        <Text style={styles.chipText}>Refresh IPs</Text>
-                      </Pressable>
-                    </View>
-                    {offlineIps.length > 0 ? (
-                      <Text style={styles.monoSm}>
-                        {offlineIps.map((i) => `${i.name}: ${i.address}`).join('  •  ')}
-                      </Text>
-                    ) : (
-                      <Text style={styles.mutedSm}>
-                        Turn on Android Mobile Hotspot or connect devices to the same Wi-Fi network.
-                      </Text>
-                    )}
-                    <Pressable style={[styles.chipBtn, { alignSelf: 'flex-start', marginTop: 4 }]} onPress={() => switchAppMode('online')}>
-                      <Text style={styles.chipText}>Switch to Online Anywhere</Text>
-                    </Pressable>
-                  </View>
-                ) : (
-                  <View style={styles.dropdown3dWell}>
-                    <Text style={[styles.fieldLabel, { marginTop: 0 }]}>Online Anywhere Server URL</Text>
-                    <View style={styles.serverInputRow}>
-                      <TextInput
-                        style={[styles.input, { flex: 1 }]}
-                        value={serverDraft}
-                        onChangeText={setServerDraft}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        placeholder="https://wavejam.anubhavakhil.workers.dev"
-                        placeholderTextColor={COLORS.muted}
-                      />
-                      <Pressable style={styles.btnDarkSm} onPress={handleSaveServerUrl}>
-                        <Text style={styles.btnDarkText}>Connect</Text>
-                      </Pressable>
-                    </View>
-                    <View style={styles.quickUrlRow}>
-                      <Pressable
-                        style={styles.chipBtn}
-                        onPress={() => setServerDraft(DEFAULT_SERVER_URL)}
-                      >
-                        <Text style={styles.chipText}>Online (Cloudflare)</Text>
-                      </Pressable>
-                      <Pressable
-                        style={styles.chipBtn}
-                        onPress={() => switchAppMode('offline')}
-                      >
-                        <Text style={styles.chipText}>Go Offline (Hotspot)</Text>
-                      </Pressable>
-                    </View>
-                  </View>
                 )}
+              </View>
 
-                <View style={styles.serverUpdateRow}>
-                  <Text style={[styles.mutedXs, { flex: 1, minWidth: 135, flexShrink: 1 }]}>
-                    App v{appVersionInfo.versionName} •{' '}
-                    {updateInfo?.hasUpdate ? `Update v${updateInfo.latestVersionName} ready` : 'Up to date'}
+              <View style={styles.updateHeroRow}>
+                <View style={styles.updateAppIcon}>
+                  <PrismLogoIcon size={22} color="#ffffff" />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.cardSubTitle} numberOfLines={1}>
+                    waveJam {updateInfo?.latestVersionName ? `v${updateInfo.latestVersionName}` : `v${appVersionInfo.versionName}`}
                   </Text>
-                  <Pressable
-                    style={[
-                      styles.chipBtn,
-                      updateInfo?.hasUpdate && styles.chipBtnActive,
-                      { flexShrink: 0, marginRight: 0 },
-                    ]}
-                    onPress={() => handleCheckForUpdates(true)}
-                  >
-                    <Text style={[styles.chipText, updateInfo?.hasUpdate && styles.chipTextActive]}>
-                      {updateInfo?.hasUpdate ? 'Update Available' : 'Check Updates'}
-                    </Text>
-                  </Pressable>
+                  <Text style={[styles.mutedXs, { flexShrink: 1 }]}>
+                    Installed: v{appVersionInfo.versionName} (Build {appVersionInfo.versionCode})
+                    {updateInfo?.sizeBytes ? ` • ${formatBytesMb(updateInfo.sizeBytes)}` : ''}
+                  </Text>
                 </View>
               </View>
-            ) : (
-              <View style={styles.dropdown3dCard} testID="topbar-update-3d-dropdown">
-                <View style={[styles.dropdown3dAccent, updateInfo?.hasUpdate && styles.dropdown3dAccentGreen]} />
-                <ScrollView bounces={false} showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 11 }}>
-                  <View style={styles.sectionHead}>
+
+              {updateInfo?.hasUpdate && (
+                <View style={styles.updateVersionStrip}>
+                  <Text style={styles.monoXs}>v{updateInfo.currentVersionName}</Text>
+                  <Text style={styles.mutedXs}>→</Text>
+                  <Text style={[styles.monoXs, { fontWeight: '700', color: COLORS.green }]}>
+                    v{updateInfo.latestVersionName} (Build {updateInfo.latestVersionCode})
+                  </Text>
+                </View>
+              )}
+
+              <View style={styles.updateNotesBox}>
+                <Text style={[styles.fieldLabel, { marginTop: 0 }]}>
+                  {updateInfo?.hasUpdate ? "What's New" : 'Version Details'}
+                </Text>
+                <Text style={styles.mutedSm}>
+                  {updateChecking
+                    ? 'Checking latest waveJam release…'
+                    : updateInfo?.hasUpdate
+                      ? updateInfo.notes || 'Includes latest audio sync improvements and features.'
+                      : `You are running the latest waveJam release (v${appVersionInfo.versionName}).`}
+                </Text>
+              </View>
+
+              {updateState && (
+                <View style={styles.updateProgressWrap}>
+                  <View style={styles.sliderHead}>
+                    <Text style={styles.mutedXs}>
+                      {updateState.phase === 'downloading'
+                        ? `Downloading APK… ${updateState.progress}%`
+                        : updateState.phase === 'verifying'
+                          ? 'Verifying package…'
+                          : updateState.phase === 'needs_permission'
+                            ? "Enable 'Allow from this source' in Android Settings"
+                            : updateState.phase === 'permission_denied'
+                              ? 'Install permission needed — tap Install below'
+                              : updateState.phase === 'installing'
+                                ? 'Launching Android installer…'
+                                : updateState.message || 'Update status'}
+                    </Text>
+                    {Boolean(updateState.totalBytes) && updateState.phase === 'downloading' && (
+                      <Text style={styles.monoXs}>
+                        {formatBytesMb(updateState.downloadedBytes)} / {formatBytesMb(updateState.totalBytes)}
+                      </Text>
+                    )}
+                  </View>
+                  <View style={styles.updateProgressTrack}>
                     <View
                       style={[
-                        styles.badgeDark,
-                        { flexShrink: 1, maxWidth: '82%' },
-                        !updateInfo?.hasUpdate && { backgroundColor: COLORS.surfaceMuted },
+                        styles.updateProgressFill,
+                        { width: `${Math.max(4, Math.min(100, updateState.progress || 0))}%` },
                       ]}
+                    />
+                  </View>
+                </View>
+              )}
+
+              {updateError && (
+                <Text style={[styles.mutedSm, { color: COLORS.danger }]}>{updateError}</Text>
+              )}
+
+              <View style={[styles.rowGap, { marginTop: 4 }]}>
+                {updateState?.phase === 'downloading' || updateState?.phase === 'verifying' ? (
+                  <View style={[styles.btnPrimary, { flex: 1, opacity: 0.7 }]}>
+                    <Text style={styles.btnPrimaryText}>
+                      {updateState.phase === 'verifying'
+                        ? 'Preparing Installer…'
+                        : `Downloading ${updateState.progress}%`}
+                    </Text>
+                  </View>
+                ) : downloadedApkPath ? (
+                  <>
+                    <Pressable
+                      style={[styles.btnSecondary, { flex: 1 }]}
+                      onPress={() => setUpdateModalOpen(false)}
                     >
-                      <Text
-                        style={[styles.badgeDarkText, !updateInfo?.hasUpdate && { color: COLORS.ink }]}
-                        numberOfLines={1}
-                      >
-                        {updateInfo?.hasUpdate ? 'UPDATE AVAILABLE' : 'APP STATUS'}
+                      <Text style={styles.btnSecondaryText}>Close</Text>
+                    </Pressable>
+                    <Pressable
+                      style={[styles.btnPrimary, { flex: 1.5, flexDirection: 'row', gap: 8 }]}
+                      onPress={handleInstallDownloadedApk}
+                    >
+                      <DownloadIcon size={17} color="#ffffff" />
+                      <Text style={styles.btnPrimaryText}>Install Now</Text>
+                    </Pressable>
+                  </>
+                ) : updateInfo?.hasUpdate ? (
+                  <>
+                    <Pressable
+                      style={[styles.btnSecondary, { flex: 1 }]}
+                      onPress={() => setUpdateModalOpen(false)}
+                    >
+                      <Text style={styles.btnSecondaryText}>Later</Text>
+                    </Pressable>
+                    <Pressable
+                      style={[styles.btnPrimary, { flex: 1.6, flexDirection: 'row', gap: 8 }]}
+                      onPress={handleDownloadAndInstallUpdate}
+                    >
+                      <DownloadIcon size={17} color="#ffffff" />
+                      <Text style={styles.btnPrimaryText}>Download &amp; Install</Text>
+                    </Pressable>
+                  </>
+                ) : (
+                  <>
+                    <Pressable
+                      style={[styles.btnSecondary, { flex: 1 }]}
+                      onPress={() => setUpdateModalOpen(false)}
+                    >
+                      <Text style={styles.btnSecondaryText}>Close</Text>
+                    </Pressable>
+                    <Pressable
+                      style={[styles.btnPrimary, { flex: 1.3 }]}
+                      disabled={updateChecking}
+                      onPress={() => handleCheckForUpdates(false)}
+                    >
+                      <Text style={styles.btnPrimaryText}>
+                        {updateChecking ? 'Checking…' : 'Check Again'}
                       </Text>
-                    </View>
-                    {updateState?.phase !== 'downloading' && updateState?.phase !== 'verifying' && (
-                      <Pressable style={[styles.circleIconBtnSm, { flexShrink: 0 }]} onPress={() => setUpdateModalOpen(false)}>
-                        <Text style={{ color: COLORS.ink, fontWeight: '700' }}>✕</Text>
-                      </Pressable>
-                    )}
-                  </View>
-
-                  <View style={styles.updateHeroRow}>
-                    <View style={styles.updateAppIcon3d}>
-                      <PrismLogoIcon size={22} color="#ffffff" />
-                    </View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={styles.cardSubTitle} numberOfLines={1}>
-                        waveJam {updateInfo?.latestVersionName ? `v${updateInfo.latestVersionName}` : `v${appVersionInfo.versionName}`}
-                      </Text>
-                      <Text style={[styles.mutedXs, { flexShrink: 1 }]}>
-                        Installed: v{appVersionInfo.versionName} (Build {appVersionInfo.versionCode})
-                        {updateInfo?.sizeBytes ? ` • ${formatBytesMb(updateInfo.sizeBytes)}` : ''}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {updateInfo?.hasUpdate && (
-                    <View style={styles.updateVersionStrip}>
-                      <Text style={styles.monoXs}>v{updateInfo.currentVersionName}</Text>
-                      <Text style={styles.mutedXs}>→</Text>
-                      <Text style={[styles.monoXs, { fontWeight: '700', color: COLORS.green }]}>
-                        v{updateInfo.latestVersionName} (Build {updateInfo.latestVersionCode})
-                      </Text>
-                    </View>
-                  )}
-
-                  <View style={styles.dropdown3dWell}>
-                    <Text style={[styles.fieldLabel, { marginTop: 0 }]}>
-                      {updateInfo?.hasUpdate ? "What's New" : 'Version Details'}
-                    </Text>
-                    <Text style={styles.mutedSm}>
-                      {updateChecking
-                        ? 'Checking latest waveJam release…'
-                        : updateInfo?.hasUpdate
-                          ? updateInfo.notes || 'Includes latest audio sync improvements and features.'
-                          : `You are running the latest waveJam release (v${appVersionInfo.versionName}).`}
-                    </Text>
-                  </View>
-
-                  {updateState && (
-                    <View style={styles.updateProgressWrap}>
-                      <View style={styles.sliderHead}>
-                        <Text style={styles.mutedXs}>
-                          {updateState.phase === 'downloading'
-                            ? `Downloading APK… ${updateState.progress}%`
-                            : updateState.phase === 'verifying'
-                              ? 'Verifying package…'
-                              : updateState.phase === 'needs_permission'
-                                ? "Enable 'Allow from this source' in Android Settings"
-                                : updateState.phase === 'permission_denied'
-                                  ? 'Install permission needed — tap Install below'
-                                  : updateState.phase === 'installing'
-                                    ? 'Launching Android installer…'
-                                    : updateState.message || 'Update status'}
-                        </Text>
-                        {Boolean(updateState.totalBytes) && updateState.phase === 'downloading' && (
-                          <Text style={styles.monoXs}>
-                            {formatBytesMb(updateState.downloadedBytes)} / {formatBytesMb(updateState.totalBytes)}
-                          </Text>
-                        )}
-                      </View>
-                      <View style={styles.updateProgressTrack}>
-                        <View
-                          style={[
-                            styles.updateProgressFill,
-                            { width: `${Math.max(4, Math.min(100, updateState.progress || 0))}%` },
-                          ]}
-                        />
-                      </View>
-                    </View>
-                  )}
-
-                  <View style={[styles.rowGap, { marginTop: 2 }]}>
-                    {updateState?.phase === 'downloading' || updateState?.phase === 'verifying' ? (
-                      <View style={[styles.btn3dPrimary, { flex: 1, opacity: 0.7 }]}>
-                        <Text style={styles.btnPrimaryText}>
-                          {updateState.phase === 'verifying'
-                            ? 'Preparing Installer…'
-                            : `Downloading ${updateState.progress}%`}
-                        </Text>
-                      </View>
-                    ) : downloadedApkPath ? (
-                      <>
-                        <Pressable
-                          style={[styles.btn3dSecondary, { flex: 1 }]}
-                          onPress={() => setUpdateModalOpen(false)}
-                        >
-                          <Text style={styles.btnSecondaryText}>Close</Text>
-                        </Pressable>
-                        <Pressable
-                          style={[styles.btn3dPrimary, { flex: 1.5, flexDirection: 'row', gap: 8 }]}
-                          onPress={handleInstallDownloadedApk}
-                        >
-                          <DownloadIcon size={17} color="#ffffff" />
-                          <Text style={styles.btnPrimaryText}>Install Now</Text>
-                        </Pressable>
-                      </>
-                    ) : updateInfo?.hasUpdate ? (
-                      <>
-                        <Pressable
-                          style={[styles.btn3dSecondary, { flex: 1 }]}
-                          onPress={() => setUpdateModalOpen(false)}
-                        >
-                          <Text style={styles.btnSecondaryText}>Later</Text>
-                        </Pressable>
-                        <Pressable
-                          style={[styles.btn3dPrimary, { flex: 1.6, flexDirection: 'row', gap: 8 }]}
-                          onPress={handleDownloadAndInstallUpdate}
-                        >
-                          <DownloadIcon size={17} color="#ffffff" />
-                          <Text style={styles.btnPrimaryText}>Download &amp; Install</Text>
-                        </Pressable>
-                      </>
-                    ) : (
-                      <>
-                        <Pressable
-                          style={[styles.btn3dSecondary, { flex: 1 }]}
-                          onPress={() => setUpdateModalOpen(false)}
-                        >
-                          <Text style={styles.btnSecondaryText}>Close</Text>
-                        </Pressable>
-                        <Pressable
-                          style={[styles.btn3dPrimary, { flex: 1.3 }]}
-                          disabled={updateChecking}
-                          onPress={() => handleCheckForUpdates(false)}
-                        >
-                          <Text style={styles.btnPrimaryText}>
-                            {updateChecking ? 'Checking…' : 'Check Again'}
-                          </Text>
-                        </Pressable>
-                      </>
-                    )}
-                  </View>
-                </ScrollView>
+                    </Pressable>
+                  </>
+                )}
               </View>
-            )}
-          </Animated.View>
+            </ScrollView>
+          </View>
         </View>
       </Modal>
+
+      {/* 3D Animated Pill-Shaped Popup Notifications */}
+      {((updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen) || Boolean(banner)) && (
+        <View
+          pointerEvents="box-none"
+          style={[styles.pillNotificationOverlay, { top: insets.top + 56 }]}
+        >
+          {updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen && (
+            <Animated.View
+              style={{
+                opacity: updatePopupAnim,
+                transform: [{ translateY: updatePopupTranslateY }, { scale: updatePopupScale }],
+              }}
+            >
+              <Pressable
+                testID="update-pill-popup"
+                style={[styles.pill3dPopup, styles.pill3dPopupUpdate]}
+                onPress={() => {
+                  setUpdatePopupVisible(false);
+                  setUpdateModalOpen(true);
+                }}
+                accessibilityLabel={`New update v${updateInfo.latestVersionName} available`}
+              >
+                <View style={[styles.pill3dIconBadge, styles.pill3dIconBadgeGreen]}>
+                  <UpdateArrowIcon size={15} color="#ffffff" />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.pill3dTitle} numberOfLines={1}>
+                    waveJam v{updateInfo.latestVersionName} Ready
+                  </Text>
+                  <Text style={styles.pill3dSub} numberOfLines={1}>
+                    New version available • Tap to update
+                  </Text>
+                </View>
+                <View style={styles.pill3dActionTag}>
+                  <Text style={styles.pill3dActionTagText}>Update</Text>
+                </View>
+                <Pressable
+                  testID="update-pill-close"
+                  style={styles.pill3dCloseBtn}
+                  onPress={(e) => {
+                    e.stopPropagation?.();
+                    setUpdatePopupVisible(false);
+                  }}
+                  hitSlop={8}
+                >
+                  <Text style={styles.pill3dCloseText}>✕</Text>
+                </Pressable>
+              </Pressable>
+            </Animated.View>
+          )}
+
+          {banner && (
+            <Animated.View
+              testID="toast-pill-popup"
+              style={[
+                styles.pill3dPopup,
+                banner.kind === 'info' ? styles.pill3dPopupInfo : styles.pill3dPopupErr,
+                {
+                  opacity: bannerAnim,
+                  transform: [{ translateY: bannerTranslateY }, { scale: bannerScale }],
+                },
+              ]}
+            >
+              <View
+                style={[
+                  styles.pill3dStatusDot,
+                  { backgroundColor: banner.kind === 'info' ? COLORS.green : COLORS.danger },
+                ]}
+              />
+              <Text style={styles.pill3dBannerText} numberOfLines={3}>
+                {banner.text}
+              </Text>
+              <Pressable
+                testID="toast-pill-close"
+                style={styles.pill3dCloseBtn}
+                onPress={() => setBanner(null)}
+                hitSlop={8}
+              >
+                <Text style={styles.pill3dCloseText}>✕</Text>
+              </Pressable>
+            </Animated.View>
+          )}
+        </View>
+      )}
 
       {/* Global Screen Reaction Overlay matching browser floatUpGlobal */}
       <View pointerEvents="none" style={styles.globalReactionOverlay}>
@@ -3670,148 +3726,110 @@ const styles = StyleSheet.create({
   },
   serverInputRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   quickUrlRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
-  banner: {
-    marginHorizontal: 14,
-    marginBottom: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    borderRadius: 16,
-    borderBottomWidth: 3.5,
+  pillNotificationOverlay: {
+    position: 'absolute',
+    left: 14,
+    right: 14,
+    zIndex: 50,
+    gap: 8,
+  },
+  pill3dPopup: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: 10,
-    elevation: 6,
-    shadowColor: '#000',
-    shadowOpacity: 0.12,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 4 },
-  },
-  bannerErr: {
-    backgroundColor: '#fef2f2',
-    borderWidth: 1,
-    borderColor: '#f3b4b4',
-    borderBottomColor: '#dc7a7a',
-  },
-  bannerInfo: {
-    backgroundColor: '#f4f7fe',
-    borderWidth: 1,
-    borderColor: '#bcd2fa',
-    borderBottomColor: '#8cb3f5',
-  },
-  dropdownOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(17,17,20,0.28)',
     paddingHorizontal: 14,
-  },
-  dropdownWrap: {
-    width: '100%',
-    maxHeight: '80%',
-  },
-  dropdownPointer: {
-    width: 14,
-    height: 14,
+    paddingVertical: 10,
+    borderRadius: 999,
     backgroundColor: '#fcfcf9',
-    borderTopWidth: 1,
-    borderLeftWidth: 1,
-    borderColor: 'rgba(17,17,17,0.14)',
-    transform: [{ rotate: '45deg' }],
-    marginBottom: -7,
-    zIndex: 2,
-    elevation: 6,
-  },
-  dropdownPointerMid: {
-    alignSelf: 'flex-end',
-    marginRight: 96,
-  },
-  dropdownPointerRight: {
-    alignSelf: 'flex-end',
-    marginRight: 28,
-  },
-  dropdown3dCard: {
-    backgroundColor: '#fcfcf9',
-    borderRadius: 22,
-    padding: 16,
-    paddingTop: 14,
     borderWidth: 1,
     borderTopWidth: 1.5,
     borderBottomWidth: 4.5,
     borderColor: 'rgba(17,17,17,0.14)',
     borderTopColor: '#ffffff',
     borderBottomColor: 'rgba(17,17,17,0.22)',
-    gap: 11,
-    overflow: 'hidden',
-    elevation: 18,
-    shadowColor: '#000',
-    shadowOpacity: 0.24,
-    shadowRadius: 22,
-    shadowOffset: { width: 0, height: 12 },
-  },
-  dropdown3dAccent: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 3.5,
-    backgroundColor: COLORS.ink,
-  },
-  dropdown3dAccentGreen: {
-    backgroundColor: COLORS.green,
-  },
-  dropdown3dWell: {
-    padding: 12,
-    borderRadius: 15,
-    backgroundColor: '#f1efe8',
-    borderWidth: 1,
-    borderTopWidth: 1.5,
-    borderColor: 'rgba(17,17,17,0.10)',
-    borderTopColor: 'rgba(17,17,17,0.14)',
-    gap: 6,
-  },
-  updateAppIcon3d: {
-    width: 46,
-    height: 46,
-    borderRadius: 14,
-    backgroundColor: '#141416',
-    borderBottomWidth: 3,
-    borderBottomColor: '#000000',
-    alignItems: 'center',
-    justifyContent: 'center',
-    elevation: 5,
+    elevation: 14,
     shadowColor: '#000',
     shadowOpacity: 0.22,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 3 },
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 8 },
   },
-  btn3dPrimary: {
+  pill3dPopupUpdate: {
+    backgroundColor: '#fcfcf9',
+    borderColor: 'rgba(20,122,67,0.28)',
+    borderBottomColor: 'rgba(20,122,67,0.45)',
+  },
+  pill3dPopupInfo: {
+    backgroundColor: '#f4f7fe',
+    borderColor: '#bcd2fa',
+    borderBottomColor: '#7ea8f4',
+  },
+  pill3dPopupErr: {
+    backgroundColor: '#fef2f2',
+    borderColor: '#f3b4b4',
+    borderBottomColor: '#d96f6f',
+  },
+  pill3dIconBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: COLORS.ink,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderRadius: 14,
-    borderBottomWidth: 3.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderBottomWidth: 2,
     borderBottomColor: '#000000',
+  },
+  pill3dIconBadgeGreen: {
+    backgroundColor: COLORS.green,
+    borderBottomColor: '#0c4d29',
+  },
+  pill3dStatusDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    marginLeft: 2,
+  },
+  pill3dTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.ink,
+  },
+  pill3dSub: {
+    fontSize: 11,
+    color: COLORS.muted,
+    marginTop: 1,
+  },
+  pill3dBannerText: {
+    flex: 1,
+    color: COLORS.ink,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  pill3dActionTag: {
+    backgroundColor: COLORS.ink,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderBottomWidth: 2,
+    borderBottomColor: '#000000',
+  },
+  pill3dActionTagText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  pill3dCloseBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: 'rgba(17,17,17,0.07)',
     alignItems: 'center',
     justifyContent: 'center',
-    elevation: 4,
-    shadowColor: '#000',
-    shadowOpacity: 0.2,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 3 },
   },
-  btn3dSecondary: {
-    backgroundColor: '#f4f3ee',
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderBottomWidth: 3.5,
-    borderColor: COLORS.borderStrong,
-    borderBottomColor: 'rgba(17,17,17,0.22)',
-    alignItems: 'center',
-    justifyContent: 'center',
+  pill3dCloseText: {
+    color: COLORS.ink,
+    fontWeight: '700',
+    fontSize: 12,
   },
-  bannerText: { flex: 1, color: COLORS.ink, fontSize: 13, fontWeight: '500' },
-  bannerClose: { color: COLORS.ink, fontWeight: '700', fontSize: 15 },
   scrollPad: { paddingHorizontal: 14, paddingTop: 4, gap: 12 },
   stack: { gap: 12 },
   stackSm: { gap: 10 },

@@ -202,24 +202,19 @@ test('App surfaces available update in header and prominently at top of Home wit
 
     const dump = JSON.stringify(tree!.toJSON());
     expect(dump).toContain('v1.0.21');
-    expect(dump).toContain('UPDATE AVAILABLE');
-    expect(tree!.root.findByProps({ testID: 'topbar-update-3d-dropdown' })).toBeTruthy();
+    // Launch detection announces update via 3D pill popup notification (does NOT auto-open full modal)
+    const updatePillPopup = tree!.root.findByProps({ testID: 'update-pill-popup' });
+    expect(updatePillPopup).toBeTruthy();
+    expect(() => tree!.root.findByProps({ testID: 'update-classic-modal' })).toThrow();
 
-    // Tapping topbar connection pill switches to the topbar 3D server dropdown cleanly
-    const connPill = tree!.root.findByProps({ testID: 'topbar-connection-pill' });
+    // Tapping the 3D update pill notification opens the classic centered Update Menu
     await ReactTestRenderer.act(async () => {
-      connPill.props.onPress();
+      updatePillPopup.props.onPress();
     });
-    expect(tree!.root.findByProps({ testID: 'topbar-server-3d-dropdown' })).toBeTruthy();
+    expect(tree!.root.findByProps({ testID: 'update-classic-modal' })).toBeTruthy();
+    expect(JSON.stringify(tree!.toJSON())).toContain('UPDATE AVAILABLE');
 
-    // Tapping Update pill in topbar re-opens the exact same 3D update dropdown UI
-    const topUpdatePill = tree!.root.findByProps({ testID: 'topbar-update-pill' });
-    await ReactTestRenderer.act(async () => {
-      topUpdatePill.props.onPress();
-    });
-    expect(tree!.root.findByProps({ testID: 'topbar-update-3d-dropdown' })).toBeTruthy();
-
-    // Dismiss auto modal via "Later" and switch to "Home" tab to inspect Home App Updates card
+    // Dismiss classic update modal via "Later"
     const pressByText = (text: string) => {
       const labelNode = tree!.root.findAll((n) => n.props?.children === text)[0];
       let cur: any = labelNode;
@@ -229,6 +224,27 @@ test('App surfaces available update in header and prominently at top of Home wit
     await ReactTestRenderer.act(async () => {
       pressByText('Later').props.onPress();
     });
+    expect(() => tree!.root.findByProps({ testID: 'update-classic-modal' })).toThrow();
+
+    // Tapping Update pill in topbar re-opens the same classic centered Update Menu
+    const topUpdatePill = tree!.root.findByProps({ testID: 'topbar-update-pill' });
+    await ReactTestRenderer.act(async () => {
+      topUpdatePill.props.onPress();
+    });
+    expect(tree!.root.findByProps({ testID: 'update-classic-modal' })).toBeTruthy();
+
+    await ReactTestRenderer.act(async () => {
+      pressByText('Later').props.onPress();
+    });
+
+    // Tapping topbar connection pill opens the classic inline server bar
+    const connPill = tree!.root.findByProps({ testID: 'topbar-connection-pill' });
+    await ReactTestRenderer.act(async () => {
+      connPill.props.onPress();
+    });
+    expect(tree!.root.findByProps({ testID: 'topbar-server-bar' })).toBeTruthy();
+
+    // Switch to "Home" tab to inspect Home App Updates card
     await ReactTestRenderer.act(async () => {
       pressByText('Home').props.onPress();
     });
@@ -237,6 +253,19 @@ test('App surfaces available update in header and prominently at top of Home wit
     expect(homeDump).toContain('App Updates');
     expect(homeDump).toContain('v1.0.21 New');
     expect(homeDump.indexOf('App Updates')).toBeLessThan(homeDump.indexOf('MOBILE ANDROID STUDIO'));
+
+    // Trigger a validation banner toast and verify 3D pill popup notification renders & dismisses
+    await ReactTestRenderer.act(async () => {
+      pressByText('Join Room').props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      pressByText('Join & Sync Audio').props.onPress();
+    });
+    expect(tree!.root.findByProps({ testID: 'toast-pill-popup' })).toBeTruthy();
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'toast-pill-close' }).props.onPress();
+    });
+    expect(() => tree!.root.findByProps({ testID: 'toast-pill-popup' })).toThrow();
   } finally {
     WaveJamNative.isAvailable = prevAvailable;
     WaveJamNative.checkAppUpdate = origCheck;
