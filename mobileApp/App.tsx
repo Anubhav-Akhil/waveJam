@@ -4,6 +4,7 @@ import {
   AppState,
   BackHandler,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -310,6 +311,9 @@ function WaveJamApp({
   const bannerAnim = useRef(new Animated.Value(0)).current;
   const updatePopupAnim = useRef(new Animated.Value(0)).current;
   const detailCardAnim = useRef(new Animated.Value(0)).current;
+  const pillSwipeY = useRef(new Animated.Value(0)).current;
+  const cardSwipeY = useRef(new Animated.Value(0)).current;
+  const dismissActiveNotifRef = useRef<(source: 'pill' | 'card') => void>(() => {});
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateState, setUpdateState] = useState<UpdateProgressEvent | null>(null);
   const [downloadedApkPath, setDownloadedApkPath] = useState('');
@@ -475,13 +479,14 @@ function WaveJamApp({
     if (!banner) return;
     let cancelled = false;
     const activeBanner = banner;
+    pillSwipeY.setValue(0);
     bannerAnim.setValue(0);
     Animated.spring(bannerAnim, {
       toValue: 1,
       useNativeDriver: true,
-      damping: 16,
-      stiffness: 245,
-      mass: 0.7,
+      damping: 12,
+      stiffness: 295,
+      mass: 0.58,
     }).start();
 
     if (notifExpanded === 'toast') {
@@ -495,7 +500,7 @@ function WaveJamApp({
       if (cancelled) return;
       Animated.timing(bannerAnim, {
         toValue: 0,
-        duration: 260,
+        duration: 240,
         useNativeDriver: true,
       }).start(({ finished }) => {
         if (!cancelled && finished) {
@@ -510,18 +515,19 @@ function WaveJamApp({
       clearTimeout(timer);
       bannerAnim.stopAnimation();
     };
-  }, [banner, bannerAnim, notificationTimeoutMs, notifExpanded]);
+  }, [banner, bannerAnim, pillSwipeY, notificationTimeoutMs, notifExpanded]);
 
   useEffect(() => {
     if (!(updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen)) return;
     let cancelled = false;
+    pillSwipeY.setValue(0);
     updatePopupAnim.setValue(0);
     Animated.spring(updatePopupAnim, {
       toValue: 1,
       useNativeDriver: true,
-      damping: 15,
-      stiffness: 240,
-      mass: 0.72,
+      damping: 12,
+      stiffness: 290,
+      mass: 0.6,
     }).start();
 
     if (notifExpanded === 'update') {
@@ -535,7 +541,7 @@ function WaveJamApp({
       if (cancelled) return;
       Animated.timing(updatePopupAnim, {
         toValue: 0,
-        duration: 260,
+        duration: 240,
         useNativeDriver: true,
       }).start(({ finished }) => {
         if (!cancelled && finished) {
@@ -550,20 +556,121 @@ function WaveJamApp({
       clearTimeout(timer);
       updatePopupAnim.stopAnimation();
     };
-  }, [updatePopupVisible, updateInfo, updateModalOpen, updatePopupAnim, updateNotificationTimeoutMs, notifExpanded]);
+  }, [updatePopupVisible, updateInfo, updateModalOpen, updatePopupAnim, pillSwipeY, updateNotificationTimeoutMs, notifExpanded]);
 
   useEffect(() => {
     if (notifExpanded) {
+      cardSwipeY.setValue(0);
       detailCardAnim.setValue(0);
       Animated.spring(detailCardAnim, {
         toValue: 1,
         useNativeDriver: true,
-        damping: 17,
-        stiffness: 250,
-        mass: 0.75,
+        damping: 15,
+        stiffness: 270,
+        mass: 0.68,
       }).start();
     }
-  }, [notifExpanded, detailCardAnim]);
+  }, [notifExpanded, detailCardAnim, cardSwipeY]);
+
+  const activePillKind: 'toast' | 'update' | null =
+    banner && notifExpanded !== 'toast'
+      ? 'toast'
+      : updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen && notifExpanded !== 'update'
+        ? 'update'
+        : null;
+
+  dismissActiveNotifRef.current = (source: 'pill' | 'card') => {
+    if (source === 'card') {
+      const target = notifExpanded;
+      setNotifExpanded(null);
+      if (target === 'update') setUpdatePopupVisible(false);
+      else if (target === 'toast') setBanner(null);
+      return;
+    }
+    if (activePillKind === 'toast') {
+      setNotifExpanded((cur) => (cur === 'toast' ? null : cur));
+      setBanner(null);
+    } else if (activePillKind === 'update') {
+      setNotifExpanded((cur) => (cur === 'update' ? null : cur));
+      setUpdatePopupVisible(false);
+    }
+  };
+
+  const pillPanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_, g) =>
+        g.dy < -5 && Math.abs(g.dy) >= Math.abs(g.dx),
+      onPanResponderMove: (_, g) => {
+        pillSwipeY.setValue(g.dy < 0 ? Math.max(g.dy, -72) : g.dy * 0.15);
+      },
+      onPanResponderRelease: (_, g) => {
+        if (g.dy <= -16 || g.vy <= -0.28) {
+          Animated.timing(pillSwipeY, {
+            toValue: -64,
+            duration: 150,
+            useNativeDriver: true,
+          }).start(() => {
+            pillSwipeY.setValue(0);
+            dismissActiveNotifRef.current('pill');
+          });
+        } else {
+          Animated.spring(pillSwipeY, {
+            toValue: 0,
+            useNativeDriver: true,
+            damping: 16,
+            stiffness: 260,
+          }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(pillSwipeY, {
+          toValue: 0,
+          useNativeDriver: true,
+          damping: 16,
+          stiffness: 260,
+        }).start();
+      },
+    }),
+  ).current;
+
+  const cardPanResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_, g) =>
+        g.dy < -6 && Math.abs(g.dy) >= Math.abs(g.dx),
+      onPanResponderMove: (_, g) => {
+        cardSwipeY.setValue(g.dy < 0 ? Math.max(g.dy, -96) : g.dy * 0.15);
+      },
+      onPanResponderRelease: (_, g) => {
+        if (g.dy <= -24 || g.vy <= -0.35) {
+          Animated.timing(cardSwipeY, {
+            toValue: -84,
+            duration: 160,
+            useNativeDriver: true,
+          }).start(() => {
+            cardSwipeY.setValue(0);
+            dismissActiveNotifRef.current('card');
+          });
+        } else {
+          Animated.spring(cardSwipeY, {
+            toValue: 0,
+            useNativeDriver: true,
+            damping: 16,
+            stiffness: 260,
+          }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(cardSwipeY, {
+          toValue: 0,
+          useNativeDriver: true,
+          damping: 16,
+          stiffness: 260,
+        }).start();
+      },
+    }),
+  ).current;
 
   useEffect(() => {
     let mounted = true;
@@ -1580,13 +1687,21 @@ function WaveJamApp({
     inputRange: [0, 1],
     outputRange: [110, 0],
   });
+  const bannerTranslateX = bannerAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-16, 0],
+  });
   const bannerTranslateY = bannerAnim.interpolate({
     inputRange: [0, 1],
     outputRange: [-6, 0],
   });
   const bannerScale = bannerAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.85, 1],
+    outputRange: [0.78, 1],
+  });
+  const updatePopupTranslateX = updatePopupAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-16, 0],
   });
   const updatePopupTranslateY = updatePopupAnim.interpolate({
     inputRange: [0, 1],
@@ -1594,11 +1709,11 @@ function WaveJamApp({
   });
   const updatePopupScale = updatePopupAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.85, 1],
+    outputRange: [0.78, 1],
   });
   const detailTranslateY = detailCardAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [-6, 0],
+    outputRange: [-8, 0],
   });
   const detailScale = detailCardAnim.interpolate({
     inputRange: [0, 1],
@@ -1619,6 +1734,75 @@ function WaveJamApp({
           </Text>
         </View>
 
+        <View testID="topbar-center-pill-slot" style={styles.topbarCenterSlot}>
+          {activePillKind === 'toast' && banner ? (
+            <Animated.View
+              testID="toast-pill-gesture"
+              {...pillPanResponder.panHandlers}
+              style={{
+                maxWidth: '100%',
+                opacity: bannerAnim,
+                transform: [
+                  { translateX: bannerTranslateX },
+                  { translateY: Animated.add(bannerTranslateY, pillSwipeY) },
+                  { scale: bannerScale },
+                ],
+              }}
+            >
+              <Pressable
+                testID="toast-pill-popup"
+                style={[styles.islandPill, banner.kind === 'error' && styles.islandPillDanger]}
+                onPress={() => {
+                  cardSwipeY.setValue(0);
+                  setNotifExpanded('toast');
+                }}
+                accessibilityLabel={`Open details: ${banner.pill}`}
+              >
+                <View
+                  style={[styles.islandPillGlow, banner.kind === 'error' && styles.islandPillGlowDanger]}
+                  pointerEvents="none"
+                />
+                <Text style={[styles.islandPillIcon, banner.kind === 'error' && { color: '#ff6b6b' }]}>
+                  {banner.icon}
+                </Text>
+                <Text style={styles.islandPillText} numberOfLines={1} ellipsizeMode="tail">
+                  {banner.pill}
+                </Text>
+              </Pressable>
+            </Animated.View>
+          ) : activePillKind === 'update' && updateInfo?.hasUpdate ? (
+            <Animated.View
+              testID="update-pill-gesture"
+              {...pillPanResponder.panHandlers}
+              style={{
+                maxWidth: '100%',
+                opacity: updatePopupAnim,
+                transform: [
+                  { translateX: updatePopupTranslateX },
+                  { translateY: Animated.add(updatePopupTranslateY, pillSwipeY) },
+                  { scale: updatePopupScale },
+                ],
+              }}
+            >
+              <Pressable
+                testID="update-pill-popup"
+                style={styles.islandPill}
+                onPress={() => {
+                  cardSwipeY.setValue(0);
+                  setNotifExpanded('update');
+                }}
+                accessibilityLabel={`Open details: v${updateInfo.latestVersionName} Ready`}
+              >
+                <View style={styles.islandPillGlow} pointerEvents="none" />
+                <UpdateArrowIcon size={13} color="#c8f33c" />
+                <Text style={styles.islandPillText} numberOfLines={1} ellipsizeMode="tail">
+                  v{updateInfo.latestVersionName} Ready
+                </Text>
+              </Pressable>
+            </Animated.View>
+          ) : null}
+        </View>
+
         <View style={styles.topPills}>
           <Pressable
             testID="topbar-connection-pill"
@@ -1626,7 +1810,7 @@ function WaveJamApp({
             style={[
               styles.pill,
               styles.pillHeaderCompact,
-              { maxWidth: 132, flexShrink: 1 },
+              { maxWidth: activePillKind ? 96 : 132, flexShrink: 1 },
               connStatus === 'connected'
                 ? styles.pillGreen
                 : connStatus === 'connecting'
@@ -1660,7 +1844,7 @@ function WaveJamApp({
             </View>
           )}
 
-          {updateInfo?.hasUpdate && (
+          {updateInfo?.hasUpdate && activePillKind !== 'update' && (
             <Pressable
               testID="topbar-update-pill"
               style={styles.updateHeaderPill}
@@ -3598,188 +3782,104 @@ function WaveJamApp({
         </View>
       </Modal>
 
-      {/* Top-Center Dark + Lime Expandable Status Island */}
-      {((updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen) || Boolean(banner)) && (
+      {/* Top-Center Dark + Lime Detailed Card Portal (Swipe up to dismiss) */}
+      {notifExpanded && ((notifExpanded === 'update' && updateInfo?.hasUpdate && !updateModalOpen) || (notifExpanded === 'toast' && Boolean(banner))) && (
         <View
           pointerEvents="box-none"
-          style={[styles.islandSlotOverlay, { top: insets.top + 54 }]}
+          style={[styles.islandSlotOverlay, { top: insets.top + 56 }]}
         >
-          {updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen && notifExpanded !== 'update' && (
-            <Animated.View
-              style={{
-                opacity: updatePopupAnim,
-                transform: [{ translateY: updatePopupTranslateY }, { scale: updatePopupScale }],
-              }}
-            >
-              <Pressable
-                testID="update-pill-popup"
-                style={styles.islandPill}
-                onPress={() => setNotifExpanded('update')}
-                accessibilityLabel={`Open details: v${updateInfo.latestVersionName} Ready`}
-              >
-                <View style={styles.islandPillGlow} pointerEvents="none" />
-                <UpdateArrowIcon size={14} color="#c8f33c" />
-                <Text style={styles.islandPillText} numberOfLines={1}>
-                  v{updateInfo.latestVersionName} Ready
-                </Text>
-                <Pressable
-                  testID="update-pill-close"
-                  style={styles.islandPillClose}
-                  onPress={(e) => {
-                    e.stopPropagation?.();
-                    setNotifExpanded(null);
-                    setUpdatePopupVisible(false);
-                  }}
-                  hitSlop={8}
-                >
-                  <Text style={styles.islandPillCloseText}>✕</Text>
-                </Pressable>
-              </Pressable>
-            </Animated.View>
-          )}
+          <Animated.View
+            testID="detailed-notif-popup"
+            {...cardPanResponder.panHandlers}
+            style={[
+              styles.islandWrap,
+              {
+                opacity: detailCardAnim,
+                transform: [
+                  { translateY: Animated.add(detailTranslateY, cardSwipeY) },
+                  { scale: detailScale },
+                ],
+              },
+            ]}
+          >
+            {(() => {
+              const isUpd = notifExpanded === 'update' && Boolean(updateInfo?.hasUpdate);
+              const isErr = !isUpd && banner?.kind === 'error';
+              const accentHex = isErr ? '#ff6b6b' : '#c8f33c';
+              const titleMsg = isUpd
+                ? `WaveJam v${updateInfo?.latestVersionName} Ready`
+                : banner?.text || '';
+              const subMsg = isUpd
+                ? updateInfo?.notes || 'Tap Open Menu to download & install'
+                : banner?.sub || '';
+              const iconChar = isUpd ? '⬇' : banner?.icon || '●';
 
-          {banner && notifExpanded !== 'toast' && !(updatePopupVisible && updateInfo?.hasUpdate && notifExpanded === 'update') && (
-            <Animated.View
-              style={{
-                opacity: bannerAnim,
-                transform: [{ translateY: bannerTranslateY }, { scale: bannerScale }],
-              }}
-            >
-              <Pressable
-                testID="toast-pill-popup"
-                style={[styles.islandPill, banner.kind === 'error' && styles.islandPillDanger]}
-                onPress={() => setNotifExpanded('toast')}
-                accessibilityLabel={`Open details: ${banner.pill}`}
-              >
-                <View
-                  style={[styles.islandPillGlow, banner.kind === 'error' && styles.islandPillGlowDanger]}
-                  pointerEvents="none"
-                />
-                <Text style={[styles.islandPillIcon, banner.kind === 'error' && { color: '#ff6b6b' }]}>
-                  {banner.icon}
-                </Text>
-                <Text style={styles.islandPillText} numberOfLines={1}>
-                  {banner.pill}
-                </Text>
-                <Pressable
-                  testID="toast-pill-close"
-                  style={styles.islandPillClose}
-                  onPress={(e) => {
-                    e.stopPropagation?.();
-                    setNotifExpanded(null);
-                    setBanner(null);
-                  }}
-                  hitSlop={8}
-                >
-                  <Text style={styles.islandPillCloseText}>✕</Text>
-                </Pressable>
-              </Pressable>
-            </Animated.View>
-          )}
+              return (
+                <>
+                  <View
+                    style={[
+                      styles.islandBottomLip,
+                      { backgroundColor: accentHex },
+                    ]}
+                  >
+                    <Text style={styles.islandStatusFooter}>Swipe up to close</Text>
+                  </View>
 
-          {notifExpanded && (
-            <Animated.View
-              testID="detailed-notif-popup"
-              style={[
-                styles.islandWrap,
-                {
-                  opacity: detailCardAnim,
-                  transform: [{ translateY: detailTranslateY }, { scale: detailScale }],
-                },
-              ]}
-            >
-              {(() => {
-                const isUpd = notifExpanded === 'update' && Boolean(updateInfo?.hasUpdate);
-                const isErr = !isUpd && banner?.kind === 'error';
-                const accentHex = isErr ? '#ff6b6b' : '#c8f33c';
-                const titleMsg = isUpd
-                  ? `WaveJam v${updateInfo?.latestVersionName} Ready`
-                  : banner?.text || '';
-                const subMsg = isUpd
-                  ? updateInfo?.notes || 'Tap Open Menu to download & install'
-                  : banner?.sub || '';
-                const iconChar = isUpd ? '⬇' : banner?.icon || '●';
-
-                return (
-                  <>
-                    <View
-                      style={[
-                        styles.islandBottomLip,
-                        { backgroundColor: accentHex },
-                      ]}
-                    >
-                      <Text style={styles.islandStatusFooter}>WaveJam</Text>
+                  <View style={styles.islandCard}>
+                    <View style={styles.islandTopRow}>
+                      <Text style={styles.islandMutedSm}>
+                        {isUpd ? 'WaveJam Update' : 'WaveJam'}
+                      </Text>
+                      <Text style={styles.islandMutedSm}>now</Text>
                     </View>
 
-                    <View style={styles.islandCard}>
-                      <View style={styles.islandTopRow}>
-                        <Text style={styles.islandMutedSm}>
-                          {isUpd ? 'WaveJam Update' : 'WaveJam'}
-                        </Text>
-                        <View style={styles.islandTopRight}>
-                          <Text style={styles.islandMutedSm}>now</Text>
-                          <Pressable
-                            testID="detailed-notif-close"
-                            onPress={() => {
-                              setNotifExpanded(null);
-                              if (isUpd) setUpdatePopupVisible(false);
-                              else setBanner(null);
-                            }}
-                            hitSlop={10}
-                          >
-                            <Text style={styles.islandMutedSm}>✕</Text>
-                          </Pressable>
-                        </View>
-                      </View>
-
-                      <View style={styles.islandWhoRow}>
-                        <View style={styles.islandCircleIc}>
-                          {isUpd ? (
-                            <UpdateArrowIcon size={20} color="#c8f33c" />
-                          ) : (
-                            <Text style={[styles.islandIcText, { color: accentHex }]}>{iconChar}</Text>
-                          )}
-                        </View>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text style={styles.islandMsg} numberOfLines={3}>
-                            {titleMsg}
-                          </Text>
-                          <View style={styles.islandSubRow}>
-                            <View style={[styles.islandDot, { backgroundColor: accentHex }]} />
-                            <Text style={[styles.islandMutedSm, { flex: 1 }]} numberOfLines={2}>
-                              {subMsg}
-                            </Text>
-                          </View>
-                        </View>
-                      </View>
-
-                      <View style={styles.islandBtnRow}>
-                        <Pressable
-                          style={[styles.islandBtn, { flex: 1 }]}
-                          onPress={() => setNotifExpanded(null)}
-                        >
-                          <Text style={styles.islandBtnText}>Dismiss</Text>
-                        </Pressable>
-                        {isUpd && (
-                          <Pressable
-                            testID="detailed-notif-action"
-                            style={[styles.islandBtnPrimary, { flex: 1 }]}
-                            onPress={() => {
-                              setNotifExpanded(null);
-                              setUpdatePopupVisible(false);
-                              setUpdateModalOpen(true);
-                            }}
-                          >
-                            <Text style={styles.islandBtnPrimaryText}>Open Menu</Text>
-                          </Pressable>
+                    <View style={styles.islandWhoRow}>
+                      <View style={styles.islandCircleIc}>
+                        {isUpd ? (
+                          <UpdateArrowIcon size={20} color="#c8f33c" />
+                        ) : (
+                          <Text style={[styles.islandIcText, { color: accentHex }]}>{iconChar}</Text>
                         )}
                       </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.islandMsg} numberOfLines={3}>
+                          {titleMsg}
+                        </Text>
+                        <View style={styles.islandSubRow}>
+                          <View style={[styles.islandDot, { backgroundColor: accentHex }]} />
+                          <Text style={[styles.islandMutedSm, { flex: 1 }]} numberOfLines={2}>
+                            {subMsg}
+                          </Text>
+                        </View>
+                      </View>
                     </View>
-                  </>
-                );
-              })()}
-            </Animated.View>
-          )}
+
+                    <View style={styles.islandBtnRow}>
+                      <Pressable
+                        style={[styles.islandBtn, { flex: 1 }]}
+                        onPress={() => setNotifExpanded(null)}
+                      >
+                        <Text style={styles.islandBtnText}>Dismiss</Text>
+                      </Pressable>
+                      {isUpd && (
+                        <Pressable
+                          testID="detailed-notif-action"
+                          style={[styles.islandBtnPrimary, { flex: 1 }]}
+                          onPress={() => {
+                            setNotifExpanded(null);
+                            setUpdatePopupVisible(false);
+                            setUpdateModalOpen(true);
+                          }}
+                        >
+                          <Text style={styles.islandBtnPrimaryText}>Open Menu</Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  </View>
+                </>
+              );
+            })()}
+          </Animated.View>
         </View>
       )}
 
@@ -3802,9 +3902,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
-    paddingHorizontal: 14,
+    gap: 6,
+    paddingHorizontal: 12,
     paddingVertical: 10,
+  },
+  topbarCenterSlot: {
+    flex: 1,
+    minWidth: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 2,
   },
   brand: {
     flexDirection: 'row',
@@ -3827,11 +3934,11 @@ const styles = StyleSheet.create({
   fwLight: { fontWeight: '300' },
   fwBold: { fontWeight: '700' },
   topPills: {
-    flex: 1,
-    minWidth: 0,
+    flexGrow: 0,
     flexShrink: 1,
+    minWidth: 0,
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     alignItems: 'center',
     justifyContent: 'flex-end',
     gap: 5,
@@ -3964,20 +4071,20 @@ const styles = StyleSheet.create({
     position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 18,
-    paddingVertical: 11,
-    borderRadius: 16,
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 13,
     backgroundColor: '#171717',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
     overflow: 'hidden',
-    maxWidth: 320,
+    maxWidth: '100%',
     elevation: 14,
     shadowColor: '#c8f33c',
     shadowOpacity: 0.24,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 6 },
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 5 },
   },
   islandPillDanger: {
     shadowColor: '#ff6b6b',
@@ -3995,29 +4102,15 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,107,107,0.34)',
   },
   islandPillIcon: {
-    fontSize: 14,
+    fontSize: 12.5,
     color: '#c8f33c',
     fontWeight: '700',
   },
   islandPillText: {
-    fontSize: 14.5,
+    fontSize: 12,
     fontWeight: '500',
     color: '#f2f2f2',
     flexShrink: 1,
-  },
-  islandPillClose: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: 'rgba(255,255,255,0.1)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginLeft: 2,
-  },
-  islandPillCloseText: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: '#f2f2f2',
   },
   islandWrap: {
     position: 'relative',
@@ -4061,11 +4154,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-  },
-  islandTopRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
   },
   islandMutedSm: {
     fontSize: 13,

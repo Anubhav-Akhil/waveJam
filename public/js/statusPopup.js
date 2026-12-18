@@ -34,6 +34,10 @@ function getSlot() {
   return document.getElementById('wjStatusSlot');
 }
 
+function getCardPortal() {
+  return document.getElementById('wjStatusCardPortal');
+}
+
 function clearTimers() {
   if (autoHideTimer) {
     clearTimeout(autoHideTimer);
@@ -45,22 +49,108 @@ function clearTimers() {
   }
 }
 
+function animateOutAndHide() {
+  clearTimers();
+  const pill = getSlot()?.firstElementChild;
+  const card = getCardPortal()?.firstElementChild;
+  if (pill) pill.classList.add('wj-leaving');
+  if (card) card.classList.add('wj-leaving');
+  leaveTimer = setTimeout(() => {
+    hideStatus();
+  }, 220);
+}
+
 function scheduleAutoHide(ms = 4400) {
   clearTimers();
   if (!currentState || currentState.expanded) return;
   autoHideTimer = setTimeout(() => {
-    const slot = getSlot();
-    if (!slot || !currentState || currentState.expanded) return;
-    const node = slot.firstElementChild;
-    if (node) node.classList.add('wj-leaving');
-    leaveTimer = setTimeout(() => {
-      hideStatus();
-    }, 240);
+    if (!currentState || currentState.expanded) return;
+    animateOutAndHide();
   }, ms);
+}
+
+function attachSwipeUpToClose(el, onDismiss) {
+  if (!el) return;
+  let startY = null;
+  let deltaY = 0;
+  let dragging = false;
+
+  const begin = (y) => {
+    startY = y;
+    deltaY = 0;
+    dragging = false;
+  };
+
+  const move = (y, preventFn) => {
+    if (startY === null) return;
+    const dy = y - startY;
+    if (dy < -6) {
+      dragging = true;
+      deltaY = Math.max(-72, dy);
+      el.style.transition = 'none';
+      el.style.transform = `translateY(${deltaY}px)`;
+      el.style.opacity = String(Math.max(0.25, 1 + deltaY / 80));
+      if (preventFn) preventFn();
+    } else if (dragging) {
+      deltaY = 0;
+      el.style.transform = '';
+      el.style.opacity = '';
+    }
+  };
+
+  const end = () => {
+    if (startY === null) return;
+    startY = null;
+    if (dragging && deltaY < -22) {
+      el.dataset.wjSwiped = '1';
+      onDismiss();
+      return;
+    }
+    el.style.transition = 'transform 0.2s cubic-bezier(0.2, 1.15, 0.4, 1), opacity 0.2s ease';
+    el.style.transform = '';
+    el.style.opacity = '';
+    if (dragging) {
+      el.dataset.wjSwiped = '1';
+      setTimeout(() => {
+        if (el) delete el.dataset.wjSwiped;
+      }, 120);
+    }
+  };
+
+  const onPointerMove = (e) => {
+    if (startY === null || e.pointerType === 'touch') return;
+    move(e.clientY);
+  };
+  const onPointerUp = (e) => {
+    if (startY === null || e.pointerType === 'touch') return;
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', onPointerUp);
+    window.removeEventListener('pointercancel', onPointerUp);
+    end();
+  };
+
+  el.addEventListener('touchstart', (e) => {
+    if (e.touches?.[0]) begin(e.touches[0].clientY);
+  }, { passive: true });
+  el.addEventListener('touchmove', (e) => {
+    if (e.touches?.[0]) move(e.touches[0].clientY, () => e.preventDefault());
+  }, { passive: false });
+  el.addEventListener('touchend', end, { passive: true });
+  el.addEventListener('touchcancel', end, { passive: true });
+
+  el.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') return;
+    begin(e.clientY);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+  });
 }
 
 function renderPill() {
   const slot = getSlot();
+  const portal = getCardPortal();
+  if (portal) portal.innerHTML = '';
   if (!slot || !currentState) return;
   currentState.expanded = false;
   const e = currentState;
@@ -70,18 +160,26 @@ function renderPill() {
     `<span class="wj-island-i">${e.icon}</span>` +
     `<span class="wj-island-label">${esc(e.pill)}</span>` +
     `</button>`;
-  slot.firstElementChild.onclick = () => renderCard();
+  const pillBtn = slot.firstElementChild;
+  pillBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (pillBtn.dataset.wjSwiped === '1') return;
+    renderCard();
+  });
+  attachSwipeUpToClose(pillBtn, animateOutAndHide);
   scheduleAutoHide(4400);
 }
 
 function renderCard() {
   const slot = getSlot();
-  if (!slot || !currentState) return;
+  const portal = getCardPortal();
+  if (!portal || !currentState) return;
   clearTimers();
   currentState.expanded = true;
+  if (slot) slot.innerHTML = '';
   const e = currentState;
   const dangerCls = e.kind === 'error' ? ' wj-danger' : '';
-  slot.innerHTML =
+  portal.innerHTML =
     `<div class="wj-island-wrap${dangerCls}">` +
     `<div class="wj-island-card">` +
     `<div class="wj-island-row"><span>WaveJam</span><span>now</span></div>` +
@@ -96,9 +194,17 @@ function renderCard() {
     `</div>` +
     `<div class="wj-island-status">WaveJam</div>` +
     `</div>`;
-  const btn = slot.querySelector('.wj-island-btn');
+  const wrap = portal.firstElementChild;
+  const btn = portal.querySelector('.wj-island-btn');
+  if (wrap) {
+    wrap.addEventListener('click', (ev) => ev.stopPropagation());
+    attachSwipeUpToClose(wrap, animateOutAndHide);
+  }
   if (btn) {
-    btn.onclick = () => renderPill();
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      renderPill();
+    });
     btn.focus();
   }
 }
@@ -132,13 +238,19 @@ export function hideStatus() {
   clearTimers();
   currentState = null;
   const slot = getSlot();
+  const portal = getCardPortal();
   if (slot) slot.innerHTML = '';
+  if (portal) portal.innerHTML = '';
 }
 
 document.addEventListener('click', (e) => {
   if (!currentState?.expanded) return;
   const slot = getSlot();
-  if (slot && !slot.contains(e.target)) {
+  const portal = getCardPortal();
+  if (
+    (!slot || !slot.contains(e.target)) &&
+    (!portal || !portal.contains(e.target))
+  ) {
     renderPill();
   }
 });

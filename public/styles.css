@@ -130,14 +130,24 @@ body.theme-receiver .app-shell {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 10px;
   padding: 6px 0 22px;
+}
+
+.topbar-center {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
 }
 
 .brand {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .brand-prism {
@@ -182,6 +192,7 @@ body.theme-receiver .app-shell {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .arvo-circle-btn {
@@ -250,20 +261,37 @@ body.theme-receiver .app-shell {
 
 /* WaveJam Top-Center Expandable Status Island Popup */
 .wj-status-slot {
-  position: fixed;
-  top: calc(max(10px, env(safe-area-inset-top, 0px)) + 52px);
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(340px, calc(100vw - 24px));
+  position: relative;
+  max-width: 100%;
+  min-width: 0;
   z-index: 95;
   display: flex;
   justify-content: center;
-  align-items: flex-start;
+  align-items: center;
+  font-family: "Poppins", var(--font-sans);
+}
+
+.arvo-nav:not(.hidden) + .wj-status-slot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.wj-status-card-portal {
+  position: fixed;
+  top: calc(max(10px, env(safe-area-inset-top, 0px)) + 54px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(340px, calc(100vw - 24px));
+  z-index: 98;
+  display: flex;
+  justify-content: center;
   pointer-events: none;
   font-family: "Poppins", var(--font-sans);
 }
 
-.wj-status-slot > * {
+.wj-status-card-portal > * {
   pointer-events: auto;
 }
 
@@ -273,19 +301,30 @@ body.theme-receiver .app-shell {
   --wj-accent-soft: rgba(200, 243, 60, 0.15);
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 7px;
   max-width: 100%;
-  padding: 11px 22px;
-  border-radius: 16px;
+  padding: 7px 14px;
+  border-radius: 14px;
   color: #f2f2f2;
   font: inherit;
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
+  touch-action: pan-x;
+  user-select: none;
   background: radial-gradient(120% 160% at 50% 130%, var(--wj-accent-glow), transparent 60%), #171717;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 0 24px var(--wj-accent-soft), 0 10px 24px rgba(0, 0, 0, 0.28);
-  animation: wjIslandPop 0.35s ease forwards;
+  box-shadow: 0 0 18px var(--wj-accent-soft), 0 8px 18px rgba(0, 0, 0, 0.28);
+  animation: wjIslandPop 0.36s cubic-bezier(0.22, 1.15, 0.36, 1) forwards;
+}
+
+@media (max-width: 600px) {
+  .wj-island-pill {
+    padding: 6px 11px;
+    font-size: 12px;
+    gap: 6px;
+    border-radius: 13px;
+  }
 }
 
 .wj-island-pill.wj-danger {
@@ -310,7 +349,9 @@ body.theme-receiver .app-shell {
   position: relative;
   width: 100%;
   margin-bottom: 26px;
-  animation: wjIslandPop 0.35s ease forwards;
+  touch-action: pan-x;
+  user-select: none;
+  animation: wjIslandPop 0.34s cubic-bezier(0.22, 1.12, 0.36, 1) forwards;
 }
 
 .wj-island-wrap.wj-danger {
@@ -428,8 +469,9 @@ body.theme-receiver .app-shell {
 }
 
 @keyframes wjIslandPop {
-  from { opacity: 0; transform: scale(0.85) translateY(-6px); }
-  to { opacity: 1; transform: none; }
+  0% { opacity: 0; transform: scale(0.76) translateY(-10px); }
+  65% { opacity: 1; transform: scale(1.03) translateY(1px); }
+  100% { opacity: 1; transform: none; }
 }
 
 @keyframes wjIslandLeave {
@@ -2312,7 +2354,14 @@ body.theme-receiver .receiver-mini-dock {
 @media (max-width: 760px) {
   .arvo-nav,
   #hostAvatarBadge { display: none !important; }
-  .topbar { padding: 4px 0 14px; }
+  .arvo-nav:not(.hidden) + .wj-status-slot {
+    position: relative;
+    left: auto;
+    top: auto;
+    transform: none;
+  }
+  .topbar { padding: 4px 0 14px; gap: 6px; }
+  .brand-wordmark { font-size: 1.1rem; }
   .lobby-two-col { grid-template-columns: 1fr; }
   .host-control-grid {
     display: grid;

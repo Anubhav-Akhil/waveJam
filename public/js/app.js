@@ -6,7 +6,7 @@ import { WaveJamRtcPeer } from './rtc-peer.js?v=27';
 import { renderQrSvg } from './qrcode.js?v=27';
 import { QrCameraScanner } from './qr-scanner.js?v=27';
 import { AudioVisualizer } from './visualizer.js?v=27';
-import { showStatus, showCustomStatus, hideStatus } from './statusPopup.js?v=27';
+import { showStatus, showCustomStatus, hideStatus } from './statusPopup.js?v=28';
 
 const $ = (id) => document.getElementById(id);
 

@@ -202,9 +202,13 @@ test('App surfaces available update in header and prominently at top of Home wit
 
     const dump = JSON.stringify(tree!.toJSON());
     expect(dump).toContain('v1.0.21');
-    // Launch detection announces update via 3D pill popup notification (does NOT auto-open full modal)
+    // Launch detection announces update via 3D pill popup notification in centered topbar slot without cross sign
+    const centerSlot = tree!.root.findByProps({ testID: 'topbar-center-pill-slot' });
+    expect(centerSlot).toBeTruthy();
     const updatePillPopup = tree!.root.findByProps({ testID: 'update-pill-popup' });
     expect(updatePillPopup).toBeTruthy();
+    expect(dump).not.toContain('✕');
+    expect(() => tree!.root.findByProps({ testID: 'update-pill-close' })).toThrow();
     expect(() => tree!.root.findByProps({ testID: 'update-classic-modal' })).toThrow();
 
     // Tapping the pop-out update pill expands the Detailed Notification Card Popup
@@ -262,7 +266,7 @@ test('App surfaces available update in header and prominently at top of Home wit
     expect(homeDump).toContain('v1.0.21 New');
     expect(homeDump.indexOf('App Updates')).toBeLessThan(homeDump.indexOf('MOBILE ANDROID STUDIO'));
 
-    // Trigger a validation banner toast, click to expand Detailed Card Popup, then dismiss cleanly
+    // Trigger a validation banner toast, click to expand Detailed Card Popup, then Dismiss + swipe-up close
     await ReactTestRenderer.act(async () => {
       pressByText('Join Room').props.onPress();
     });
@@ -271,14 +275,72 @@ test('App surfaces available update in header and prominently at top of Home wit
     });
     const toastPill = tree!.root.findByProps({ testID: 'toast-pill-popup' });
     expect(toastPill).toBeTruthy();
+    expect(() => tree!.root.findByProps({ testID: 'toast-pill-close' })).toThrow();
     await ReactTestRenderer.act(async () => {
       toastPill.props.onPress();
     });
-    expect(tree!.root.findByProps({ testID: 'detailed-notif-popup' })).toBeTruthy();
-    expect(JSON.stringify(tree!.toJSON())).toContain('Please enter your name before joining.');
-    expect(JSON.stringify(tree!.toJSON())).toContain('Dismiss');
+    const detailedCard = tree!.root.findByProps({ testID: 'detailed-notif-popup' });
+    expect(detailedCard).toBeTruthy();
+    expect(() => tree!.root.findByProps({ testID: 'detailed-notif-close' })).toThrow();
+    const cardJson = JSON.stringify(tree!.toJSON());
+    expect(cardJson).toContain('Please enter your name before joining.');
+    expect(cardJson).toContain('Swipe up to close');
+    expect(cardJson).toContain('Dismiss');
+
+    // Tapping Dismiss collapses card back into the compact pill inside the topbar center slot
     await ReactTestRenderer.act(async () => {
-      tree!.root.findByProps({ testID: 'detailed-notif-close' }).props.onPress();
+      pressByText('Dismiss').props.onPress();
+    });
+    expect(() => tree!.root.findByProps({ testID: 'detailed-notif-popup' })).toThrow();
+    expect(tree!.root.findByProps({ testID: 'toast-pill-popup' })).toBeTruthy();
+
+    // Swiping up on the toast pill gesture handler closes it cleanly without any cross button
+    const gestureHost = tree!.root.findByProps({ testID: 'toast-pill-gesture' });
+    const touchDown = {
+      touchHistory: {
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: 1000,
+        numberActiveTouches: 1,
+        touchBank: [{ touchActive: true, startPageX: 180, startPageY: 120, currentPageX: 180, currentPageY: 120, previousPageX: 180, previousPageY: 120, startTimeStamp: 1000, currentTimeStamp: 1000, previousTimeStamp: 1000 }],
+      },
+      nativeEvent: { touches: [{ identifier: 1, pageX: 180, pageY: 120 }], changedTouches: [{ identifier: 1, pageX: 180, pageY: 120 }] },
+    };
+    const touchMove = {
+      touchHistory: {
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: 1030,
+        numberActiveTouches: 1,
+        touchBank: [{ touchActive: true, startPageX: 180, startPageY: 120, currentPageX: 180, currentPageY: 85, previousPageX: 180, previousPageY: 120, startTimeStamp: 1000, currentTimeStamp: 1030, previousTimeStamp: 1000 }],
+      },
+      nativeEvent: { touches: [{ identifier: 1, pageX: 180, pageY: 85 }], changedTouches: [{ identifier: 1, pageX: 180, pageY: 85 }] },
+    };
+    const touchMove2 = {
+      touchHistory: {
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: 1050,
+        numberActiveTouches: 1,
+        touchBank: [{ touchActive: true, startPageX: 180, startPageY: 120, currentPageX: 180, currentPageY: 50, previousPageX: 180, previousPageY: 85, startTimeStamp: 1000, currentTimeStamp: 1050, previousTimeStamp: 1030 }],
+      },
+      nativeEvent: { touches: [{ identifier: 1, pageX: 180, pageY: 50 }], changedTouches: [{ identifier: 1, pageX: 180, pageY: 50 }] },
+    };
+    const touchUp = {
+      touchHistory: {
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: 1065,
+        numberActiveTouches: 0,
+        touchBank: [{ touchActive: false, startPageX: 180, startPageY: 120, currentPageX: 180, currentPageY: 50, previousPageX: 180, previousPageY: 50, startTimeStamp: 1000, currentTimeStamp: 1065, previousTimeStamp: 1050 }],
+      },
+      nativeEvent: { touches: [], changedTouches: [{ identifier: 1, pageX: 180, pageY: 50 }] },
+    };
+    expect(gestureHost.props.onStartShouldSetResponderCapture(touchDown)).toBe(false);
+    expect(gestureHost.props.onStartShouldSetResponder(touchDown)).toBe(false);
+    expect(gestureHost.props.onMoveShouldSetResponderCapture(touchMove)).toBe(false);
+    expect(gestureHost.props.onMoveShouldSetResponder(touchMove)).toBe(true);
+    await ReactTestRenderer.act(async () => {
+      gestureHost.props.onResponderGrant(touchMove);
+      gestureHost.props.onResponderMove(touchMove2);
+      gestureHost.props.onResponderRelease(touchUp);
+      await new Promise<void>((r) => setTimeout(() => r(), 240));
     });
     expect(() => tree!.root.findByProps({ testID: 'toast-pill-popup' })).toThrow();
   } finally {

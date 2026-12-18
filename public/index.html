@@ -37,7 +37,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=22" />
+  <link rel="stylesheet" href="/styles.css?v=23" />
 </head>
 <body class="theme-host">
   <script>
@@ -71,12 +71,17 @@
         <span class="brand-wordmark"><span class="fw-light">wave</span><strong>Jam</strong></span>
       </div>
 
-      <!-- Arvo Center Pill Navigation (Lobby Pages) -->
-      <nav id="lobbyTopNav" class="arvo-nav arvo-only" aria-label="Primary Navigation">
-        <button id="navHomeBtn" class="arvo-nav-btn active" type="button">Home</button>
-        <button id="navBroadcastBtn" class="arvo-nav-btn" type="button">Broadcast</button>
-        <button id="navJoinBtn" class="arvo-nav-btn" type="button">Join Room</button>
-      </nav>
+      <div class="topbar-center">
+        <!-- Arvo Center Pill Navigation (Lobby Pages) -->
+        <nav id="lobbyTopNav" class="arvo-nav arvo-only" aria-label="Primary Navigation">
+          <button id="navHomeBtn" class="arvo-nav-btn active" type="button">Home</button>
+          <button id="navBroadcastBtn" class="arvo-nav-btn" type="button">Broadcast</button>
+          <button id="navJoinBtn" class="arvo-nav-btn" type="button">Join Room</button>
+        </nav>
+
+        <!-- Centered Compact Status Pill between waveJam logo & connected status -->
+        <div id="wjStatusSlot" class="wj-status-slot" role="status" aria-live="polite"></div>
+      </div>
 
       <div class="topbar-status">
         <span id="connPill" class="pill pill-muted">
@@ -88,8 +93,8 @@
       </div>
     </header>
 
-    <!-- Fixed Top-Center Expandable Status Island Popup -->
-    <div id="wjStatusSlot" class="wj-status-slot" role="status" aria-live="polite"></div>
+    <!-- Fixed Top-Center Expanded Notification Card Portal -->
+    <div id="wjStatusCardPortal" class="wj-status-card-portal" role="status" aria-live="polite"></div>
 
     <!-- DOM Compatibility Shim -->
     <div id="alertBanner" class="hidden" aria-hidden="true">
@@ -923,6 +928,6 @@
   </div>
 
   <div id="globalReactionOverlay" class="global-reaction-overlay" aria-hidden="true"></div>
-  <script type="module" src="/js/app.js?v=27"></script>
+  <script type="module" src="/js/app.js?v=28"></script>
 </body>
 </html>
