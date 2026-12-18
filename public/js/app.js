@@ -488,15 +488,87 @@ function updateClockPill() {
   if (rttEl) rttEl.textContent = usingP2pRtt ? `${Math.round(rtt)}ms P2P` : `${Math.round(rtt)}ms`;
 }
 
+let bannerAutoHideTimer = null;
+let bannerLeaveTimer = null;
+let bannerDetailOpen = false;
+
+function cancelBannerTimers() {
+  if (bannerAutoHideTimer) {
+    clearTimeout(bannerAutoHideTimer);
+    bannerAutoHideTimer = null;
+  }
+  if (bannerLeaveTimer) {
+    clearTimeout(bannerLeaveTimer);
+    bannerLeaveTimer = null;
+  }
+}
+
+function scheduleBannerAutoHide(delayMs = 4600) {
+  cancelBannerTimers();
+  if (bannerDetailOpen) return;
+  bannerAutoHideTimer = setTimeout(() => {
+    const banner = $('alertBanner');
+    if (!banner || banner.classList.contains('hidden') || bannerDetailOpen) return;
+    banner.classList.add('leaving');
+    bannerLeaveTimer = setTimeout(() => {
+      hideBanner();
+    }, 260);
+  }, delayMs);
+}
+
 function showBanner(message, kind = 'error') {
   const banner = $('alertBanner');
+  const detail = $('alertDetailCard');
+  cancelBannerTimers();
+  bannerDetailOpen = false;
+  banner.classList.remove('leaving', 'hidden');
   banner.className = `alert-banner ${kind === 'info' ? 'info' : ''}`;
+  banner.setAttribute('aria-expanded', 'false');
   $('alertText').textContent = message;
-  banner.classList.remove('hidden');
+
+  // Sync detailed popup card metrics with WaveJam state
+  detail.className = `alert-detail-card hidden ${kind === 'info' ? 'info' : ''}`;
+  $('alertDetailKind').textContent = kind === 'info' ? 'waveJam Live Notice' : 'waveJam Alert';
+  $('alertDetailRingText').textContent = kind === 'info' ? 'LIVE' : '!';
+  $('alertDetailMetric1Label').textContent = 'Channel';
+  $('alertDetailMetric1Val').textContent = state.room ? `Room ${state.room.code}` : 'Online Studio';
+  $('alertDetailMetric2Label').textContent = 'Status';
+  $('alertDetailMetric2Val').textContent = kind === 'info' ? 'Connected' : 'Action Needed';
+  $('alertDetailTrackFill').style.width = kind === 'info' ? '82%' : '45%';
+  $('alertDetailMeta1').textContent = state.role === 'host' ? 'Host' : state.room ? 'Receiver' : 'Lobby';
+  const rttVal = getDisplayedRttMs();
+  $('alertDetailMeta2').textContent = rttVal !== null ? `${Math.round(rttVal)}ms` : '--';
+  $('alertDetailMeta3').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  $('alertDetailFullText').textContent = message;
+
+  // Restart CSS left-to-right emergence animation cleanly from waveJam text
+  void banner.offsetWidth;
+  scheduleBannerAutoHide(4600);
+}
+
+function toggleBannerDetail(forceOpen = null) {
+  const banner = $('alertBanner');
+  const detail = $('alertDetailCard');
+  if (banner.classList.contains('hidden')) return;
+  const next = forceOpen === null ? !bannerDetailOpen : Boolean(forceOpen);
+  bannerDetailOpen = next;
+  banner.setAttribute('aria-expanded', next ? 'true' : 'false');
+  detail.classList.toggle('hidden', !next);
+  if (next) {
+    cancelBannerTimers();
+    banner.classList.remove('leaving');
+  } else {
+    scheduleBannerAutoHide(4200);
+  }
 }
 
 function hideBanner() {
+  cancelBannerTimers();
+  bannerDetailOpen = false;
   $('alertBanner').classList.add('hidden');
+  $('alertBanner').classList.remove('leaving');
+  $('alertBanner').setAttribute('aria-expanded', 'false');
+  $('alertDetailCard').classList.add('hidden');
 }
 
 function clearRestoringBootClasses() {
@@ -1634,7 +1706,23 @@ function escapeHtml(str) {
 }
 
 // Event Listeners
-$('alertClose').addEventListener('click', hideBanner);
+$('alertClose').addEventListener('click', (e) => {
+  e.stopPropagation();
+  hideBanner();
+});
+$('alertBanner').addEventListener('click', (e) => {
+  if (e.target === $('alertClose') || e.target.closest('#alertClose')) return;
+  toggleBannerDetail();
+});
+$('alertDetailCloseBtn').addEventListener('click', hideBanner);
+$('alertDetailActionBtn').addEventListener('click', hideBanner);
+document.addEventListener('click', (e) => {
+  if (!bannerDetailOpen) return;
+  const wrap = document.querySelector('.topbar-brand-group');
+  if (wrap && !wrap.contains(e.target)) {
+    toggleBannerDetail(false);
+  }
+});
 
 $('createRoomForm').addEventListener('submit', (e) => {
   e.preventDefault();

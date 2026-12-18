@@ -298,8 +298,11 @@ function WaveJamApp({
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updatePopupVisible, setUpdatePopupVisible] = useState(false);
+  const [brandEdgeX, setBrandEdgeX] = useState(124);
+  const [notifExpanded, setNotifExpanded] = useState<'update' | 'toast' | null>(null);
   const bannerAnim = useRef(new Animated.Value(0)).current;
   const updatePopupAnim = useRef(new Animated.Value(0)).current;
+  const detailCardAnim = useRef(new Animated.Value(0)).current;
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateState, setUpdateState] = useState<UpdateProgressEvent | null>(null);
   const [downloadedApkPath, setDownloadedApkPath] = useState('');
@@ -403,6 +406,7 @@ function WaveJamApp({
   }, [updateInfo]);
 
   const showToast = (text: string, kind: 'error' | 'info' = 'error') => {
+    setNotifExpanded((cur) => (cur === 'toast' ? null : cur));
     setBanner({ text, kind });
   };
 
@@ -451,9 +455,16 @@ function WaveJamApp({
       toValue: 1,
       useNativeDriver: true,
       damping: 16,
-      stiffness: 250,
-      mass: 0.72,
+      stiffness: 245,
+      mass: 0.7,
     }).start();
+
+    if (notifExpanded === 'toast') {
+      return () => {
+        cancelled = true;
+        bannerAnim.stopAnimation();
+      };
+    }
 
     const timer = setTimeout(() => {
       if (cancelled) return;
@@ -464,6 +475,7 @@ function WaveJamApp({
       }).start(({ finished }) => {
         if (!cancelled && finished) {
           setBanner((cur) => (cur === activeBanner ? null : cur));
+          setNotifExpanded((cur) => (cur === 'toast' ? null : cur));
         }
       });
     }, notificationTimeoutMs);
@@ -473,7 +485,7 @@ function WaveJamApp({
       clearTimeout(timer);
       bannerAnim.stopAnimation();
     };
-  }, [banner, bannerAnim, notificationTimeoutMs]);
+  }, [banner, bannerAnim, notificationTimeoutMs, notifExpanded]);
 
   useEffect(() => {
     if (!(updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen)) return;
@@ -483,9 +495,16 @@ function WaveJamApp({
       toValue: 1,
       useNativeDriver: true,
       damping: 15,
-      stiffness: 245,
-      mass: 0.74,
+      stiffness: 240,
+      mass: 0.72,
     }).start();
+
+    if (notifExpanded === 'update') {
+      return () => {
+        cancelled = true;
+        updatePopupAnim.stopAnimation();
+      };
+    }
 
     const timer = setTimeout(() => {
       if (cancelled) return;
@@ -496,6 +515,7 @@ function WaveJamApp({
       }).start(({ finished }) => {
         if (!cancelled && finished) {
           setUpdatePopupVisible(false);
+          setNotifExpanded((cur) => (cur === 'update' ? null : cur));
         }
       });
     }, updateNotificationTimeoutMs);
@@ -505,7 +525,20 @@ function WaveJamApp({
       clearTimeout(timer);
       updatePopupAnim.stopAnimation();
     };
-  }, [updatePopupVisible, updateInfo, updateModalOpen, updatePopupAnim, updateNotificationTimeoutMs]);
+  }, [updatePopupVisible, updateInfo, updateModalOpen, updatePopupAnim, updateNotificationTimeoutMs, notifExpanded]);
+
+  useEffect(() => {
+    if (notifExpanded) {
+      detailCardAnim.setValue(0);
+      Animated.spring(detailCardAnim, {
+        toValue: 1,
+        useNativeDriver: true,
+        damping: 17,
+        stiffness: 250,
+        mass: 0.75,
+      }).start();
+    }
+  }, [notifExpanded, detailCardAnim]);
 
   useEffect(() => {
     let mounted = true;
@@ -1508,28 +1541,50 @@ function WaveJamApp({
     inputRange: [0, 1],
     outputRange: [110, 0],
   });
-  const bannerTranslateY = bannerAnim.interpolate({
+  const bannerTranslateX = bannerAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [-28, 0],
+    outputRange: [-46, 0],
   });
-  const bannerScale = bannerAnim.interpolate({
+  const bannerScaleX = bannerAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.92, 1],
+    outputRange: [0.32, 1],
   });
-  const updatePopupTranslateY = updatePopupAnim.interpolate({
+  const bannerScaleY = bannerAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [-32, 0],
+    outputRange: [0.85, 1],
   });
-  const updatePopupScale = updatePopupAnim.interpolate({
+  const updatePopupTranslateX = updatePopupAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.9, 1],
+    outputRange: [-50, 0],
+  });
+  const updatePopupScaleX = updatePopupAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.28, 1],
+  });
+  const updatePopupScaleY = updatePopupAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.85, 1],
+  });
+  const detailTranslateY = detailCardAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-12, 0],
+  });
+  const detailScale = detailCardAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.94, 1],
   });
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       {/* Top Header */}
       <View style={styles.topbar}>
-        <View style={styles.brand}>
+        <View
+          style={styles.brand}
+          onLayout={(e) => {
+            const right = Math.round(e.nativeEvent.layout.x + e.nativeEvent.layout.width);
+            if (right > 40 && Math.abs(right - brandEdgeX) > 2) setBrandEdgeX(right);
+          }}
+        >
           <View style={styles.brandBadge}>
             <PrismLogoIcon size={17} color="#ffffff" />
           </View>
@@ -3518,89 +3573,285 @@ function WaveJamApp({
         </View>
       </Modal>
 
-      {/* 3D Animated Pill-Shaped Popup Notifications */}
+      {/* WaveJam Left-to-Right Pop-Out Pill & Click-to-Expand Detailed Popup */}
       {((updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen) || Boolean(banner)) && (
-        <View
-          pointerEvents="box-none"
-          style={[styles.pillNotificationOverlay, { top: insets.top + 56 }]}
-        >
-          {updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen && (
-            <Animated.View
-              style={{
-                opacity: updatePopupAnim,
-                transform: [{ translateY: updatePopupTranslateY }, { scale: updatePopupScale }],
-              }}
-            >
-              <Pressable
-                testID="update-pill-popup"
-                style={[styles.pill3dPopup, styles.pill3dPopupUpdate]}
-                onPress={() => {
-                  setUpdatePopupVisible(false);
-                  setUpdateModalOpen(true);
+        <>
+          <View
+            pointerEvents="box-none"
+            style={[
+              styles.pillNotificationOverlay,
+              {
+                top: insets.top + 8,
+                left: Math.min(148, Math.max(106, brandEdgeX + 6)),
+              },
+            ]}
+          >
+            {updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen && (
+              <Animated.View
+                style={{
+                  opacity: updatePopupAnim,
+                  transform: [
+                    { translateX: updatePopupTranslateX },
+                    { scaleX: updatePopupScaleX },
+                    { scaleY: updatePopupScaleY },
+                  ],
                 }}
-                accessibilityLabel={`New update v${updateInfo.latestVersionName} available`}
               >
-                <View style={[styles.pill3dIconBadge, styles.pill3dIconBadgeGreen]}>
-                  <UpdateArrowIcon size={15} color="#ffffff" />
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.pill3dTitle} numberOfLines={1}>
-                    waveJam v{updateInfo.latestVersionName} Ready
-                  </Text>
-                  <Text style={styles.pill3dSub} numberOfLines={1}>
-                    New version available • Tap to update
-                  </Text>
-                </View>
-                <View style={styles.pill3dActionTag}>
-                  <Text style={styles.pill3dActionTagText}>Update</Text>
-                </View>
                 <Pressable
-                  testID="update-pill-close"
-                  style={styles.pill3dCloseBtn}
-                  onPress={(e) => {
-                    e.stopPropagation?.();
-                    setUpdatePopupVisible(false);
-                  }}
-                  hitSlop={8}
+                  testID="update-pill-popup"
+                  style={[styles.pill3dPopup, styles.pill3dPopupUpdate]}
+                  onPress={() => setNotifExpanded((cur) => (cur === 'update' ? null : 'update'))}
+                  accessibilityLabel={`New update v${updateInfo.latestVersionName} available`}
                 >
-                  <Text style={styles.pill3dCloseText}>✕</Text>
+                  <View style={[styles.pill3dIconBadge, styles.pill3dIconBadgeGreen]}>
+                    <UpdateArrowIcon size={12} color="#121214" />
+                  </View>
+                  <Text style={styles.pill3dTitle} numberOfLines={1}>
+                    v{updateInfo.latestVersionName} Ready
+                  </Text>
+                  <View style={styles.pill3dActionTag}>
+                    <Text style={styles.pill3dActionTagText}>Details</Text>
+                  </View>
+                  <Pressable
+                    testID="update-pill-close"
+                    style={styles.pill3dCloseBtn}
+                    onPress={(e) => {
+                      e.stopPropagation?.();
+                      setNotifExpanded(null);
+                      setUpdatePopupVisible(false);
+                    }}
+                    hitSlop={8}
+                  >
+                    <Text style={styles.pill3dCloseText}>✕</Text>
+                  </Pressable>
                 </Pressable>
-              </Pressable>
-            </Animated.View>
-          )}
+              </Animated.View>
+            )}
 
-          {banner && (
-            <Animated.View
-              testID="toast-pill-popup"
-              style={[
-                styles.pill3dPopup,
-                banner.kind === 'info' ? styles.pill3dPopupInfo : styles.pill3dPopupErr,
-                {
+            {banner && (
+              <Animated.View
+                style={{
                   opacity: bannerAnim,
-                  transform: [{ translateY: bannerTranslateY }, { scale: bannerScale }],
+                  transform: [
+                    { translateX: bannerTranslateX },
+                    { scaleX: bannerScaleX },
+                    { scaleY: bannerScaleY },
+                  ],
+                }}
+              >
+                <Pressable
+                  testID="toast-pill-popup"
+                  style={[
+                    styles.pill3dPopup,
+                    banner.kind === 'info' ? styles.pill3dPopupInfo : styles.pill3dPopupErr,
+                  ]}
+                  onPress={() => setNotifExpanded((cur) => (cur === 'toast' ? null : 'toast'))}
+                >
+                  <View
+                    style={[
+                      styles.pill3dStatusDot,
+                      { backgroundColor: banner.kind === 'info' ? '#3ddc84' : '#ff6b6b' },
+                    ]}
+                  />
+                  <Text style={styles.pill3dBannerText} numberOfLines={1} ellipsizeMode="tail">
+                    {banner.text}
+                  </Text>
+                  <Pressable
+                    testID="toast-pill-close"
+                    style={styles.pill3dCloseBtn}
+                    onPress={(e) => {
+                      e.stopPropagation?.();
+                      setNotifExpanded(null);
+                      setBanner(null);
+                    }}
+                    hitSlop={8}
+                  >
+                    <Text style={styles.pill3dCloseText}>✕</Text>
+                  </Pressable>
+                </Pressable>
+              </Animated.View>
+            )}
+          </View>
+
+          {notifExpanded && (
+            <Animated.View
+              testID="detailed-notif-popup"
+              style={[
+                styles.detailPopupCard,
+                notifExpanded === 'update'
+                  ? styles.detailPopupUpdate
+                  : banner?.kind === 'info'
+                    ? styles.detailPopupInfo
+                    : styles.detailPopupErr,
+                {
+                  top: insets.top + 56,
+                  opacity: detailCardAnim,
+                  transform: [{ translateY: detailTranslateY }, { scale: detailScale }],
                 },
               ]}
             >
-              <View
-                style={[
-                  styles.pill3dStatusDot,
-                  { backgroundColor: banner.kind === 'info' ? COLORS.green : COLORS.danger },
-                ]}
-              />
-              <Text style={styles.pill3dBannerText} numberOfLines={3}>
-                {banner.text}
-              </Text>
-              <Pressable
-                testID="toast-pill-close"
-                style={styles.pill3dCloseBtn}
-                onPress={() => setBanner(null)}
-                hitSlop={8}
-              >
-                <Text style={styles.pill3dCloseText}>✕</Text>
-              </Pressable>
+              {(() => {
+                const isUpd = notifExpanded === 'update' && Boolean(updateInfo?.hasUpdate);
+                const accentColor = isUpd || banner?.kind === 'info' ? '#3ddc84' : '#ff6b6b';
+                const ringText = isUpd
+                  ? updateState?.phase === 'downloading'
+                    ? `${Math.round(updateState.progress)}%`
+                    : 'NEW'
+                  : banner?.kind === 'info'
+                    ? 'LIVE'
+                    : '!';
+                const trackPct = isUpd
+                  ? updateState?.phase === 'downloading'
+                    ? Math.max(8, Math.min(100, updateState.progress))
+                    : 74
+                  : banner?.kind === 'info'
+                    ? 82
+                    : 46;
+
+                return (
+                  <>
+                    <View style={styles.detailTopRow}>
+                      <View style={styles.detailTitleWrap}>
+                        <View style={[styles.detailIconDot, { backgroundColor: accentColor }]} />
+                        <Text style={styles.detailKindText}>
+                          {isUpd ? 'waveJam Update' : banner?.kind === 'info' ? 'Live Notice' : 'Room Alert'}
+                        </Text>
+                      </View>
+                      <View style={[styles.detailRing, { borderTopColor: accentColor, borderRightColor: accentColor }]}>
+                        <Text style={styles.detailRingText}>{ringText}</Text>
+                      </View>
+                      <Pressable
+                        testID="detailed-notif-action"
+                        style={styles.detailActionPill}
+                        onPress={() => {
+                          if (isUpd) {
+                            setNotifExpanded(null);
+                            setUpdatePopupVisible(false);
+                            setUpdateModalOpen(true);
+                          } else {
+                            setNotifExpanded(null);
+                            setBanner(null);
+                          }
+                        }}
+                      >
+                        <Text style={styles.detailActionPillText}>
+                          {isUpd ? 'Open Menu ▸' : 'Got it ▸'}
+                        </Text>
+                      </Pressable>
+                    </View>
+
+                    <View style={styles.detailHeroRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.detailLabel}>
+                          {isUpd ? 'Installed' : 'Channel'}
+                        </Text>
+                        <Text style={styles.detailValue} numberOfLines={1}>
+                          {isUpd
+                            ? `v${appVersionInfo.versionName}`
+                            : netMode === 'offline'
+                              ? 'Hotspot Wi-Fi'
+                              : 'Online Cloud'}
+                        </Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end', flex: 1 }}>
+                        <Text style={styles.detailLabel}>
+                          {isUpd ? 'New Ready' : 'Status'}
+                        </Text>
+                        <Text style={styles.detailValue} numberOfLines={1}>
+                          {isUpd
+                            ? `v${updateInfo?.latestVersionName}`
+                            : banner?.kind === 'info'
+                              ? 'Active'
+                              : 'Action Needed'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.detailTrack}>
+                      <View
+                        style={[
+                          styles.detailTrackFill,
+                          { width: `${trackPct}%`, backgroundColor: accentColor },
+                        ]}
+                      >
+                        <View style={[styles.detailThumb, { borderColor: accentColor }]} />
+                      </View>
+                    </View>
+
+                    <View style={styles.detailMetaRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.detailLabel}>{isUpd ? 'Build' : 'Session'}</Text>
+                        <Text style={styles.detailSubVal} numberOfLines={1}>
+                          {isUpd
+                            ? `#${updateInfo?.latestVersionCode}`
+                            : room
+                              ? `Room ${room.code}`
+                              : role === 'host'
+                                ? 'Host'
+                                : 'Lobby'}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1, alignItems: 'center' }}>
+                        <Text style={styles.detailLabel}>{isUpd ? 'Size' : 'Latency'}</Text>
+                        <Text style={styles.detailSubVal} numberOfLines={1}>
+                          {isUpd
+                            ? formatBytesMb(updateInfo?.sizeBytes)
+                            : rttMs !== null
+                              ? `${rttMs}ms`
+                              : '--'}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1, alignItems: 'flex-end' }}>
+                        <Text style={styles.detailLabel}>Mode</Text>
+                        <Text style={styles.detailSubVal} numberOfLines={1}>
+                          {netMode === 'offline' ? 'Offline LAN' : 'Cloud'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.detailBottomRow}>
+                      <View style={styles.detailNoteWrap}>
+                        <View style={[styles.detailAccentBar, { backgroundColor: accentColor }]} />
+                        <Text style={styles.detailNotesText} numberOfLines={3}>
+                          {isUpd
+                            ? updateInfo?.notes || 'Includes audio sync improvements and smooth performance.'
+                            : banner?.text || ''}
+                        </Text>
+                      </View>
+                      <View style={styles.detailTileGroup}>
+                        {isUpd && (
+                          <Pressable
+                            style={styles.detailTileBtn}
+                            onPress={() => {
+                              setNotifExpanded(null);
+                              setUpdatePopupVisible(false);
+                              setUpdateModalOpen(true);
+                            }}
+                            accessibilityLabel="Install update"
+                          >
+                            <DownloadIcon size={16} color="#ffffff" />
+                          </Pressable>
+                        )}
+                        <Pressable
+                          testID="detailed-notif-close"
+                          style={styles.detailTileBtn}
+                          onPress={() => {
+                            setNotifExpanded(null);
+                            if (isUpd) setUpdatePopupVisible(false);
+                            else setBanner(null);
+                          }}
+                          accessibilityLabel="Dismiss notification"
+                        >
+                          <Text style={styles.detailTileCloseText}>✕</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  </>
+                );
+              })()}
             </Animated.View>
           )}
-        </View>
+        </>
       )}
 
       {/* Global Screen Reaction Overlay matching browser floatUpGlobal */}
@@ -3775,107 +4026,268 @@ const styles = StyleSheet.create({
   quickUrlRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
   pillNotificationOverlay: {
     position: 'absolute',
-    left: 14,
-    right: 14,
-    zIndex: 50,
-    gap: 8,
+    right: 12,
+    zIndex: 55,
+    gap: 6,
   },
   pill3dPopup: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
     borderRadius: 999,
-    backgroundColor: '#fcfcf9',
+    backgroundColor: '#141519',
     borderWidth: 1,
     borderTopWidth: 1.5,
-    borderBottomWidth: 4.5,
-    borderColor: 'rgba(17,17,17,0.14)',
-    borderTopColor: '#ffffff',
-    borderBottomColor: 'rgba(17,17,17,0.22)',
-    elevation: 14,
+    borderBottomWidth: 3.5,
+    borderColor: 'rgba(255,255,255,0.16)',
+    borderTopColor: 'rgba(255,255,255,0.28)',
+    borderBottomColor: '#050507',
+    elevation: 16,
     shadowColor: '#000',
-    shadowOpacity: 0.22,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.3,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
   },
   pill3dPopupUpdate: {
-    backgroundColor: '#fcfcf9',
-    borderColor: 'rgba(20,122,67,0.28)',
-    borderBottomColor: 'rgba(20,122,67,0.45)',
+    borderColor: 'rgba(61,220,132,0.42)',
+    borderBottomColor: '#081f12',
   },
   pill3dPopupInfo: {
-    backgroundColor: '#f4f7fe',
-    borderColor: '#bcd2fa',
-    borderBottomColor: '#7ea8f4',
+    borderColor: 'rgba(61,220,132,0.36)',
+    borderBottomColor: '#091f14',
   },
   pill3dPopupErr: {
-    backgroundColor: '#fef2f2',
-    borderColor: '#f3b4b4',
-    borderBottomColor: '#d96f6f',
+    borderColor: 'rgba(255,107,107,0.46)',
+    borderBottomColor: '#260b0b',
   },
   pill3dIconBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: COLORS.ink,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: '#ffffff',
     alignItems: 'center',
     justifyContent: 'center',
-    borderBottomWidth: 2,
-    borderBottomColor: '#000000',
   },
   pill3dIconBadgeGreen: {
-    backgroundColor: COLORS.green,
-    borderBottomColor: '#0c4d29',
+    backgroundColor: '#3ddc84',
   },
   pill3dStatusDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
     marginLeft: 2,
   },
   pill3dTitle: {
-    fontSize: 13,
+    flex: 1,
+    fontSize: 12,
     fontWeight: '700',
-    color: COLORS.ink,
-  },
-  pill3dSub: {
-    fontSize: 11,
-    color: COLORS.muted,
-    marginTop: 1,
+    color: '#ffffff',
   },
   pill3dBannerText: {
     flex: 1,
-    color: COLORS.ink,
-    fontSize: 12.5,
+    color: '#ffffff',
+    fontSize: 12,
     fontWeight: '600',
   },
   pill3dActionTag: {
-    backgroundColor: COLORS.ink,
-    paddingHorizontal: 11,
-    paddingVertical: 5,
+    backgroundColor: 'rgba(255,255,255,0.11)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
     borderRadius: 999,
-    borderBottomWidth: 2,
-    borderBottomColor: '#000000',
   },
   pill3dActionTagText: {
-    color: '#ffffff',
-    fontSize: 11,
+    color: '#3ddc84',
+    fontSize: 10.5,
     fontWeight: '700',
   },
   pill3dCloseBtn: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    backgroundColor: 'rgba(17,17,17,0.07)',
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255,255,255,0.12)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   pill3dCloseText: {
-    color: COLORS.ink,
+    color: '#ffffff',
     fontWeight: '700',
+    fontSize: 11,
+  },
+  detailPopupCard: {
+    position: 'absolute',
+    left: 14,
+    right: 14,
+    zIndex: 65,
+    borderRadius: 24,
+    padding: 16,
+    backgroundColor: '#131418',
+    borderWidth: 1,
+    borderTopWidth: 1.5,
+    borderBottomWidth: 4.5,
+    borderColor: 'rgba(255,255,255,0.16)',
+    borderTopColor: 'rgba(255,255,255,0.28)',
+    borderBottomColor: '#050507',
+    gap: 12,
+    elevation: 22,
+    shadowColor: '#000',
+    shadowOpacity: 0.38,
+    shadowRadius: 22,
+    shadowOffset: { width: 0, height: 12 },
+  },
+  detailPopupUpdate: {
+    borderColor: 'rgba(61,220,132,0.38)',
+  },
+  detailPopupInfo: {
+    borderColor: 'rgba(61,220,132,0.34)',
+  },
+  detailPopupErr: {
+    borderColor: 'rgba(255,107,107,0.44)',
+  },
+  detailTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  detailTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    flex: 1,
+  },
+  detailIconDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+  },
+  detailKindText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#ffffff',
+  },
+  detailRing: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: 2,
+    borderColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailRingText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    color: '#ffffff',
+  },
+  detailActionPill: {
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  detailActionPillText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#ffffff',
+  },
+  detailHeroRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  detailLabel: {
+    fontSize: 10.5,
+    color: 'rgba(255,255,255,0.56)',
+    fontWeight: '500',
+  },
+  detailValue: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#ffffff',
+    marginTop: 2,
+  },
+  detailTrack: {
+    height: 9,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.10)',
+    justifyContent: 'center',
+  },
+  detailTrackFill: {
+    height: 9,
+    borderRadius: 999,
+    justifyContent: 'center',
+    alignItems: 'flex-end',
+  },
+  detailThumb: {
+    width: 17,
+    height: 17,
+    borderRadius: 9,
+    backgroundColor: '#ffffff',
+    borderWidth: 3,
+    marginRight: -6,
+  },
+  detailMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255,255,255,0.09)',
+    gap: 6,
+  },
+  detailSubVal: {
     fontSize: 12,
+    fontWeight: '600',
+    color: '#ebebf0',
+    marginTop: 2,
+  },
+  detailBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  detailNoteWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 8,
+    minWidth: 0,
+  },
+  detailAccentBar: {
+    width: 3,
+    borderRadius: 999,
+  },
+  detailNotesText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    color: 'rgba(255,255,255,0.88)',
+  },
+  detailTileGroup: {
+    flexDirection: 'row',
+    gap: 7,
+    flexShrink: 0,
+  },
+  detailTileBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailTileCloseText: {
+    color: '#ffffff',
+    fontWeight: '700',
+    fontSize: 13,
   },
   scrollPad: { paddingHorizontal: 14, paddingTop: 4, gap: 12 },
   stack: { gap: 12 },

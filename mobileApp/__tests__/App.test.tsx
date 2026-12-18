@@ -207,9 +207,16 @@ test('App surfaces available update in header and prominently at top of Home wit
     expect(updatePillPopup).toBeTruthy();
     expect(() => tree!.root.findByProps({ testID: 'update-classic-modal' })).toThrow();
 
-    // Tapping the 3D update pill notification opens the classic centered Update Menu
+    // Tapping the pop-out update pill expands the Detailed Notification Card Popup
     await ReactTestRenderer.act(async () => {
       updatePillPopup.props.onPress();
+    });
+    expect(tree!.root.findByProps({ testID: 'detailed-notif-popup' })).toBeTruthy();
+    expect(JSON.stringify(tree!.toJSON())).toContain('waveJam Update');
+
+    // Tapping Open Menu inside the Detailed Card opens the classic centered Update Menu
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'detailed-notif-action' }).props.onPress();
     });
     expect(tree!.root.findByProps({ testID: 'update-classic-modal' })).toBeTruthy();
     expect(JSON.stringify(tree!.toJSON())).toContain('UPDATE AVAILABLE');
@@ -254,16 +261,22 @@ test('App surfaces available update in header and prominently at top of Home wit
     expect(homeDump).toContain('v1.0.21 New');
     expect(homeDump.indexOf('App Updates')).toBeLessThan(homeDump.indexOf('MOBILE ANDROID STUDIO'));
 
-    // Trigger a validation banner toast and verify 3D pill popup notification renders & dismisses
+    // Trigger a validation banner toast, click to expand Detailed Card Popup, then dismiss cleanly
     await ReactTestRenderer.act(async () => {
       pressByText('Join Room').props.onPress();
     });
     await ReactTestRenderer.act(async () => {
       pressByText('Join & Sync Audio').props.onPress();
     });
-    expect(tree!.root.findByProps({ testID: 'toast-pill-popup' })).toBeTruthy();
+    const toastPill = tree!.root.findByProps({ testID: 'toast-pill-popup' });
+    expect(toastPill).toBeTruthy();
     await ReactTestRenderer.act(async () => {
-      tree!.root.findByProps({ testID: 'toast-pill-close' }).props.onPress();
+      toastPill.props.onPress();
+    });
+    expect(tree!.root.findByProps({ testID: 'detailed-notif-popup' })).toBeTruthy();
+    expect(JSON.stringify(tree!.toJSON())).toContain('Room Alert');
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'detailed-notif-close' }).props.onPress();
     });
     expect(() => tree!.root.findByProps({ testID: 'toast-pill-popup' })).toThrow();
   } finally {
