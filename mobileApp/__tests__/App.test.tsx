@@ -784,13 +784,28 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(playerSrc).toContain('remAfterSkipMs < minResumeMs');
   expect(playerSrc).toContain('!isOfflineDirect -> 45.0');
   expect(playerSrc).toContain('smoothedOnlineHwDelayMs');
-  expect(playerSrc).toContain('if (doAudit && isOfflineDirect && autoCushionMs > trimFloor)');
+  expect(playerSrc).toContain('if (doAudit && isOfflineDirect && autoCushionMs > trimFloor');
   expect(aaudioSrc).toContain('actualRate / 55');
   expect(aaudioSrc).toContain('sampleRate / 65');
   expect(aaudioSrc).toContain('smoothedRingMs');
   expect(fs.existsSync(path.join(androidJava, 'WaveJamAcousticAligner.kt'))).toBe(false);
   expect(playerSrc).not.toContain('playingChirpNow');
   expect(coordinatorSrc).not.toContain('calibrateAcousticSync');
+
+  // Offline Wi-Fi / Hotspot ultra-low-ping & break-free high-codec sync protections
+  const localSrvSrc = fs.readFileSync(path.join(androidJava, 'WaveJamLocalServer.kt'), 'utf8');
+  const captureSrc = fs.readFileSync(path.join(androidJava, 'WaveJamCaptureService.kt'), 'utf8');
+  expect(clockSrc).toContain('lowLatencyLanMode -> 150L');
+  expect(coordinatorSrc).toContain('sendUdpControlFast');
+  expect(coordinatorSrc).toContain('emitClockSnapshotIfDue(force = true)');
+  expect(coordinatorSrc).toContain('connectionGen');
+  expect(localSrvSrc).toContain('prev2BinaryPayload');
+  expect(localSrvSrc).toContain('0x33.toByte()');
+  expect(localSrvSrc).toContain('payload.size <= 680');
+  expect(captureSrc).toContain('isOfflineSystem -> 144');
+  expect(playerSrc).toContain('offlineArrivalEnvelopeMs');
+  expect(playerSrc).toContain('liveQueueFloorMs');
+  expect(aaudioSrc).toContain('gState.sampleRate / 110');
 
   const gradleSrc = fs.readFileSync(path.join(rootDir, 'android/app/build.gradle'), 'utf8');
   const rtcMgrSrc = fs.readFileSync(path.join(androidJava, 'WaveJamRtcManager.kt'), 'utf8');
@@ -802,4 +817,58 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(rtcMgrSrc).toContain('DataChannel.Observer');
   expect(rtcMgrSrc).toContain('"wjp"');
   expect(rtcMgrSrc).toContain('"wjq"');
+});
+
+test('3D pill notifications automatically animate out backwards when not dismissed manually', async () => {
+  jest.useFakeTimers();
+  const prevAvailable = WaveJamNative.isAvailable;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const origConnect = WaveJamNative.connect;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({ versionCode: 20, versionName: '1.0.20' });
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue({
+    available: true,
+    hasUpdate: true,
+    currentVersionCode: 20,
+    currentVersionName: '1.0.20',
+    latestVersionCode: 21,
+    latestVersionName: '1.0.21',
+    downloadUrl: 'https://wavejam.anubhavakhil.workers.dev/download/waveJam.apk',
+    sizeBytes: 42000000,
+    notes: 'Auto dismiss test release',
+    publishedAt: '2026-12-18T12:00:00Z',
+  });
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(tree!.root.findByProps({ testID: 'update-pill-popup' })).toBeTruthy();
+
+    // Advance past 5500ms hold + 260ms backward exit animation
+    await ReactTestRenderer.act(async () => {
+      jest.advanceTimersByTime(6200);
+    });
+
+    expect(() => tree!.root.findByProps({ testID: 'update-pill-popup' })).toThrow();
+    // Topbar badge still allows opening classic update menu on tap
+    expect(tree!.root.findByProps({ testID: 'topbar-update-pill' })).toBeTruthy();
+  } finally {
+    jest.useRealTimers();
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
+    WaveJamNative.connect = origConnect;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
 });

@@ -211,6 +211,7 @@ class WaveJamLocalServer(
     var autoSync: Boolean = true,
     var masterVolume: Double = 1.0,
     @Volatile var prevBinaryPayload: ByteArray? = null,
+    @Volatile var prev2BinaryPayload: ByteArray? = null,
     val streamConfig: StreamConfig = StreamConfig(),
   )
 
@@ -1052,24 +1053,42 @@ class WaveJamLocalServer(
     val room = if (!roomCode.isNullOrEmpty()) rooms[roomCode] else rooms.values.firstOrNull()
     room ?: return false
     val udpSock = udpAudioSocket
+    val prev2 = room.prev2BinaryPayload
     val prev = room.prevBinaryPayload
-    room.prevBinaryPayload = if (payload.size <= 640) payload else null
+    room.prev2BinaryPayload = if (prev != null && prev.size <= 460) prev else null
+    room.prevBinaryPayload = if (payload.size <= 680) payload else null
 
     var udpDatagram: ByteArray? = null
     if (udpSock != null && payload.size <= 1400) {
-      udpDatagram = if (prev != null && prev.size <= 640 && payload.size <= 700) {
-        val bundled = ByteArray(6 + prev.size + payload.size)
-        bundled[0] = 0x57.toByte() // 'W'
-        bundled[1] = 0x4A.toByte() // 'J'
-        bundled[2] = 0x44.toByte() // 'D'
-        bundled[3] = 0x32.toByte() // '2'
-        bundled[4] = ((prev.size ushr 8) and 0xff).toByte()
-        bundled[5] = (prev.size and 0xff).toByte()
-        System.arraycopy(prev, 0, bundled, 6, prev.size)
-        System.arraycopy(payload, 0, bundled, 6 + prev.size, payload.size)
-        bundled
-      } else {
-        payload
+      udpDatagram = when {
+        prev2 != null && prev != null && (8 + prev2.size + prev.size + payload.size <= 1320) -> {
+          val bundled = ByteArray(8 + prev2.size + prev.size + payload.size)
+          bundled[0] = 0x57.toByte() // 'W'
+          bundled[1] = 0x4A.toByte() // 'J'
+          bundled[2] = 0x44.toByte() // 'D'
+          bundled[3] = 0x33.toByte() // '3'
+          bundled[4] = ((prev2.size ushr 8) and 0xff).toByte()
+          bundled[5] = (prev2.size and 0xff).toByte()
+          bundled[6] = ((prev.size ushr 8) and 0xff).toByte()
+          bundled[7] = (prev.size and 0xff).toByte()
+          System.arraycopy(prev2, 0, bundled, 8, prev2.size)
+          System.arraycopy(prev, 0, bundled, 8 + prev2.size, prev.size)
+          System.arraycopy(payload, 0, bundled, 8 + prev2.size + prev.size, payload.size)
+          bundled
+        }
+        prev != null && (6 + prev.size + payload.size <= 1360) -> {
+          val bundled = ByteArray(6 + prev.size + payload.size)
+          bundled[0] = 0x57.toByte() // 'W'
+          bundled[1] = 0x4A.toByte() // 'J'
+          bundled[2] = 0x44.toByte() // 'D'
+          bundled[3] = 0x32.toByte() // '2'
+          bundled[4] = ((prev.size ushr 8) and 0xff).toByte()
+          bundled[5] = (prev.size and 0xff).toByte()
+          System.arraycopy(prev, 0, bundled, 6, prev.size)
+          System.arraycopy(payload, 0, bundled, 6 + prev.size, payload.size)
+          bundled
+        }
+        else -> payload
       }
     }
 

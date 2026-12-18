@@ -435,29 +435,68 @@ function WaveJamApp() {
   }, [miniDockVisible, miniDockAnim]);
 
   useEffect(() => {
-    if (banner) {
-      bannerAnim.setValue(0);
-      Animated.spring(bannerAnim, {
-        toValue: 1,
+    if (!banner) return;
+    let cancelled = false;
+    const activeBanner = banner;
+    bannerAnim.setValue(0);
+    Animated.spring(bannerAnim, {
+      toValue: 1,
+      useNativeDriver: true,
+      damping: 16,
+      stiffness: 250,
+      mass: 0.72,
+    }).start();
+
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      Animated.timing(bannerAnim, {
+        toValue: 0,
+        duration: 260,
         useNativeDriver: true,
-        damping: 16,
-        stiffness: 250,
-        mass: 0.72,
-      }).start();
-    }
+      }).start(({ finished }) => {
+        if (!cancelled && finished) {
+          setBanner((cur) => (cur === activeBanner ? null : cur));
+        }
+      });
+    }, 4000);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      bannerAnim.stopAnimation();
+    };
   }, [banner, bannerAnim]);
 
   useEffect(() => {
-    if (updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen) {
-      updatePopupAnim.setValue(0);
-      Animated.spring(updatePopupAnim, {
-        toValue: 1,
+    if (!(updatePopupVisible && updateInfo?.hasUpdate && !updateModalOpen)) return;
+    let cancelled = false;
+    updatePopupAnim.setValue(0);
+    Animated.spring(updatePopupAnim, {
+      toValue: 1,
+      useNativeDriver: true,
+      damping: 15,
+      stiffness: 245,
+      mass: 0.74,
+    }).start();
+
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      Animated.timing(updatePopupAnim, {
+        toValue: 0,
+        duration: 260,
         useNativeDriver: true,
-        damping: 15,
-        stiffness: 245,
-        mass: 0.74,
-      }).start();
-    }
+      }).start(({ finished }) => {
+        if (!cancelled && finished) {
+          setUpdatePopupVisible(false);
+        }
+      });
+    }, 5500);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      updatePopupAnim.stopAnimation();
+    };
   }, [updatePopupVisible, updateInfo, updateModalOpen, updatePopupAnim]);
 
   useEffect(() => {
@@ -855,7 +894,7 @@ function WaveJamApp() {
         runSilentUpdateCheck(serverUrlRef.current, false);
       }
     });
-    return () => sub.remove();
+    return () => sub?.remove?.();
   }, []);
 
   useEffect(() => {
@@ -874,7 +913,7 @@ function WaveJamApp() {
       }
       return false;
     });
-    return () => sub.remove();
+    return () => sub?.remove?.();
   }, [room, qrModalOpen, exitModalOpen]);
 
   const cleanupRoomLocal = () => {

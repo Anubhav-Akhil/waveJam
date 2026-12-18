@@ -399,7 +399,7 @@ class WaveJamCaptureService : Service() {
     val isOfflineSystem = sourceType == "system" && coord?.isOnlineMode == false
     val isOfflineLive = coord?.isOnlineMode == false
     val chunkFrames = when {
-      isOfflineSystem -> 192 // 4ms aligned with Android FastMixer burst for glitch-free audio
+      isOfflineSystem -> 144 // 3.0ms exact @ 48kHz; divides by 1,2,3 and fits WJD2 2x UDP bundling even in pcm16
       isOfflineLive -> 480   // 10ms over LAN/Hotspot mic
       else -> 960            // 20ms Online (~990 B ADPCM fits inside 1 unfragmented cellular UDP packet)
     }
@@ -473,9 +473,9 @@ class WaveJamCaptureService : Service() {
         if (warmupFlushing) {
           flushedChunks++
           if (isOfflineSystem) {
-            if (flushedChunks >= 8) {
-              if (readElapsedMs >= 2.2) realTimeStreak++ else realTimeStreak = 0
-              if (realTimeStreak >= 2 || flushedChunks >= 28) {
+            if (flushedChunks >= 10) {
+              if (readElapsedMs >= 1.6) realTimeStreak++ else realTimeStreak = 0
+              if (realTimeStreak >= 2 || flushedChunks >= 32) {
                 warmupFlushing = false
               }
             }
@@ -546,7 +546,7 @@ class WaveJamCaptureService : Service() {
           originServerMs = baseOrigin
           val rawTs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate
           chunkCaptureServerMs = if (isOfflineSystem) {
-            rawTs.coerceIn(measuredStartMs - 14.0, clockNowMs)
+            rawTs.coerceIn(measuredStartMs - 10.0, measuredStartMs + 1.5)
           } else {
             rawTs
           }

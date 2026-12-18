@@ -151,6 +151,7 @@ class WaveJamCoordinator(
   }
 
   private val handler = Handler(Looper.getMainLooper())
+  private val connectionGen = AtomicInteger(0)
   private val generationGen = AtomicInteger(((System.currentTimeMillis() and 0x7fffL).toInt()).coerceAtLeast(1))
   private val generationDirty = AtomicBoolean(false)
 
@@ -210,7 +211,9 @@ class WaveJamCoordinator(
 
   val clockSync: ClockSyncClient = ClockSyncClient { clientSendMs ->
     if (!isOnlineMode && udpVerified) {
-      sendUdpControl("WJP:$clientSendMs")
+      sendUdpControlFast("WJP:$clientSendMs")
+    } else if (!isOnlineMode && clockSync.localHostMode) {
+      clockSync.lockLocalHost()
     } else {
       val msg = JSONObject()
       msg.put("type", "sync:ping")
@@ -297,6 +300,9 @@ class WaveJamCoordinator(
   }
 
   private fun displayedRttMs(): Double? {
+    if (!isOnlineMode) {
+      return if (role == "host") 0.0 else clockSync.rttMs
+    }
     if (isOnlineMode && p2pActive) {
       if (role == "host") {
         rtcManager.getBestHostP2pRttMs(onlineListenerIds)?.let { return it }
@@ -567,6 +573,7 @@ class WaveJamCoordinator(
   }
 
   fun disconnect() {
+    connectionGen.incrementAndGet()
     shouldReconnect = false
     handler.removeCallbacks(reconnectRunnable)
     handler.removeCallbacks(statsRunnable)
@@ -616,6 +623,7 @@ class WaveJamCoordinator(
   }
 
   private fun openSocket(wsUrl: String) {
+    val myConnGen = connectionGen.incrementAndGet()
     handler.removeCallbacks(reconnectRunnable)
     ws?.cancel()
     emitEvent("wj:connection", mapOf("status" to "connecting", "text" to "Connecting…"))
@@ -626,11 +634,12 @@ class WaveJamCoordinator(
     val activeClient = selectSocketClient(wsUrl)
     ws = activeClient.newWebSocket(req, object : WebSocketListener() {
       override fun onOpen(webSocket: WebSocket, response: Response) {
-        if (webSocket !== ws) return
+        if (webSocket !== ws || connectionGen.get() != myConnGen) return
         backoffMs = 1600L
         emitEvent("wj:connection", mapOf("status" to "connected", "text" to "Connected"))
         if (isLocalHostSocket) {
           clockSync.lockLocalHost()
+          emitClockSnapshotIfDue(force = true)
         } else {
           clockSync.start()
         }
@@ -641,24 +650,24 @@ class WaveJamCoordinator(
       }
 
       override fun onMessage(webSocket: WebSocket, text: String) {
-        if (webSocket !== ws) return
+        if (webSocket !== ws || connectionGen.get() != myConnGen) return
         handleControlText(text)
       }
 
       override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-        if (webSocket !== ws) return
+        if (webSocket !== ws || connectionGen.get() != myConnGen) return
         if (role != "host" && player.isEnabled()) {
           player.pushPacketBytes(bytes.toByteArray())
         }
       }
 
       override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-        if (webSocket !== ws) return
+        if (webSocket !== ws || connectionGen.get() != myConnGen) return
         handleSocketDown()
       }
 
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-        if (webSocket !== ws) return
+        if (webSocket !== ws || connectionGen.get() != myConnGen) return
         if (wsUrl.startsWith("ws://", ignoreCase = true) && roomCode == null) {
           shouldReconnect = false
           clockSync.stop()
@@ -733,6 +742,22 @@ class WaveJamCoordinator(
     }
   }
 
+  private fun sendUdpControlFast(payloadStr: String) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      sendUdpControl(payloadStr)
+      return
+    }
+    val ds = udpSocket ?: return
+    val addr = udpDestAddr ?: return
+    val port = remoteUdpPort
+    if (port <= 0 || ds.isClosed) return
+    try {
+      val bytes = payloadStr.toByteArray(Charsets.UTF_8)
+      ds.send(DatagramPacket(bytes, bytes.size, addr, port))
+    } catch (_: Exception) {
+    }
+  }
+
   private fun startOfflineUdpTransport(udpPort: Int) {
     if (isOnlineMode || role == "host" || udpPort <= 0) return
     val hostStr = try {
@@ -780,7 +805,21 @@ class WaveJamCoordinator(
               if (len <= 0) continue
               lastUdpRxWallMs = System.currentTimeMillis()
               if (len >= 4 && buf[0] == 0x57.toByte() && buf[1] == 0x4A.toByte()) {
-                if (buf[2] == 0x44.toByte() && buf[3] == 0x32.toByte() && len >= 6) {
+                if (buf[2] == 0x44.toByte() && buf[3] == 0x33.toByte() && len >= 8) {
+                  val len1 = ((buf[4].toInt() and 0xff) shl 8) or (buf[5].toInt() and 0xff)
+                  val len2 = ((buf[6].toInt() and 0xff) shl 8) or (buf[7].toInt() and 0xff)
+                  if (len1 > 0 && len2 > 0 && 8 + len1 + len2 <= len && role != "host" && player.isEnabled()) {
+                    player.pushPacketBytes(buf.copyOfRange(8, 8 + len1))
+                    player.pushPacketBytes(buf.copyOfRange(8 + len1, 8 + len1 + len2))
+                    if (8 + len1 + len2 < len) {
+                      player.pushPacketBytes(buf.copyOfRange(8 + len1 + len2, len))
+                    }
+                  }
+                  if (!udpVerified) {
+                    udpVerified = true
+                    sendJson(JSONObject().put("type", "udp:active"))
+                  }
+                } else if (buf[2] == 0x44.toByte() && buf[3] == 0x32.toByte() && len >= 6) {
                   val len1 = ((buf[4].toInt() and 0xff) shl 8) or (buf[5].toInt() and 0xff)
                   if (len1 > 0 && 6 + len1 <= len && role != "host" && player.isEnabled()) {
                     player.pushPacketBytes(buf.copyOfRange(6, 6 + len1))
@@ -909,7 +948,10 @@ class WaveJamCoordinator(
             remoteStreamActive = sc.optBoolean("active", false)
           }
           val roomUdp = room.optInt("udpPort", remoteUdpPort)
-          if (offlineFlag && role != "host" && roomUdp > 0) {
+          if (offlineFlag && role == "host") {
+            clockSync.lockLocalHost()
+            emitClockSnapshotIfDue(force = true)
+          } else if (offlineFlag && role != "host" && roomUdp > 0) {
             startOfflineUdpTransport(roomUdp)
           }
           updateOnlinePeersFromRoom(room)

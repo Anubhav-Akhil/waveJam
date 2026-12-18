@@ -6,6 +6,7 @@ import android.os.Process
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Monotonic NTP-style clock sync client matching public/js/clock-sync.js.
@@ -46,7 +47,7 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
       if (!running) return
       ping()
       pingIntervalMs = when {
-        lowLatencyLanMode -> 800L
+        lowLatencyLanMode -> 150L
         backgroundIdleMode -> 1800L
         else -> 800L
       }
@@ -89,8 +90,8 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     stop()
     localHostMode = true
     offsetMs = 0.0
-    rttMs = 0.5
-    bestRttMs = 0.5
+    rttMs = 0.0
+    bestRttMs = 0.0
     jitterMs = 0.0
     initialized = true
   }
@@ -106,7 +107,7 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     initialized = false
     // Fast initial 8-ping burst for lock inside ~450ms
     scheduleBurst(count = 8, stepMs = 55L)
-    pingIntervalMs = if (lowLatencyLanMode) 800L else if (backgroundIdleMode) 1800L else 800L
+    pingIntervalMs = if (lowLatencyLanMode) 150L else if (backgroundIdleMode) 1800L else 800L
     handler.postDelayed(loopRunnable, pingIntervalMs)
   }
 
@@ -147,13 +148,13 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     val offset = ((serverRecvMs - clientSendMs) + (serverSendMs - clientRecvMs)) / 2.0
 
     samples.add(Sample(rtt, offset))
-    val maxCap = if (lowLatencyLanMode) 40 else 24
+    val maxCap = if (lowLatencyLanMode) 32 else 24
     while (samples.size > maxCap) {
       samples.removeAt(0)
     }
 
     val sorted = samples.sortedBy { it.rtt }
-    val keepFrac = if (lowLatencyLanMode) 0.20 else 0.25
+    val keepFrac = if (lowLatencyLanMode) 0.25 else 0.25
     val keep = max(1, ceil(sorted.size * keepFrac).toInt())
     val best = sorted.take(keep)
 
@@ -167,7 +168,15 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     val bestRtt = sumRtt / best.size
 
     bestRttMs = bestRtt
-    rttMs = rtt
+    rttMs = if (lowLatencyLanMode && samples.size >= 4) {
+      // On direct LAN/Hotspot, ignore single AP DTIM beacon wake spikes so steady link latency reports clean baseline
+      val prevRtt = rttMs ?: bestRtt
+      val cleanSample = if (rtt <= bestRtt * 1.45 + 0.8) rtt else bestRtt
+      val blended = prevRtt * 0.55 + cleanSample * 0.45
+      if (bestRtt <= 1.6 && blended <= 2.2) min(1.0, bestRtt) else blended
+    } else {
+      rtt
+    }
 
     val recent = samples.takeLast(8)
     if (recent.size >= 2) {

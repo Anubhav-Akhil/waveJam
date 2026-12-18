@@ -314,7 +314,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   gState.burstFrames = burst;
   gState.halBufferFrames = std::max(1, gState.lib.getBufferSizeInFrames(s));
   gState.targetLeadFrames = ultraLowLatency
-    ? std::min(gState.sampleRate / 65, std::max<int32_t>(burst * 3 / 2, 192)) // 4-6ms glitch-free SPSC headroom
+    ? std::max<int32_t>(burst * 2, gState.sampleRate / 110) // ~8-9ms SPSC headroom prevents callback starvation (auto-tracked in smoothedRingMs)
     : std::max<int32_t>(burst * 2, gState.sampleRate / 65); // ~15ms SPSC ring headroom for Online Anywhere
   gState.smoothedHalMs = (static_cast<double>(gState.halBufferFrames) * 1000.0) / gState.sampleRate;
   gState.smoothedRingMs = (static_cast<double>(gState.targetLeadFrames) * 500.0) / gState.sampleRate;
