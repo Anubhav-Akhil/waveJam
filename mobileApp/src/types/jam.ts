@@ -139,6 +139,27 @@ export const EQ_PRESETS = {
 
 export const QUICK_EMOJIS = ['🔥', '🎵', '🎧', '💃', '🔊', '⚡', '❤️', '🙌', '😎', '🥳'];
 
+export const STATUS_EVENTS = {
+  started: { pill: 'Started', icon: '▶', msg: 'Started the broadcast', sub: 'Your audio is live' },
+  stopped: { pill: 'Stopped', icon: '■', msg: 'Stopped the broadcast', sub: 'Audio sharing has ended' },
+  exited: { pill: 'Exited', icon: '⏏', msg: 'Room has been disbanded', sub: 'The host left the room' },
+  created: { pill: 'Room ready', icon: '✚', msg: 'Room has been created', sub: 'Share the code to invite others' },
+  joined: { pill: 'Joined', icon: '👤', msg: 'A new device joined the room', sub: 'Syncing audio now' },
+  left: { pill: 'Left', icon: '↪', msg: 'A device left the room', sub: 'Playback continues for others' },
+  connected: { pill: 'Connected', icon: '🔗', msg: 'Connected to the room', sub: 'You are ready to listen' },
+  reconnecting: { pill: 'Reconnecting', icon: '⟳', msg: 'Connection lost, reconnecting', sub: 'Hang tight, retrying now' },
+  synced: { pill: 'Synced', icon: '⏱', msg: 'All devices are in sync', sub: 'Playing together' },
+  latency: { pill: 'High latency', icon: '⚠', msg: 'Latency is higher than usual', sub: 'Move closer to your Wi-Fi router' },
+  paused: { pill: 'Paused', icon: '❚❚', msg: 'Broadcast has been paused', sub: 'The host paused the audio' },
+  resumed: { pill: 'Resumed', icon: '▶', msg: 'Broadcast has resumed', sub: 'Audio is live again' },
+  muted: { pill: 'Muted', icon: '🔇', msg: 'You have been muted', sub: 'The host muted your device' },
+  kicked: { pill: 'Removed', icon: '⛔', msg: 'You were removed from the room', sub: 'The host removed your device' },
+  hostchanged: { pill: 'New host', icon: '👑', msg: 'The host has changed', sub: 'A new host took over the room' },
+  copied: { pill: 'Copied', icon: '⧉', msg: 'Room code copied', sub: 'Paste it to invite friends' },
+} as const;
+
+export type StatusEventKey = keyof typeof STATUS_EVENTS;
+
 export const COLORS = {
   bg: '#ecebe6',
   surface: '#faf9f6',

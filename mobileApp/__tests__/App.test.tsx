@@ -212,7 +212,8 @@ test('App surfaces available update in header and prominently at top of Home wit
       updatePillPopup.props.onPress();
     });
     expect(tree!.root.findByProps({ testID: 'detailed-notif-popup' })).toBeTruthy();
-    expect(JSON.stringify(tree!.toJSON())).toContain('waveJam Update');
+    expect(JSON.stringify(tree!.toJSON())).toContain('WaveJam Update');
+    expect(JSON.stringify(tree!.toJSON())).toContain('Dismiss');
 
     // Tapping Open Menu inside the Detailed Card opens the classic centered Update Menu
     await ReactTestRenderer.act(async () => {
@@ -274,7 +275,8 @@ test('App surfaces available update in header and prominently at top of Home wit
       toastPill.props.onPress();
     });
     expect(tree!.root.findByProps({ testID: 'detailed-notif-popup' })).toBeTruthy();
-    expect(JSON.stringify(tree!.toJSON())).toContain('Room Alert');
+    expect(JSON.stringify(tree!.toJSON())).toContain('Please enter your name before joining.');
+    expect(JSON.stringify(tree!.toJSON())).toContain('Dismiss');
     await ReactTestRenderer.act(async () => {
       tree!.root.findByProps({ testID: 'detailed-notif-close' }).props.onPress();
     });

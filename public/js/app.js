@@ -6,6 +6,7 @@ import { WaveJamRtcPeer } from './rtc-peer.js?v=27';
 import { renderQrSvg } from './qrcode.js?v=27';
 import { QrCameraScanner } from './qr-scanner.js?v=27';
 import { AudioVisualizer } from './visualizer.js?v=27';
+import { showStatus, showCustomStatus, hideStatus } from './statusPopup.js?v=27';
 
 const $ = (id) => document.getElementById(id);
 
@@ -239,6 +240,7 @@ function connectWebSocket() {
     playerEngine.setClockSync(clockSync);
     playerEngine.setP2pTransport(false);
     setConnectionPill('disconnected', 'Reconnecting…');
+    if (state.room) showStatus('reconnecting');
     clearTimeout(state.reconnectTimer);
     const waitMs = state.wsBackoffMs;
     state.wsBackoffMs = Math.min(7000, Math.round(state.wsBackoffMs * 1.35));
@@ -324,10 +326,15 @@ function handleServerMessage(msg) {
       });
       if (state.role === 'host') {
         rtcPeer.syncHostPeers(state.room?.members || []);
+        showStatus('created');
+      } else {
+        showStatus('connected');
       }
       break;
 
-    case 'room:state':
+    case 'room:state': {
+      const prevCount = state.room?.members?.length ?? null;
+      const nextCount = msg.room?.members?.length ?? null;
       state.room = msg.room;
       rtcPeer.setSession({
         role: state.role,
@@ -340,9 +347,13 @@ function handleServerMessage(msg) {
         const hasListeners = members.some((m) => m?.id && m.id !== state.clientId && m.role !== 'host');
         p2pActive = hasListeners && !rtcPeer.needsWsFallback(members);
       }
+      if (prevCount !== null && nextCount !== null && nextCount !== prevCount) {
+        showStatus(nextCount > prevCount ? 'joined' : 'left');
+      }
       updateRoomStateUI();
       updateClockPill();
       break;
+    }
 
     case 'rtc:offer':
     case 'rtc:answer':
@@ -363,7 +374,7 @@ function handleServerMessage(msg) {
       state.desiredSession = null;
       persistActiveSession(null);
       leaveRoomCleanup({ targetTab: 'home' });
-      showBanner(`${disbandedMsg} Choose Home or Join Another Room.`, 'info');
+      showStatus('exited');
       openDisbandedModal(disbandedMsg);
       break;
     }
@@ -377,15 +388,20 @@ function handleServerMessage(msg) {
       showBanner(msg.message || 'Room error');
       break;
 
-    case 'host:stream-config':
+    case 'host:stream-config': {
+      const wasActive = Boolean(state.room?.streamConfig?.active);
       if (state.room) {
         state.room.streamConfig = msg.streamConfig;
         state.room.targetLatencyMs = msg.targetLatencyMs;
+      }
+      if (!wasActive && msg.streamConfig?.active) {
+        showStatus('started');
       }
       playerEngine.setTargetLatency(msg.targetLatencyMs);
       playerEngine.updateMediaSession(msg.streamConfig?.nowPlaying, state.room?.title);
       updateNowPlayingUI();
       break;
+    }
 
     case 'room:target-latency': {
       if (state.room) {
@@ -423,9 +439,11 @@ function handleServerMessage(msg) {
         state.room.streamConfig.active = false;
         state.room.streamConfig.nowPlaying = '';
       }
-      if (state.role !== 'host') {
+      window.__wjLastSyncState = stats.status;
+  if (state.role !== 'host') {
         playerEngine.resetBuffer();
       }
+      showStatus('stopped');
       updateNowPlayingUI();
       break;
 
@@ -488,87 +506,15 @@ function updateClockPill() {
   if (rttEl) rttEl.textContent = usingP2pRtt ? `${Math.round(rtt)}ms P2P` : `${Math.round(rtt)}ms`;
 }
 
-let bannerAutoHideTimer = null;
-let bannerLeaveTimer = null;
-let bannerDetailOpen = false;
-
-function cancelBannerTimers() {
-  if (bannerAutoHideTimer) {
-    clearTimeout(bannerAutoHideTimer);
-    bannerAutoHideTimer = null;
-  }
-  if (bannerLeaveTimer) {
-    clearTimeout(bannerLeaveTimer);
-    bannerLeaveTimer = null;
-  }
-}
-
-function scheduleBannerAutoHide(delayMs = 4600) {
-  cancelBannerTimers();
-  if (bannerDetailOpen) return;
-  bannerAutoHideTimer = setTimeout(() => {
-    const banner = $('alertBanner');
-    if (!banner || banner.classList.contains('hidden') || bannerDetailOpen) return;
-    banner.classList.add('leaving');
-    bannerLeaveTimer = setTimeout(() => {
-      hideBanner();
-    }, 260);
-  }, delayMs);
-}
-
 function showBanner(message, kind = 'error') {
-  const banner = $('alertBanner');
-  const detail = $('alertDetailCard');
-  cancelBannerTimers();
-  bannerDetailOpen = false;
-  banner.classList.remove('leaving', 'hidden');
-  banner.className = `alert-banner ${kind === 'info' ? 'info' : ''}`;
-  banner.setAttribute('aria-expanded', 'false');
-  $('alertText').textContent = message;
-
-  // Sync detailed popup card metrics with WaveJam state
-  detail.className = `alert-detail-card hidden ${kind === 'info' ? 'info' : ''}`;
-  $('alertDetailKind').textContent = kind === 'info' ? 'waveJam Live Notice' : 'waveJam Alert';
-  $('alertDetailRingText').textContent = kind === 'info' ? 'LIVE' : '!';
-  $('alertDetailMetric1Label').textContent = 'Channel';
-  $('alertDetailMetric1Val').textContent = state.room ? `Room ${state.room.code}` : 'Online Studio';
-  $('alertDetailMetric2Label').textContent = 'Status';
-  $('alertDetailMetric2Val').textContent = kind === 'info' ? 'Connected' : 'Action Needed';
-  $('alertDetailTrackFill').style.width = kind === 'info' ? '82%' : '45%';
-  $('alertDetailMeta1').textContent = state.role === 'host' ? 'Host' : state.room ? 'Receiver' : 'Lobby';
-  const rttVal = getDisplayedRttMs();
-  $('alertDetailMeta2').textContent = rttVal !== null ? `${Math.round(rttVal)}ms` : '--';
-  $('alertDetailMeta3').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  $('alertDetailFullText').textContent = message;
-
-  // Restart CSS left-to-right emergence animation cleanly from waveJam text
-  void banner.offsetWidth;
-  scheduleBannerAutoHide(4600);
-}
-
-function toggleBannerDetail(forceOpen = null) {
-  const banner = $('alertBanner');
-  const detail = $('alertDetailCard');
-  if (banner.classList.contains('hidden')) return;
-  const next = forceOpen === null ? !bannerDetailOpen : Boolean(forceOpen);
-  bannerDetailOpen = next;
-  banner.setAttribute('aria-expanded', next ? 'true' : 'false');
-  detail.classList.toggle('hidden', !next);
-  if (next) {
-    cancelBannerTimers();
-    banner.classList.remove('leaving');
-  } else {
-    scheduleBannerAutoHide(4200);
-  }
+  const pill = kind === 'info' ? 'Notice' : 'Alert';
+  const icon = kind === 'info' ? '●' : '⚠';
+  const sub = state.room ? `Room ${state.room.code}` : 'WaveJam notification';
+  showCustomStatus({ pill, icon, msg: message, sub, kind });
 }
 
 function hideBanner() {
-  cancelBannerTimers();
-  bannerDetailOpen = false;
-  $('alertBanner').classList.add('hidden');
-  $('alertBanner').classList.remove('leaving');
-  $('alertBanner').setAttribute('aria-expanded', 'false');
-  $('alertDetailCard').classList.add('hidden');
+  hideStatus();
 }
 
 function clearRestoringBootClasses() {
@@ -996,6 +942,9 @@ function updatePlayerTelemetry(stats) {
   if (stats.status === 'synced') {
     pill.textContent = `Locked ±${absErr.toFixed(1)}ms`;
     pill.className = 'pill pill-green';
+    if (window.__wjLastSyncState !== 'synced') {
+      showStatus('synced');
+    }
   } else if (stats.status === 'syncing') {
     pill.textContent = 'Syncing…';
     pill.className = 'pill pill-amber';
@@ -1007,6 +956,7 @@ function updatePlayerTelemetry(stats) {
     pill.className = 'pill pill-muted';
   }
 
+  window.__wjLastSyncState = stats.status;
   if (state.role !== 'host') {
     if (playerEngine.muted) {
       $('receiverDockSub').textContent = 'Speaker muted • Tap ▶ to resume';
@@ -1185,6 +1135,7 @@ async function startHostCapture(kind, extraArg = null) {
     const meta = captureEngine.getEffectiveStreamMeta();
     broadcastCurrentStreamConfig();
     updateHostCaptureUI(true, info.sourceType);
+    showStatus('started');
     if (!state.hostMonitorEnabled) {
       visualizer.setAnalyser(captureEngine.getAnalyserNode());
     }
@@ -1706,23 +1657,7 @@ function escapeHtml(str) {
 }
 
 // Event Listeners
-$('alertClose').addEventListener('click', (e) => {
-  e.stopPropagation();
-  hideBanner();
-});
-$('alertBanner').addEventListener('click', (e) => {
-  if (e.target === $('alertClose') || e.target.closest('#alertClose')) return;
-  toggleBannerDetail();
-});
-$('alertDetailCloseBtn').addEventListener('click', hideBanner);
-$('alertDetailActionBtn').addEventListener('click', hideBanner);
-document.addEventListener('click', (e) => {
-  if (!bannerDetailOpen) return;
-  const wrap = document.querySelector('.topbar-brand-group');
-  if (wrap && !wrap.contains(e.target)) {
-    toggleBannerDetail(false);
-  }
-});
+$('alertClose')?.addEventListener('click', hideBanner);
 
 $('createRoomForm').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -2349,6 +2284,7 @@ async function copyShareLink(btn) {
     await navigator.clipboard.writeText(text);
     const old = btn.textContent;
     btn.textContent = 'Copied!';
+    showStatus('copied');
     setTimeout(() => { btn.textContent = old; }, 1500);
   } catch {
     $('shareUrlInput').select();

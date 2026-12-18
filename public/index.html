@@ -60,81 +60,15 @@
   <div class="app-shell">
     <!-- Top Navigation Bar (Arvo Style on Host / Editorial on Receiver) -->
     <header class="topbar">
-      <div class="topbar-brand-group">
-        <div class="brand">
-          <!-- Geometric Arvo-style Prism Emblem (Host Theme) -->
-          <div class="brand-prism arvo-only" aria-hidden="true">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12 2L21 19H15.5L12 12L8.5 19H3L12 2Z"/>
-              <circle cx="12" cy="18.5" r="2"/>
-            </svg>
-          </div>
-          <span class="brand-wordmark"><span class="fw-light">wave</span><strong>Jam</strong></span>
+      <div class="brand">
+        <!-- Geometric Arvo-style Prism Emblem (Host Theme) -->
+        <div class="brand-prism arvo-only" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2L21 19H15.5L12 12L8.5 19H3L12 2Z"/>
+            <circle cx="12" cy="18.5" r="2"/>
+          </svg>
         </div>
-
-        <!-- Pop-out Pill Notification emerging left-to-right from waveJam -->
-        <div id="alertBanner" class="alert-banner hidden" role="alert" tabindex="0" aria-expanded="false">
-          <span class="alert-pill-dot" aria-hidden="true"></span>
-          <span id="alertText"></span>
-          <span class="alert-pill-hint">Details</span>
-          <button id="alertClose" class="icon-btn alert-pill-close" type="button" aria-label="Dismiss">✕</button>
-        </div>
-
-        <!-- Detailed Notification Card Popup on Pill Click -->
-        <div id="alertDetailCard" class="alert-detail-card hidden" role="dialog" aria-label="Notification Details">
-          <div class="alert-detail-top">
-            <div class="alert-detail-title-wrap">
-              <span id="alertDetailDot" class="alert-detail-dot" aria-hidden="true"></span>
-              <span id="alertDetailKind" class="alert-detail-kind">Notice</span>
-            </div>
-            <div class="alert-detail-ring">
-              <span id="alertDetailRingText">LIVE</span>
-            </div>
-            <button id="alertDetailActionBtn" class="alert-detail-action-pill" type="button">Got it ▸</button>
-          </div>
-
-          <div class="alert-detail-hero">
-            <div class="alert-detail-metric">
-              <span id="alertDetailMetric1Label" class="alert-detail-label">Source</span>
-              <strong id="alertDetailMetric1Val" class="alert-detail-value">waveJam</strong>
-            </div>
-            <div class="alert-detail-metric alert-detail-metric-right">
-              <span id="alertDetailMetric2Label" class="alert-detail-label">Status</span>
-              <strong id="alertDetailMetric2Val" class="alert-detail-value">Active</strong>
-            </div>
-          </div>
-
-          <div class="alert-detail-track">
-            <div id="alertDetailTrackFill" class="alert-detail-track-fill">
-              <span id="alertDetailThumb" class="alert-detail-thumb"></span>
-            </div>
-          </div>
-
-          <div class="alert-detail-meta-row">
-            <div class="alert-detail-meta">
-              <span class="alert-detail-label">Session</span>
-              <span id="alertDetailMeta1" class="alert-detail-subval">Lobby</span>
-            </div>
-            <div class="alert-detail-meta">
-              <span class="alert-detail-label">Latency</span>
-              <span id="alertDetailMeta2" class="alert-detail-subval">--</span>
-            </div>
-            <div class="alert-detail-meta alert-detail-metric-right">
-              <span class="alert-detail-label">Time</span>
-              <span id="alertDetailMeta3" class="alert-detail-subval">Now</span>
-            </div>
-          </div>
-
-          <div class="alert-detail-bottom">
-            <div class="alert-detail-note-wrap">
-              <span class="alert-detail-bar" aria-hidden="true"></span>
-              <p id="alertDetailFullText" class="alert-detail-full-text"></p>
-            </div>
-            <div class="alert-detail-tiles">
-              <button id="alertDetailCloseBtn" class="alert-detail-tile" type="button" aria-label="Close details">✕</button>
-            </div>
-          </div>
-        </div>
+        <span class="brand-wordmark"><span class="fw-light">wave</span><strong>Jam</strong></span>
       </div>
 
       <!-- Arvo Center Pill Navigation (Lobby Pages) -->
@@ -153,6 +87,15 @@
         <div class="avatar-badge arvo-only" id="hostAvatarBadge">DJ</div>
       </div>
     </header>
+
+    <!-- Fixed Top-Center Expandable Status Island Popup -->
+    <div id="wjStatusSlot" class="wj-status-slot" role="status" aria-live="polite"></div>
+
+    <!-- DOM Compatibility Shim -->
+    <div id="alertBanner" class="hidden" aria-hidden="true">
+      <span id="alertText"></span>
+      <button id="alertClose" type="button" hidden></button>
+    </div>
 
     <!-- LANDING / LOBBY VIEW -->
     <main id="lobbyView" class="lobby-view">
