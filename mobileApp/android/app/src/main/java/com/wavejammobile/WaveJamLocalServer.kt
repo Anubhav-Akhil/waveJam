@@ -1218,8 +1218,9 @@ class WaveJamLocalServer(
       ds = DatagramSocket().apply { broadcast = true }
       while (running.get()) {
         sendUdpBeaconBurst(ds)
+        val anyStreaming = rooms.values.any { it.streamConfig.active }
         try {
-          Thread.sleep(1100L)
+          Thread.sleep(if (anyStreaming) 4500L else 1100L)
         } catch (_: InterruptedException) {
           break
         }

@@ -495,8 +495,7 @@ class WaveJamCaptureService : Service() {
         val clockNowMs = monoNowMs + c.clockSync.offsetMs
         val chunkDurMs = (framesRead * 1000.0) / sampleRate
         val measuredStartMs = if (isOfflineSystem) {
-          // Anchor offline AudioPlaybackCapture to Host audio timeline (+1.0ms HAL lead without starving 3ms Wi-Fi arrival)
-          clockNowMs - chunkDurMs + 1.0
+          clockNowMs - chunkDurMs
         } else {
           val hasRecTs = try {
             record.getTimestamp(recTs, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS && recTs.nanoTime > 0L
@@ -526,12 +525,10 @@ class WaveJamCaptureService : Service() {
         }
         val expectedTs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate
         val driftMs = measuredStartMs - expectedTs
-        val resetThreshold = if (isOfflineSystem) 16.0 else 120.0
-        // Asymmetric minimum-envelope clock anchor: OS wakeup jitter is strictly >= 0ms late,
-        // so follow true lower edge cleanly and resist upward wakeup creep (+2ms rebound).
+        val resetThreshold = if (isOfflineSystem) 60.0 else 120.0
         val pllGain = when {
-          isOfflineSystem && lockChunks < 30 -> if (driftMs < 0.0) 0.22 else 0.05
-          isOfflineSystem -> if (driftMs < 0.0) 0.12 else 0.004
+          isOfflineSystem && lockChunks < 40 -> 0.05
+          isOfflineSystem -> 0.004
           else -> 0.015
         }
         lockChunks++
@@ -544,12 +541,7 @@ class WaveJamCaptureService : Service() {
         } else {
           baseOrigin += driftMs * pllGain
           originServerMs = baseOrigin
-          val rawTs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate
-          chunkCaptureServerMs = if (isOfflineSystem) {
-            rawTs.coerceIn(measuredStartMs - 10.0, measuredStartMs + 1.5)
-          } else {
-            rawTs
-          }
+          chunkCaptureServerMs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate
         }
         totalSrcFrames += framesRead
         totalHardwareFrames += framesRead
