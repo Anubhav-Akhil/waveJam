@@ -88,6 +88,7 @@ class WaveJamLocalServer(
     var writerThread: Thread? = null
     @Volatile var udpAddress: SocketAddress? = null
     @Volatile var udpConfirmed: Boolean = false
+    @Volatile var p2pActive: Boolean = false
 
     fun sendFrameDirect(opcode: Int, payload: ByteArray) {
       val len = payload.size
@@ -544,6 +545,8 @@ class WaveJamLocalServer(
       "client:rename" -> renameClient(conn, msg)
       "udp:active" -> conn.udpConfirmed = true
       "udp:fallback" -> conn.udpConfirmed = false
+      "rtc:state" -> conn.p2pActive = msg.optBoolean("p2p", false)
+      "rtc:offer", "rtc:answer", "rtc:ice" -> relayRtcSignal(conn, msg.optString("type", ""), msg)
       "jam:reaction" -> {
         val meta = clientMeta[conn.id] ?: return
         val room = meta.roomCode?.let { rooms[it] } ?: return
@@ -1049,6 +1052,23 @@ class WaveJamLocalServer(
     udpRxThread = null
   }
 
+  private fun relayRtcSignal(sender: ClientConn, type: String, msg: JSONObject) {
+    val meta = clientMeta[sender.id] ?: return
+    val room = meta.roomCode?.let { rooms[it] } ?: return
+    val toId = msg.optString("toId", "")
+    if (toId.isEmpty() || toId == sender.id || !room.members.contains(toId)) return
+    val target = clients[toId] ?: return
+    val fwd = JSONObject().apply {
+      put("type", type)
+      put("fromId", sender.id)
+      if (msg.has("sdp")) put("sdp", msg.optString("sdp"))
+      if (msg.has("candidate")) put("candidate", msg.opt("candidate"))
+    }
+    target.enqueueText(fwd.toString())
+  }
+
+  fun isClientUdpConfirmed(clientId: String): Boolean = clients[clientId]?.udpConfirmed == true
+
   fun broadcastBinaryFromHost(roomCode: String?, payload: ByteArray): Boolean {
     val room = if (!roomCode.isNullOrEmpty()) rooms[roomCode] else rooms.values.firstOrNull()
     room ?: return false
@@ -1100,9 +1120,9 @@ class WaveJamLocalServer(
         try {
           udpSock.send(DatagramPacket(udpDatagram, udpDatagram.size, addr))
         } catch (_: Exception) {
-          conn.enqueueBinary(payload)
+          if (!conn.p2pActive) conn.enqueueBinary(payload)
         }
-      } else {
+      } else if (!conn.p2pActive) {
         conn.enqueueBinary(payload)
       }
     }

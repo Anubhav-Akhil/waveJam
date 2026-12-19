@@ -495,8 +495,8 @@ class WaveJamCaptureService : Service() {
         val clockNowMs = monoNowMs + c.clockSync.offsetMs
         val chunkDurMs = (framesRead * 1000.0) / sampleRate
         val measuredStartMs = if (isOfflineSystem) {
-          // Anchor offline AudioPlaybackCapture directly to chunk start at monotonic read completion
-          clockNowMs - chunkDurMs
+          // Anchor offline AudioPlaybackCapture to Host's speaker timeline (+2.5ms downstream HAL lead)
+          clockNowMs - chunkDurMs + 2.5
         } else {
           val hasRecTs = try {
             record.getTimestamp(recTs, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS && recTs.nanoTime > 0L

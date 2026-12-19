@@ -71,7 +71,8 @@ class WaveJamRtcManager(
 
   @Volatile private var role: String? = null
   @Volatile private var myId: String? = null
-  @Volatile private var isOnlineMode: Boolean = false
+  @Volatile private var sessionEnabled: Boolean = false
+  @Volatile private var offlineLocalOnly: Boolean = false
   @Volatile private var lastListenerP2pActive: Boolean = false
 
   private val peers = ConcurrentHashMap<String, PeerEntry>()
@@ -101,28 +102,30 @@ class WaveJamRtcManager(
     }
   }
 
-  fun setSession(role: String?, myId: String?, isOnlineMode: Boolean) {
+  fun setSession(role: String?, myId: String?, enabled: Boolean, offlineLocalOnly: Boolean = false) {
     executor.execute {
-      if (!isOnlineMode || role.isNullOrEmpty()) {
+      if (!enabled || role.isNullOrEmpty()) {
         closeAllInternal()
         this.role = role
         this.myId = myId
-        this.isOnlineMode = isOnlineMode
+        this.sessionEnabled = false
+        this.offlineLocalOnly = false
         return@execute
       }
-      val changed = this.role != role || this.myId != myId || !this.isOnlineMode
+      val changed = this.role != role || this.myId != myId || !this.sessionEnabled || this.offlineLocalOnly != offlineLocalOnly
       if (changed) {
         closeAllInternal()
       }
       this.role = role
       this.myId = myId
-      this.isOnlineMode = true
+      this.sessionEnabled = true
+      this.offlineLocalOnly = offlineLocalOnly
     }
   }
 
   fun syncHostPeers(listenerIds: List<String>) {
     executor.execute {
-      if (role != "host" || !isOnlineMode) {
+      if (role != "host" || !sessionEnabled) {
         closeAllInternal()
         return@execute
       }
@@ -147,7 +150,7 @@ class WaveJamRtcManager(
     val candObj = msg.optJSONObject("candidate")
 
     executor.execute {
-      if (!isOnlineMode) return@execute
+      if (!sessionEnabled) return@execute
       when (type) {
         "rtc:offer" -> {
           if (role != "listener" || sdp.isEmpty()) return@execute
@@ -197,8 +200,32 @@ class WaveJamRtcManager(
     return sent
   }
 
+  fun sendBinaryToPeer(peerId: String, bytes: ByteArray): Boolean {
+    val entry = peers[peerId] ?: return false
+    if (entry.closed || (!entry.dcOpen && !entry.fastDcOpen)) return false
+    val isPcm16 = bytes.size >= 5 && bytes[4].toInt() == 1
+    val maxBufferBytes = if (isPcm16) MAX_PCM_DC_BUFFER_BYTES else MAX_DC_BUFFER_BYTES
+    synchronized(entry.dcLock) {
+      if (entry.closed) return false
+      val targetDc = when {
+        isPcm16 && entry.fastDcOpen && entry.fastDc != null -> entry.fastDc
+        entry.fastDcOpen && entry.fastDc != null && offlineLocalOnly -> entry.fastDc
+        entry.dcOpen && entry.dc != null -> entry.dc
+        entry.fastDcOpen && entry.fastDc != null -> entry.fastDc
+        else -> null
+      } ?: return false
+      return try {
+        if (targetDc.state() != DataChannel.State.OPEN) false
+        else if (targetDc.bufferedAmount() > maxBufferBytes) false
+        else targetDc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), true))
+      } catch (_: Throwable) {
+        false
+      }
+    }
+  }
+
   fun sendClockPing(clientSendMs: Double): Boolean {
-    if (role != "listener" || !isOnlineMode) return false
+    if (role != "listener" || !sessionEnabled) return false
     val json = JSONObject().apply {
       put("t", "wjp")
       put("c", clientSendMs)
@@ -224,7 +251,7 @@ class WaveJamRtcManager(
   }
 
   fun needsWsFallback(listenerIds: List<String>): Boolean {
-    if (factoryFailed || role != "host" || !isOnlineMode) return true
+    if (factoryFailed || role != "host" || !sessionEnabled) return true
     for (id in listenerIds) {
       val entry = peers[id] ?: return true
       val hasAudioDc = (entry.dcOpen && entry.dc != null) || (entry.fastDcOpen && entry.fastDc != null)
@@ -234,7 +261,7 @@ class WaveJamRtcManager(
   }
 
   fun isListenerP2pOpen(): Boolean {
-    if (role != "listener" || !isOnlineMode) return false
+    if (role != "listener" || !sessionEnabled) return false
     for (entry in peers.values) {
       val hasAudioDc = (entry.dcOpen && entry.dc != null) || (entry.fastDcOpen && entry.fastDc != null)
       if (!entry.closed && hasAudioDc && entry.iceHealthy) {
@@ -245,7 +272,7 @@ class WaveJamRtcManager(
   }
 
   fun getBestHostP2pRttMs(listenerIds: List<String>): Double? {
-    if (role != "host" || !isOnlineMode || listenerIds.isEmpty()) return null
+    if (role != "host" || !sessionEnabled || listenerIds.isEmpty()) return null
     var minRtt = Double.POSITIVE_INFINITY
     for (id in listenerIds) {
       val entry = peers[id] ?: return null
@@ -310,11 +337,15 @@ class WaveJamRtcManager(
   }
 
   private fun rtcConfig(): PeerConnection.RTCConfiguration {
-    val iceServers = listOf(
-      PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-      PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-      PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
-    )
+    val iceServers = if (offlineLocalOnly) {
+      emptyList()
+    } else {
+      listOf(
+        PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+        PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
+        PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
+      )
+    }
     return PeerConnection.RTCConfiguration(iceServers).apply {
       sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
     }
@@ -391,7 +422,7 @@ class WaveJamRtcManager(
       entry.retryFuture = null
       if (peers[peerId] !== entry || entry.closed) return@schedule
       closePeerInternal(peerId)
-      if (role == "host" && isOnlineMode) {
+      if (role == "host" && sessionEnabled) {
         createHostPeer(peerId)
       }
     }, RETRY_DELAY_MS, TimeUnit.MILLISECONDS)

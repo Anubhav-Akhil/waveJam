@@ -261,13 +261,13 @@ class WaveJamCoordinator(
       getServerNowMs = { clockSync.nowServerMs() },
       getListenerP2pRttMs = { p2pClockSync.rttMs },
       onBinaryPacket = { bytes ->
-        if (role != "host" && player.isEnabled()) {
+        if (role != "host" && player.isEnabled() && (isOnlineMode || !udpVerified)) {
           player.pushPacketBytes(bytes)
         }
       },
       onP2pClockPong = { cs, sr, ss ->
         p2pClockSync.handlePong(cs, sr, ss)
-        if (isOnlineMode && p2pActive && p2pClockSync.initialized && p2pClockSync.sampleCount() >= 4) {
+        if (p2pActive && (isOnlineMode || !udpVerified) && p2pClockSync.initialized && p2pClockSync.sampleCount() >= 4) {
           player.p2pTransportActive = true
           player.setActiveClockSync(p2pClockSync)
         }
@@ -276,8 +276,8 @@ class WaveJamCoordinator(
       onListenerP2pStateChange = { active ->
         p2pActive = active
         sendJson(JSONObject().put("type", "rtc:state").put("p2p", active))
-        if (active) {
-          p2pClockSync.lowLatencyLanMode = false
+        if (active && (isOnlineMode || !udpVerified)) {
+          p2pClockSync.lowLatencyLanMode = !isOnlineMode
           p2pClockSync.backgroundIdleMode = !isUiForeground
           p2pClockSync.start()
         } else {
@@ -296,12 +296,16 @@ class WaveJamCoordinator(
   }
 
   private fun activeClock(): ClockSyncClient {
-    return if (isOnlineMode && p2pActive && p2pClockSync.initialized) p2pClockSync else clockSync
+    return if (p2pActive && (isOnlineMode || !udpVerified) && p2pClockSync.initialized) p2pClockSync else clockSync
   }
 
   private fun displayedRttMs(): Double? {
     if (!isOnlineMode) {
-      return if (role == "host") 0.0 else clockSync.rttMs
+      if (role == "host") return 0.0
+      if (!udpVerified && p2pActive) {
+        p2pClockSync.rttMs?.let { return it }
+      }
+      return clockSync.rttMs
     }
     if (isOnlineMode && p2pActive) {
       if (role == "host") {
@@ -331,7 +335,7 @@ class WaveJamCoordinator(
     val base = player.activeOutputEngine
     return when {
       !isOnlineMode && udpVerified -> "$base UDP"
-      isOnlineMode && p2pActive -> "$base P2P"
+      p2pActive -> "$base P2P"
       else -> base
     }
   }
@@ -351,7 +355,7 @@ class WaveJamCoordinator(
   }
 
   private fun updateHostP2pStatus() {
-    if (role != "host" || !isOnlineMode) return
+    if (role != "host") return
     val listeners = onlineListenerIds
     val nextP2p = listeners.isNotEmpty() && !rtcManager.needsWsFallback(listeners)
     if (nextP2p != p2pActive) {
@@ -361,13 +365,9 @@ class WaveJamCoordinator(
   }
 
   private fun updateOnlinePeersFromRoom(room: JSONObject?) {
-    if (room == null || !isOnlineMode) {
+    if (room == null) {
       onlineListenerIds = emptyList()
-      if (isOnlineMode) {
-        rtcManager.setSession(role, clientId, true)
-      } else {
-        resetP2pState()
-      }
+      resetP2pState()
       return
     }
     val members = room.optJSONArray("members")
@@ -383,7 +383,7 @@ class WaveJamCoordinator(
       }
     }
     onlineListenerIds = list
-    rtcManager.setSession(role, clientId, true)
+    rtcManager.setSession(role, clientId, true, offlineLocalOnly = !isOnlineMode)
     if (role == "host") {
       rtcManager.syncHostPeers(list)
       updateHostP2pStatus()
@@ -705,6 +705,11 @@ class WaveJamCoordinator(
   fun sendBinaryPacket(bytes: ByteArray) {
     if (!isOnlineMode && role == "host" && localServer.isRunning()) {
       localServer.broadcastBinaryFromHost(roomCode, bytes)
+      for (id in onlineListenerIds) {
+        if (!localServer.isClientUdpConfirmed(id)) {
+          rtcManager.sendBinaryToPeer(id, bytes)
+        }
+      }
       return
     }
     if (isOnlineMode && role == "host") {
