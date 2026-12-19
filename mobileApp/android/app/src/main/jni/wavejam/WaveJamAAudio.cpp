@@ -314,10 +314,12 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   gState.burstFrames = burst;
   gState.halBufferFrames = std::max(1, gState.lib.getBufferSizeInFrames(s));
   gState.targetLeadFrames = ultraLowLatency
-    ? std::max<int32_t>(burst * 2, gState.sampleRate / 160) // ~6.0ms ring headroom prevents callback starvation with minimal speaker lag
+    ? std::max<int32_t>(burst + 72, gState.sampleRate / 185) // ~5.5-6.5ms ring floor frees ~3.5ms for Wi-Fi packet queue with zero sync shift
     : std::max<int32_t>(burst * 2, gState.sampleRate / 65); // ~15ms SPSC ring headroom for Online Anywhere
   gState.smoothedHalMs = (static_cast<double>(gState.halBufferFrames) * 1000.0) / gState.sampleRate;
-  gState.smoothedRingMs = (static_cast<double>(gState.targetLeadFrames) * 500.0) / gState.sampleRate;
+  gState.smoothedRingMs = ultraLowLatency
+    ? (static_cast<double>(gState.targetLeadFrames) * 1000.0) / gState.sampleRate
+    : (static_cast<double>(gState.targetLeadFrames) * 500.0) / gState.sampleRate;
   gState.writeIdx.store(0, std::memory_order_relaxed);
   gState.readIdx.store(0, std::memory_order_relaxed);
   gState.active.store(true, std::memory_order_release);
@@ -361,7 +363,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeWrite(
       // Stalled audio stream (~500ms) -> signal reopen cleanly
       return JNI_FALSE;
     }
-    timespec req{0, 500000L}; // 0.5ms wakeup prevents SPSC callback underruns without latency
+    timespec req{0, 300000L}; // 0.3ms wakeup feeds 2ms ultra-low blocks smoothly without callback underruns
     nanosleep(&req, nullptr);
   }
 
