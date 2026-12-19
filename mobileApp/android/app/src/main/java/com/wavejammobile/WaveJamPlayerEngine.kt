@@ -1451,7 +1451,10 @@ class WaveJamPlayerEngine(
     startIndex: Int,
     blockFrames: Int,
   ): Boolean {
-    if (plcValidSamples < 192 || plcGain <= 0.02f) return false
+    if (plcValidSamples < 192 || plcGain <= 0.02f) {
+      plcActive = false
+      return false
+    }
     if (!plcActive) {
       // Skip PLC entirely during silent audio pauses so silence stays digital zero
       var peak = 0f
