@@ -40,6 +40,8 @@ class WaveJamPlayerEngine(
   companion object {
     const val BLOCK_FRAMES = 240 // 5ms @ 48kHz (Online & File)
     const val ULTRA_LOW_BLOCK_FRAMES = 96 // 2ms @ 48kHz halves render lookahead & moves ~3.5ms safety margin into Wi-Fi queue
+    private const val PLC_RING_SIZE = 1024
+    private const val PLC_RING_MASK = PLC_RING_SIZE - 1
   }
 
   private val queue = ConcurrentLinkedDeque<JamProtocol.DecodedPacket>()
@@ -138,6 +140,15 @@ class WaveJamPlayerEngine(
 
   private var lastOutL = 0f
   private var lastOutR = 0f
+  private val plcHistL = FloatArray(PLC_RING_SIZE)
+  private val plcHistR = FloatArray(PLC_RING_SIZE)
+  private var plcWriteIdx: Int = 0
+  private var plcValidSamples: Int = 0
+  private var plcPeriod: Int = 240
+  private var plcReadOffset: Int = 0
+  private var plcGapFrames: Int = 0
+  private var plcGain: Float = 1f
+  private var plcActive: Boolean = false
   private var smoothedOnlineHwDelayMs: Double = Double.NaN
   @Volatile private var offlineArrivalEnvelopeMs: Double = 4.8
   private val spectrumSmooth = FloatArray(32)
@@ -810,6 +821,11 @@ class WaveJamPlayerEngine(
       autoCushionMs = 0.0
       lateStreaks = 0
       lastUnderrunAtMs = 0L
+      plcWriteIdx = 0
+      plcValidSamples = 0
+      plcActive = false
+      plcGapFrames = 0
+      plcGain = 1f
       smoothedOnlineHwDelayMs = Double.NaN
     }
 
@@ -857,6 +873,10 @@ class WaveJamPlayerEngine(
         autoCushionMs = 0.0
         lateStreaks = 0
         lastUnderrunAtMs = 0L
+        plcValidSamples = 0
+        plcActive = false
+        plcGapFrames = 0
+        plcGain = 1f
       }
     }
 
@@ -875,8 +895,13 @@ class WaveJamPlayerEngine(
     }
 
     if (currPacket == null && queue.isEmpty()) {
-      fillDecayingSilence(outL, outR, 0, blockFrames)
-      latestStatus = "waiting"
+      val concealed = offlineDirectSync && offlineSourceType != "file" && concealGap(outL, outR, 0, blockFrames)
+      if (!concealed) {
+        fillDecayingSilence(outL, outR, 0, blockFrames)
+        latestStatus = "waiting"
+      } else {
+        latestStatus = if (plcGapFrames < 480) "synced" else "waiting"
+      }
       latestBufferedMs = 0.0
       latestSyncErrorMs = 0.0
       wasUnderrun = true
@@ -939,8 +964,9 @@ class WaveJamPlayerEngine(
         else -> min(42.0, max(24.0, requestedOffsetMs * 0.10) + autoCushionMs * 0.08)
       }
       if (bufferedMs < minResumeMs) {
-        fillDecayingSilence(outL, outR, 0, blockFrames)
-        latestStatus = "buffering"
+        val concealed = isOfflineLive && concealGap(outL, outR, 0, blockFrames)
+        if (!concealed) fillDecayingSilence(outL, outR, 0, blockFrames)
+        latestStatus = if (concealed && plcGapFrames < 480) "synced" else "buffering"
         latestSyncErrorMs = 0.0
         return
       }
@@ -1000,8 +1026,9 @@ class WaveJamPlayerEngine(
 
       val first = queue.peekFirst()
       if (first == null) {
-        fillDecayingSilence(outL, outR, 0, blockFrames)
-        latestStatus = "buffering"
+        val concealed = isOfflineLive && concealGap(outL, outR, 0, blockFrames)
+        if (!concealed) fillDecayingSilence(outL, outR, 0, blockFrames)
+        latestStatus = if (concealed && plcGapFrames < 480) "synced" else "buffering"
         latestBufferedMs = 0.0
         return
       }
@@ -1009,8 +1036,9 @@ class WaveJamPlayerEngine(
       val leadMs = first.captureServerTimeMs - desiredCaptureMs
       val leadHoldTol = if (isOfflineLive) 2.0 else 6.0
       if (leadMs > leadHoldTol && leadMs < 1500.0) {
-        fillDecayingSilence(outL, outR, 0, blockFrames)
-        latestStatus = "buffering"
+        val concealed = isOfflineLive && concealGap(outL, outR, 0, blockFrames)
+        if (!concealed) fillDecayingSilence(outL, outR, 0, blockFrames)
+        latestStatus = if (concealed && plcGapFrames < 480) "synced" else "buffering"
         latestBufferedMs = computeBufferedMs()
         return
       }
@@ -1021,8 +1049,9 @@ class WaveJamPlayerEngine(
       if (isOfflineLive && remAfterSkipMs < 4.5 && autoCushionMs < maxAutoCushion) {
         autoCushionMs = min(maxAutoCushion, autoCushionMs + 2.5)
         latestAutoCushionMs = autoCushionMs
-        fillDecayingSilence(outL, outR, 0, blockFrames)
-        latestStatus = "buffering"
+        val concealed = concealGap(outL, outR, 0, blockFrames)
+        if (!concealed) fillDecayingSilence(outL, outR, 0, blockFrames)
+        latestStatus = if (concealed && plcGapFrames < 480) "synced" else "buffering"
         latestBufferedMs = computeBufferedMs()
         return
       }
@@ -1045,12 +1074,16 @@ class WaveJamPlayerEngine(
       speedRatio = 1.0
       filteredErrorMs = 0.0
       lateStreaks = 0
+      val wasConcealing = plcActive
+      plcActive = false
+      plcGain = 1f
+      plcGapFrames = 0
       if (abs(lastOutL) > 1e-4f || abs(lastOutR) > 1e-4f) {
         crossfadeFromL = lastOutL
         crossfadeFromR = lastOutR
         crossfadeBlend = true
-        fadeDenomSamples = 32
-        fadeSamplesRemaining = 32
+        fadeDenomSamples = if (wasConcealing) 48 else 32
+        fadeSamplesRemaining = fadeDenomSamples
       } else {
         crossfadeBlend = false
         fadeDenomSamples = if (isOfflineLive) 48 else fadeTotalSamples
@@ -1279,15 +1312,18 @@ class WaveJamPlayerEngine(
         currPos -= pkt.frameCount
         val next = queue.pollFirst()
         if (next == null) {
-          // Soft fade out on gap; avoid multi-block silence stalls on tiny tail misses in offline live & online
-          fillDecayingSilence(outL, outR, i, blockFrames)
+          // Conceal short offline Wi-Fi gaps via pitch-matched waveform repeat rather than silent break
+          val concealed = isOfflineLive && concealGap(outL, outR, i, blockFrames)
+          if (!concealed) {
+            fillDecayingSilence(outL, outR, i, blockFrames)
+          }
           currPacket = null
           val minorTailMiss = (isOfflineLive && i >= (blockFrames * 7 / 10)) || (!isOfflineDirect && i >= (blockFrames / 2))
           wasUnderrun = !minorTailMiss
           crossfadeBlend = false
           fadeDenomSamples = if (minorTailMiss) 72 else fadeTotalSamples
           fadeSamplesRemaining = fadeDenomSamples
-          latestStatus = if (minorTailMiss) "synced" else "buffering"
+          latestStatus = if (minorTailMiss || (concealed && plcGapFrames < 480)) "synced" else "buffering"
           val nowWallMs = System.currentTimeMillis()
           val shouldBump = if (!isOfflineDirect) {
             autoCushionMs < maxAutoCushion
@@ -1363,8 +1399,100 @@ class WaveJamPlayerEngine(
       outR[i] = r
       lastOutL = l
       lastOutR = r
+      plcHistL[plcWriteIdx] = l
+      plcHistR[plcWriteIdx] = r
+      plcWriteIdx = (plcWriteIdx + 1) and PLC_RING_MASK
+      if (plcValidSamples < PLC_RING_SIZE) plcValidSamples++
+      plcActive = false
+      plcGain = 1f
+      plcGapFrames = 0
       currPos += step
     }
+  }
+
+  private fun findPlcPeriod(): Int {
+    val minLag = 96
+    val templateLen = 96
+    val maxLag = min(576, plcValidSamples - templateLen)
+    if (maxLag <= minLag) return minLag
+
+    var bestLag = 240.coerceAtMost(maxLag)
+    var bestScore = -2.0
+    var lag = minLag
+    while (lag <= maxLag) {
+      var dot = 0.0
+      var eA = 0.0
+      var eB = 0.0
+      var j = 0
+      while (j < templateLen) {
+        val idxA = (plcWriteIdx - templateLen + j) and PLC_RING_MASK
+        val idxB = (plcWriteIdx - lag - templateLen + j) and PLC_RING_MASK
+        val a = (plcHistL[idxA] + plcHistR[idxA]).toDouble()
+        val b = (plcHistL[idxB] + plcHistR[idxB]).toDouble()
+        dot += a * b
+        eA += a * a
+        eB += b * b
+        j += 2
+      }
+      val denom = sqrt(eA * eB) + 1e-6
+      val score = dot / denom
+      if (score > bestScore) {
+        bestScore = score
+        bestLag = lag
+      }
+      lag += 2
+    }
+    return bestLag
+  }
+
+  private fun concealGap(
+    outL: FloatArray,
+    outR: FloatArray,
+    startIndex: Int,
+    blockFrames: Int,
+  ): Boolean {
+    if (plcValidSamples < 192 || plcGain <= 0.02f) return false
+    if (!plcActive) {
+      // Skip PLC entirely during silent audio pauses so silence stays digital zero
+      var peak = 0f
+      for (j in 1..192) {
+        val idx = (plcWriteIdx - j) and PLC_RING_MASK
+        val v = max(abs(plcHistL[idx]), abs(plcHistR[idx]))
+        if (v > peak) peak = v
+      }
+      if (peak < 1e-4f) return false
+      plcPeriod = findPlcPeriod().coerceAtLeast(64)
+      plcReadOffset = 0
+      plcGapFrames = 0
+      plcGain = 1f
+      plcActive = true
+    }
+
+    val period = plcPeriod.coerceAtLeast(64)
+    val baseIdx = plcWriteIdx - period
+    for (k in startIndex until blockFrames) {
+      val phase = plcReadOffset % period
+      val srcIdx = (baseIdx + phase) and PLC_RING_MASK
+      var sL = plcHistL[srcIdx] * plcGain
+      var sR = plcHistR[srcIdx] * plcGain
+      if (plcGapFrames < 24) {
+        val t = (plcGapFrames + 1) / 24f
+        sL = lastOutL * (1f - t) + sL * t
+        sR = lastOutR * (1f - t) + sR * t
+      } else if (phase < 8) {
+        val t = (phase + 1) / 8f
+        sL = lastOutL * (1f - t) + sL * t
+        sR = lastOutR * (1f - t) + sR * t
+      }
+      outL[k] = sL
+      outR[k] = sR
+      lastOutL = sL
+      lastOutR = sR
+      plcReadOffset++
+      plcGapFrames++
+      plcGain *= if (plcGapFrames < 384) 0.9985f else 0.991f
+    }
+    return true
   }
 
   private fun softClipDsp(v: Float): Float {

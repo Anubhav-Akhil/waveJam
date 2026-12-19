@@ -891,6 +891,7 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(playerSrc).toContain('isOfflineLive -> 10.0');
   expect(playerSrc).toContain('softClipDsp');
   expect(playerSrc).toContain('lastConsumedSeq');
+  expect(playerSrc).toContain('concealGap(');
   expect(aaudioSrc).toContain('gState.sampleRate / 185');
 
   const gradleSrc = fs.readFileSync(path.join(rootDir, 'android/app/build.gradle'), 'utf8');
