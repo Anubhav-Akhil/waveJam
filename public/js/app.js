@@ -6,7 +6,7 @@ import { WaveJamRtcPeer } from './rtc-peer.js?v=27';
 import { renderQrSvg } from './qrcode.js?v=27';
 import { QrCameraScanner } from './qr-scanner.js?v=27';
 import { AudioVisualizer } from './visualizer.js?v=27';
-import { showStatus, showCustomStatus, hideStatus } from './statusPopup.js?v=28';
+import { showStatus, showCustomStatus, hideStatus } from './statusPopup.js?v=29';
 
 const $ = (id) => document.getElementById(id);
 
@@ -194,6 +194,62 @@ visualizer.setMiniActive(false);
 visualizer.setPulseTarget($('livePulse'));
 visualizer.start();
 
+let pendingReconnectToast = false;
+let prevMasterVol = 1.0;
+
+function notifyRoomMemberChanges(prevRoom, nextRoom) {
+  const prevMembers = Array.isArray(prevRoom?.members) ? prevRoom.members : null;
+  const nextMembers = Array.isArray(nextRoom?.members) ? nextRoom.members : null;
+  if (!prevMembers || !nextMembers) return;
+  if (prevRoom?.code && nextRoom?.code && prevRoom.code !== nextRoom.code) return;
+
+  if (prevRoom?.hostId && nextRoom?.hostId && prevRoom.hostId !== nextRoom.hostId) {
+    const newHostName = String(nextRoom.hostName || 'New host').trim() || 'New host';
+    showStatus('hostchanged', {
+      pill: `${newHostName} hosting`,
+      msg: `${newHostName} took over as Host`,
+      sub: `Hosting ${nextRoom.title || 'the jam'}`,
+    });
+    return;
+  }
+
+  const prevById = new Map(prevMembers.filter((m) => m?.id).map((m) => [m.id, m]));
+  const nextById = new Map(nextMembers.filter((m) => m?.id).map((m) => [m.id, m]));
+  const joined = nextMembers.filter((m) => m?.id && m.id !== state.clientId && !prevById.has(m.id));
+  const left = prevMembers.filter((m) => m?.id && m.id !== state.clientId && !nextById.has(m.id));
+
+  const roomLabel = nextRoom?.title || 'the jam';
+  if (joined.length === 1) {
+    const name = String(joined[0].name || 'Guest').trim() || 'Guest';
+    showStatus('joined', {
+      pill: `${name} joined`,
+      msg: `${name} joined the broadcast`,
+      sub: `${nextMembers.length} ${nextMembers.length === 1 ? 'person' : 'people'} in ${roomLabel}`,
+    });
+  } else if (joined.length > 1) {
+    const names = joined.slice(0, 2).map((m) => String(m.name || 'Guest').trim() || 'Guest').join(', ');
+    showStatus('joined', {
+      pill: `${joined.length} joined`,
+      msg: `${names}${joined.length > 2 ? ` +${joined.length - 2}` : ''} joined`,
+      sub: `${nextMembers.length} active in ${roomLabel}`,
+    });
+  } else if (left.length === 1) {
+    const name = String(left[0].name || 'Guest').trim() || 'Guest';
+    showStatus('left', {
+      pill: `${name} left`,
+      msg: `${name} left the broadcast`,
+      sub: `${nextMembers.length} ${nextMembers.length === 1 ? 'person' : 'people'} remaining`,
+    });
+  } else if (left.length > 1) {
+    const names = left.slice(0, 2).map((m) => String(m.name || 'Guest').trim() || 'Guest').join(', ');
+    showStatus('left', {
+      pill: `${left.length} left`,
+      msg: `${names}${left.length > 2 ? ` +${left.length - 2}` : ''} left`,
+      sub: `${nextMembers.length} remaining in ${roomLabel}`,
+    });
+  }
+}
+
 // WebSocket Connection
 function connectWebSocket() {
   if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
@@ -240,7 +296,10 @@ function connectWebSocket() {
     playerEngine.setClockSync(clockSync);
     playerEngine.setP2pTransport(false);
     setConnectionPill('disconnected', 'Reconnecting…');
-    if (state.room) showStatus('reconnecting');
+    if (state.room || state.desiredSession) {
+      pendingReconnectToast = true;
+      showStatus('reconnecting');
+    }
     clearTimeout(state.reconnectTimer);
     const waitMs = state.wsBackoffMs;
     state.wsBackoffMs = Math.min(7000, Math.round(state.wsBackoffMs * 1.35));
@@ -324,17 +383,34 @@ function handleServerMessage(msg) {
         myId: state.clientId,
         isOnlineMode: state.networkMode === 'online',
       });
+      if (pendingReconnectToast) {
+        pendingReconnectToast = false;
+        showStatus('reconnected', {
+          sub: `Restored session in ${msg.room?.code || 'room'}`,
+        });
+      } else if (state.role === 'host') {
+        rtcPeer.syncHostPeers(state.room?.members || []);
+        showStatus('created', {
+          pill: msg.room?.code ? `Live • ${msg.room.code}` : 'Room live',
+          msg: `${msg.room?.title || 'Jam Room'} is ready`,
+          sub: `Share code ${msg.room?.code || ''} to invite friends`,
+        });
+      } else {
+        const hostName = String(msg.room?.hostName || 'Host').trim() || 'Host';
+        const roomName = String(msg.room?.title || 'Jam Room').trim() || 'Jam Room';
+        showStatus('connected', {
+          pill: roomName,
+          msg: `Connected to ${hostName}`,
+          sub: `Listening in ${roomName} (${msg.room?.code || ''})`,
+        });
+      }
       if (state.role === 'host') {
         rtcPeer.syncHostPeers(state.room?.members || []);
-        showStatus('created');
-      } else {
-        showStatus('connected');
       }
       break;
 
     case 'room:state': {
-      const prevCount = state.room?.members?.length ?? null;
-      const nextCount = msg.room?.members?.length ?? null;
+      const prevRoom = state.room;
       state.room = msg.room;
       rtcPeer.setSession({
         role: state.role,
@@ -347,9 +423,7 @@ function handleServerMessage(msg) {
         const hasListeners = members.some((m) => m?.id && m.id !== state.clientId && m.role !== 'host');
         p2pActive = hasListeners && !rtcPeer.needsWsFallback(members);
       }
-      if (prevCount !== null && nextCount !== null && nextCount !== prevCount) {
-        showStatus(nextCount > prevCount ? 'joined' : 'left');
-      }
+      notifyRoomMemberChanges(prevRoom, msg.room);
       updateRoomStateUI();
       updateClockPill();
       break;
@@ -1094,7 +1168,11 @@ function maybeAdaptStreamQuality(quality, suggestedCodec) {
       const targetProfile = ADAPTIVE_PROFILE_LADDER[nextIdx];
       const meta = captureEngine.setCodec(targetProfile);
       broadcastCurrentStreamConfig();
-      showBanner(`Slow connection detected — switched audio to ${meta.label} to prevent drops.`, 'info');
+      showStatus('qualityAdapted', {
+        pill: `Auto: ${meta.label}`,
+        msg: `Adapted stream to ${meta.label}`,
+        sub: 'Slow connection detected — keeping audio smooth',
+      });
     }
   } else if (quality === 'good' && idx > 0) {
     if (now - state.lastPoorNetworkAt > 18000 && now - state.lastAdaptAt > 12000) {
@@ -1135,7 +1213,18 @@ async function startHostCapture(kind, extraArg = null) {
     const meta = captureEngine.getEffectiveStreamMeta();
     broadcastCurrentStreamConfig();
     updateHostCaptureUI(true, info.sourceType);
-    showStatus('started');
+    if (kind === 'mic') {
+      showStatus('micOn');
+    } else if (kind === 'file') {
+      const trackLabel = info?.nowPlaying || meta.nowPlaying || 'Audio Track';
+      showStatus('trackChanged', {
+        pill: trackLabel,
+        msg: `Now playing: ${trackLabel}`,
+        sub: 'Streaming local audio track to room',
+      });
+    } else {
+      showStatus('started');
+    }
     if (!state.hostMonitorEnabled) {
       visualizer.setAnalyser(captureEngine.getAnalyserNode());
     }
@@ -1154,6 +1243,10 @@ let lastNonZeroMasterVol = 1.0;
 function applyRoomMasterVolume(val) {
   const clamped = Math.max(0, Math.min(2.0, Number.isFinite(Number(val)) ? Number(val) : 1.0));
   if (clamped > 0) lastNonZeroMasterVol = clamped;
+  if (state.role !== 'host' && prevMasterVol > 0 && clamped === 0) {
+    showStatus('hostMuted');
+  }
+  prevMasterVol = clamped;
   playerEngine.setMasterVolume(clamped);
 
   const pct = Math.round(clamped * 100);
@@ -1300,12 +1393,7 @@ function toggleHostCaptureMute() {
   if (!captureEngine.isCapturing) return;
   const muted = captureEngine.toggleCaptureMuted();
   updateHostCaptureUI(true, captureEngine.sourceType);
-  showBanner(
-    muted
-      ? 'Broadcast audio muted — screen sharing is still running. Press ▶ to resume sound.'
-      : 'Broadcast audio resumed.',
-    'info'
-  );
+  showStatus(muted ? 'micOff' : 'micUnmuted');
 }
 
 // Local File Playlist UI
@@ -1880,6 +1968,7 @@ $('hostAutoSyncToggle')?.addEventListener('change', (e) => {
   syncAutoSyncUI();
   playerEngine.setAutoSync(next);
   sendJson({ type: 'host:auto-sync', autoSync: next });
+  showStatus(next ? 'autoSyncOn' : 'autoSyncOff');
 });
 
 $('autoSyncToggleBtn')?.addEventListener('click', () => {
@@ -1889,9 +1978,11 @@ $('autoSyncToggleBtn')?.addEventListener('click', () => {
   playerEngine.setAutoSync(next);
   if (next && playerEngine.enabled) playerEngine.resyncNow(false);
   if (state.role === 'host') sendJson({ type: 'host:auto-sync', autoSync: next });
+  showStatus(next ? 'autoSyncOn' : 'autoSyncOff');
 });
 
 $('resyncNowBtn')?.addEventListener('click', () => {
+  showStatus('resyncing');
   clockSync.recalibrateBurst(false);
   if (p2pActive && p2pClockSync.samples.length > 0) {
     p2pClockSync.recalibrateBurst(false);
@@ -1941,8 +2032,10 @@ async function toggleHeroPlayPause() {
     await unlockPlayerAudio();
     return;
   }
-  playerEngine.setMuted(!playerEngine.muted);
+  const next = !playerEngine.muted;
+  playerEngine.setMuted(next);
   syncPlayButtonUI();
+  showStatus(next ? 'speakerMuted' : 'speakerUnmuted');
 }
 
 $('heroPlayBtn').addEventListener('click', toggleHeroPlayPause);
@@ -1955,6 +2048,7 @@ async function toggleMuteState() {
   const next = !playerEngine.muted;
   playerEngine.setMuted(next);
   syncPlayButtonUI();
+  showStatus(next ? 'speakerMuted' : 'speakerUnmuted');
 }
 
 $('muteBtn').addEventListener('click', toggleMuteState);

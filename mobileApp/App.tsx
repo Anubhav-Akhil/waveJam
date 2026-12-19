@@ -3,6 +3,7 @@ import {
   Animated,
   AppState,
   BackHandler,
+  Easing,
   Modal,
   PanResponder,
   Platform,
@@ -12,6 +13,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -216,6 +218,9 @@ function WaveJamApp({
   updateNotificationTimeoutMs = 5500,
 }: AppProps) {
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const isCompactScreen = windowWidth < 400;
+  const isTabletScreen = windowWidth >= 680;
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const chatScrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
 
@@ -227,6 +232,7 @@ function WaveJamApp({
   const [connText, setConnText] = useState('Connecting…');
   const [rttMs, setRttMs] = useState<number | null>(null);
   const [clientId, setClientId] = useState('');
+  const clientIdRef = useRef('');
 
   // Lobby state
   const [lobbyTab, setLobbyTab] = useState<LobbyTab>('join');
@@ -313,6 +319,10 @@ function WaveJamApp({
   const detailCardAnim = useRef(new Animated.Value(0)).current;
   const pillSwipeY = useRef(new Animated.Value(0)).current;
   const cardSwipeY = useRef(new Animated.Value(0)).current;
+  const pillPulseAnim = useRef(new Animated.Value(0)).current;
+  const prevMasterVolRef = useRef(1.0);
+  const prevTelemetryStatusRef = useRef('waiting');
+  const wasDisconnectedInRoomRef = useRef(false);
   const dismissActiveNotifRef = useRef<(source: 'pill' | 'card') => void>(() => {});
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateState, setUpdateState] = useState<UpdateProgressEvent | null>(null);
@@ -427,16 +437,68 @@ function WaveJamApp({
     });
   };
 
-  const showStatusEvent = (key: StatusEventKey) => {
-    const ev = STATUS_EVENTS[key];
+  const showStatusEvent = (
+    key: StatusEventKey,
+    override?: Partial<{ pill: string; icon: string; text: string; sub: string; kind: 'error' | 'info' }>,
+  ) => {
+    const ev = STATUS_EVENTS[key] || STATUS_EVENTS.connected;
     setNotifExpanded((cur) => (cur === 'toast' ? null : cur));
     setBanner({
-      pill: ev.pill,
-      icon: ev.icon,
-      text: ev.msg,
-      sub: ev.sub,
-      kind: key === 'latency' || key === 'kicked' ? 'error' : 'info',
+      pill: override?.pill ?? ev.pill,
+      icon: override?.icon ?? ev.icon,
+      text: override?.text ?? ev.msg,
+      sub: override?.sub ?? ev.sub,
+      kind: override?.kind ?? (key === 'latency' || key === 'kicked' ? 'error' : 'info'),
     });
+  };
+
+  const notifyMemberDelta = (prevRoom: RoomState | null, nextRoom: RoomState) => {
+    if (!prevRoom?.members || !nextRoom?.members) return;
+    if (prevRoom.code && nextRoom.code && prevRoom.code !== nextRoom.code) return;
+    if (prevRoom.hostId && nextRoom.hostId && prevRoom.hostId !== nextRoom.hostId) {
+      const nextHost = (nextRoom.hostName || 'New host').trim() || 'New host';
+      showStatusEvent('hostchanged', {
+        pill: `${nextHost} hosting`,
+        text: `${nextHost} took over as Host`,
+        sub: `Hosting ${nextRoom.title || 'the jam'}`,
+      });
+      return;
+    }
+    const selfId = clientIdRef.current;
+    const prevById = new Map(prevRoom.members.filter((m) => m?.id).map((m) => [m.id, m]));
+    const nextById = new Map(nextRoom.members.filter((m) => m?.id).map((m) => [m.id, m]));
+    const joined = nextRoom.members.filter((m) => m?.id && m.id !== selfId && !prevById.has(m.id));
+    const left = prevRoom.members.filter((m) => m?.id && m.id !== selfId && !nextById.has(m.id));
+    const roomLabel = nextRoom.title || 'the jam';
+    if (joined.length === 1) {
+      const name = String(joined[0].name || 'Guest').trim() || 'Guest';
+      showStatusEvent('joined', {
+        pill: `${name} joined`,
+        text: `${name} joined the broadcast`,
+        sub: `${nextRoom.members.length} ${nextRoom.members.length === 1 ? 'person' : 'people'} in ${roomLabel}`,
+      });
+    } else if (joined.length > 1) {
+      const names = joined.slice(0, 2).map((m) => String(m.name || 'Guest').trim() || 'Guest').join(', ');
+      showStatusEvent('joined', {
+        pill: `${joined.length} joined`,
+        text: `${names}${joined.length > 2 ? ` +${joined.length - 2}` : ''} joined`,
+        sub: `${nextRoom.members.length} active in ${roomLabel}`,
+      });
+    } else if (left.length === 1) {
+      const name = String(left[0].name || 'Guest').trim() || 'Guest';
+      showStatusEvent('left', {
+        pill: `${name} left`,
+        text: `${name} left the broadcast`,
+        sub: `${nextRoom.members.length} ${nextRoom.members.length === 1 ? 'person' : 'people'} remaining`,
+      });
+    } else if (left.length > 1) {
+      const names = left.slice(0, 2).map((m) => String(m.name || 'Guest').trim() || 'Guest').join(', ');
+      showStatusEvent('left', {
+        pill: `${left.length} left`,
+        text: `${names}${left.length > 2 ? ` +${left.length - 2}` : ''} left`,
+        sub: `${nextRoom.members.length} remaining in ${roomLabel}`,
+      });
+    }
   };
 
   const runSilentUpdateCheck = async (targetUrl: string, force = false) => {
@@ -579,6 +641,21 @@ function WaveJamApp({
         ? 'update'
         : null;
 
+  useEffect(() => {
+    if (!activePillKind) {
+      pillPulseAnim.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pillPulseAnim, { toValue: 1, duration: 950, useNativeDriver: true }),
+        Animated.timing(pillPulseAnim, { toValue: 0, duration: 950, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [activePillKind, pillPulseAnim]);
+
   dismissActiveNotifRef.current = (source: 'pill' | 'card') => {
     if (source === 'card') {
       const target = notifExpanded;
@@ -602,13 +679,20 @@ function WaveJamApp({
       onMoveShouldSetPanResponder: (_, g) =>
         g.dy < -5 && Math.abs(g.dy) >= Math.abs(g.dx),
       onPanResponderMove: (_, g) => {
-        pillSwipeY.setValue(g.dy < 0 ? Math.max(g.dy, -72) : g.dy * 0.15);
+        if (g.dy < 0) {
+          const resisted = g.dy < -54 ? -54 + (g.dy + 54) * 0.35 : g.dy;
+          pillSwipeY.setValue(Math.max(resisted, -96));
+        } else {
+          pillSwipeY.setValue(Math.min(14, g.dy * 0.22));
+        }
       },
       onPanResponderRelease: (_, g) => {
         if (g.dy <= -16 || g.vy <= -0.28) {
+          const flingMs = Math.max(115, Math.min(185, Math.round(175 - Math.abs(g.vy) * 35)));
           Animated.timing(pillSwipeY, {
-            toValue: -64,
-            duration: 150,
+            toValue: -108,
+            duration: flingMs,
+            easing: Easing.out(Easing.cubic),
             useNativeDriver: true,
           }).start(() => {
             pillSwipeY.setValue(0);
@@ -618,8 +702,8 @@ function WaveJamApp({
           Animated.spring(pillSwipeY, {
             toValue: 0,
             useNativeDriver: true,
-            damping: 16,
-            stiffness: 260,
+            damping: 14,
+            stiffness: 280,
           }).start();
         }
       },
@@ -627,8 +711,8 @@ function WaveJamApp({
         Animated.spring(pillSwipeY, {
           toValue: 0,
           useNativeDriver: true,
-          damping: 16,
-          stiffness: 260,
+          damping: 14,
+          stiffness: 280,
         }).start();
       },
     }),
@@ -640,13 +724,20 @@ function WaveJamApp({
       onMoveShouldSetPanResponder: (_, g) =>
         g.dy < -6 && Math.abs(g.dy) >= Math.abs(g.dx),
       onPanResponderMove: (_, g) => {
-        cardSwipeY.setValue(g.dy < 0 ? Math.max(g.dy, -96) : g.dy * 0.15);
+        if (g.dy < 0) {
+          const resisted = g.dy < -64 ? -64 + (g.dy + 64) * 0.35 : g.dy;
+          cardSwipeY.setValue(Math.max(resisted, -120));
+        } else {
+          cardSwipeY.setValue(Math.min(14, g.dy * 0.22));
+        }
       },
       onPanResponderRelease: (_, g) => {
-        if (g.dy <= -24 || g.vy <= -0.35) {
+        if (g.dy <= -22 || g.vy <= -0.3) {
+          const flingMs = Math.max(125, Math.min(200, Math.round(190 - Math.abs(g.vy) * 35)));
           Animated.timing(cardSwipeY, {
-            toValue: -84,
-            duration: 160,
+            toValue: -130,
+            duration: flingMs,
+            easing: Easing.out(Easing.cubic),
             useNativeDriver: true,
           }).start(() => {
             cardSwipeY.setValue(0);
@@ -656,8 +747,8 @@ function WaveJamApp({
           Animated.spring(cardSwipeY, {
             toValue: 0,
             useNativeDriver: true,
-            damping: 16,
-            stiffness: 260,
+            damping: 14,
+            stiffness: 280,
           }).start();
         }
       },
@@ -665,8 +756,8 @@ function WaveJamApp({
         Animated.spring(cardSwipeY, {
           toValue: 0,
           useNativeDriver: true,
-          damping: 16,
-          stiffness: 260,
+          damping: 14,
+          stiffness: 280,
         }).start();
       },
     }),
@@ -740,9 +831,15 @@ function WaveJamApp({
       WaveJamNative.addListener('wj:connection', (p) => {
         setConnStatus(p.status);
         setConnText(p.text || p.status);
+        if (p.status === 'disconnected' && (roomRef.current || desiredRef.current) && netModeRef.current === 'online') {
+          wasDisconnectedInRoomRef.current = true;
+          showStatusEvent('reconnecting');
+        }
       }),
       WaveJamNative.addListener('wj:hello', (p) => {
-        setClientId(p.clientId || '');
+        const cid = p.clientId || '';
+        setClientId(cid);
+        clientIdRef.current = cid;
         const pending = pendingConnectActionRef.current;
         if (pending) {
           pendingConnectActionRef.current = null;
@@ -784,11 +881,33 @@ function WaveJamApp({
             restoredFromCrashRef.current = false;
             const joinedRole = msg.role === 'host' ? 'host' : 'listener';
             setRole(joinedRole);
-            showStatusEvent(joinedRole === 'host' ? 'created' : 'connected');
+            if (wasDisconnectedInRoomRef.current) {
+              wasDisconnectedInRoomRef.current = false;
+              showStatusEvent('reconnected', {
+                sub: msg.room?.code ? `Session restored in ${msg.room.code}` : 'Session & sync restored',
+              });
+            } else if (joinedRole === 'host') {
+              showStatusEvent('created', {
+                pill: msg.room?.offline ? 'Hotspot live' : msg.room?.code ? `Live • ${msg.room.code}` : 'Room live',
+                text: `${msg.room?.title || 'Jam Room'} is ready`,
+                sub: msg.room?.offline
+                  ? 'Listeners on your Wi-Fi / Hotspot can join'
+                  : `Share code ${msg.room?.code || ''} to invite friends`,
+              });
+            } else {
+              const hostName = String(msg.room?.hostName || 'Host').trim() || 'Host';
+              const roomName = String(msg.room?.title || 'Jam Room').trim() || 'Jam Room';
+              showStatusEvent('connected', {
+                pill: roomName,
+                text: `Connected to ${hostName}`,
+                sub: `Listening in ${roomName}`,
+              });
+            }
             if (msg.room) {
               setRoom(msg.room);
               setRoomLatency(msg.room.targetLatencyMs ?? (msg.room.offline || netModeRef.current === 'offline' ? 0 : 120));
               setMasterVol(msg.room.masterVolume ?? 1.0);
+              prevMasterVolRef.current = msg.room.masterVolume ?? 1.0;
               if (typeof msg.room.autoSync === 'boolean') {
                 setAutoSyncEnabled(msg.room.autoSync);
               }
@@ -807,22 +926,44 @@ function WaveJamApp({
               }
             }
           } else if (msg.type === 'room:state' && msg.room) {
-            const prevCount = roomRef.current?.members?.length ?? null;
-            const nextCount = Array.isArray(msg.room.members) ? msg.room.members.length : null;
-            if (prevCount !== null && nextCount !== null && nextCount !== prevCount) {
-              showStatusEvent(nextCount > prevCount ? 'joined' : 'left');
-            }
+            notifyMemberDelta(roomRef.current, msg.room);
             setRoom(msg.room);
             setRoomLatency(msg.room.targetLatencyMs ?? (msg.room.offline || netModeRef.current === 'offline' ? 0 : 120));
             setMasterVol(msg.room.masterVolume ?? 1.0);
+            prevMasterVolRef.current = msg.room.masterVolume ?? 1.0;
           } else if (msg.type === 'room:left') {
             WaveJamNative.setPref('wavejam_active_session', '');
             cleanupRoomLocal();
           } else if (msg.type === 'host:stream-config') {
             const wasActive = Boolean(roomRef.current?.streamConfig?.active);
-            const nextActive = Boolean(msg.streamConfig?.active ?? true);
+            const nextCfg = msg.streamConfig ?? {
+              ...roomRef.current?.streamConfig,
+              active: true,
+              codec: msg.codec ?? roomRef.current?.streamConfig?.codec,
+              sourceType: msg.sourceType ?? roomRef.current?.streamConfig?.sourceType,
+              nowPlaying: msg.nowPlaying ?? roomRef.current?.streamConfig?.nowPlaying,
+            };
+            const nextActive = Boolean(nextCfg?.active ?? true);
+            const prevTrack = roomRef.current?.streamConfig?.nowPlaying || '';
+            const nextTrack = nextCfg?.nowPlaying || '';
             if (!wasActive && nextActive) {
-              showStatusEvent('started');
+              if (nextCfg?.sourceType === 'mic') {
+                showStatusEvent('micOn');
+              } else if (nextCfg?.sourceType === 'file' && nextTrack) {
+                showStatusEvent('trackChanged', {
+                  pill: nextTrack,
+                  text: `Now playing: ${nextTrack}`,
+                  sub: 'Streaming local song in sync',
+                });
+              } else {
+                showStatusEvent('started');
+              }
+            } else if (nextActive && nextCfg?.sourceType === 'file' && nextTrack && nextTrack !== prevTrack) {
+              showStatusEvent('trackChanged', {
+                pill: nextTrack,
+                text: `Now playing: ${nextTrack}`,
+                sub: 'Switched offline song',
+              });
             }
             setRoom((prev) =>
               prev
@@ -852,9 +993,15 @@ function WaveJamApp({
           } else if (msg.type === 'room:target-latency') {
             setRoomLatency(msg.targetLatencyMs ?? (netModeRef.current === 'offline' ? 0 : 120));
           } else if (msg.type === 'room:master-volume') {
-            setMasterVol(msg.masterVolume ?? 1.0);
+            const nextMv = msg.masterVolume ?? 1.0;
+            if (prevMasterVolRef.current > 0 && nextMv === 0) {
+              showStatusEvent('hostMuted');
+            }
+            prevMasterVolRef.current = nextMv;
+            setMasterVol(nextMv);
           } else if (msg.type === 'room:auto-sync') {
-            setAutoSyncEnabled(msg.autoSync !== false);
+            const nextAuto = msg.autoSync !== false;
+            setAutoSyncEnabled(nextAuto);
           }
         } catch {
           // ignore malformed payload
@@ -898,8 +1045,13 @@ function WaveJamApp({
         if (p.reason) showToast(p.reason, 'info');
       }),
       WaveJamNative.addListener('wj:telemetry', (p) => {
+        const nextStatus = p.status || 'waiting';
+        if (nextStatus === 'synced' && prevTelemetryStatusRef.current !== 'synced') {
+          showStatusEvent('synced');
+        }
+        prevTelemetryStatusRef.current = nextStatus;
         setTelemetry({
-          status: p.status || 'waiting',
+          status: nextStatus,
           syncErrorMs: Number(p.syncErrorMs || 0),
           bufferMs: Number(p.bufferMs || 0),
           engine: String(p.engine || 'AAudio'),
@@ -1199,6 +1351,7 @@ function WaveJamApp({
     netModeRef.current = mode;
     setNetMode(mode);
     setShowServerConfig(false);
+    showStatusEvent(mode === 'offline' ? 'offlineMode' : 'onlineMode');
 
     if (mode === 'offline') {
       WaveJamNative.disconnect();
@@ -1596,6 +1749,7 @@ function WaveJamApp({
     try {
       await WaveJamNative.startMicCapture(hostCodec, netMode === 'online');
       setOfflineSongsSelected(false);
+      showStatusEvent('micOn');
     } catch (err: any) {
       showToast(err?.message || 'Failed to start microphone capture.');
     }
@@ -1610,11 +1764,13 @@ function WaveJamApp({
       WaveJamNative.setReceiverMuted(false);
       setAudioUnlocked(true);
       setPlayerMuted(false);
+      showStatusEvent('speakerUnmuted');
       return;
     }
     const nextMuted = !playerMuted;
     setPlayerMuted(nextMuted);
     WaveJamNative.setReceiverMuted(nextMuted);
+    showStatusEvent(nextMuted ? 'speakerMuted' : 'speakerUnmuted');
   };
 
   const applyTrim = (next: number) => {
@@ -1687,71 +1843,113 @@ function WaveJamApp({
     inputRange: [0, 1],
     outputRange: [110, 0],
   });
+  const pillDragScale = pillSwipeY.interpolate({
+    inputRange: [-96, 0, 14],
+    outputRange: [0.8, 1, 1.03],
+    extrapolate: 'clamp',
+  });
+  const pillDragOpacity = pillSwipeY.interpolate({
+    inputRange: [-96, -16, 0, 14],
+    outputRange: [0.12, 0.88, 1, 1],
+    extrapolate: 'clamp',
+  });
+  const cardDragScale = cardSwipeY.interpolate({
+    inputRange: [-120, 0, 14],
+    outputRange: [0.84, 1, 1.02],
+    extrapolate: 'clamp',
+  });
+  const cardDragOpacity = cardSwipeY.interpolate({
+    inputRange: [-120, -24, 0, 14],
+    outputRange: [0.14, 0.88, 1, 1],
+    extrapolate: 'clamp',
+  });
+  const dotPulseScale = pillPulseAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1.38],
+  });
+  const dotPulseOpacity = pillPulseAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.95, 0.45],
+  });
+
   const bannerTranslateX = bannerAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [-16, 0],
+    outputRange: [-14, 0],
   });
   const bannerTranslateY = bannerAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [-6, 0],
+    outputRange: [-10, 0],
   });
   const bannerScale = bannerAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.78, 1],
+    outputRange: [0.74, 1],
   });
   const updatePopupTranslateX = updatePopupAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [-16, 0],
+    outputRange: [-14, 0],
   });
   const updatePopupTranslateY = updatePopupAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [-6, 0],
+    outputRange: [-10, 0],
   });
   const updatePopupScale = updatePopupAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.78, 1],
+    outputRange: [0.74, 1],
   });
   const detailTranslateY = detailCardAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [-8, 0],
+    outputRange: [-14, 0],
   });
   const detailScale = detailCardAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.88, 1],
+    outputRange: [0.86, 1],
   });
+  const pillDynamicStyle = {
+    minWidth: isTabletScreen ? 162 : isCompactScreen ? 116 : 138,
+    maxWidth: isTabletScreen ? 320 : ('100%' as const),
+    paddingHorizontal: isTabletScreen ? 16 : isCompactScreen ? 11 : 13,
+    paddingVertical: isTabletScreen ? 8 : isCompactScreen ? 6.5 : 7.5,
+  };
+  const hideRttForPill = windowWidth < 460 && Boolean(activePillKind);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       {/* Top Header */}
-      <View style={styles.topbar}>
+      <View style={[styles.topbar, activePillKind ? { paddingHorizontal: 10, gap: 4 } : null]}>
         <View style={styles.brand}>
           <View style={styles.brandBadge}>
             <PrismLogoIcon size={17} color="#ffffff" />
           </View>
-          <Text style={styles.brandText} numberOfLines={1}>
+          <Text style={[styles.brandText, activePillKind && isCompactScreen && { fontSize: 16.5 }]} numberOfLines={1}>
             <Text style={styles.fwLight}>wave</Text>
             <Text style={styles.fwBold}>Jam</Text>
           </Text>
         </View>
 
-        <View testID="topbar-center-pill-slot" style={styles.topbarCenterSlot}>
+        <View
+          testID="topbar-center-pill-slot"
+          style={[
+            styles.topbarCenterSlot,
+            activePillKind && { minWidth: isCompactScreen ? 122 : 148 },
+          ]}
+        >
           {activePillKind === 'toast' && banner ? (
             <Animated.View
               testID="toast-pill-gesture"
               {...pillPanResponder.panHandlers}
               style={{
                 maxWidth: '100%',
-                opacity: bannerAnim,
+                opacity: Animated.multiply(bannerAnim, pillDragOpacity),
                 transform: [
                   { translateX: bannerTranslateX },
                   { translateY: Animated.add(bannerTranslateY, pillSwipeY) },
-                  { scale: bannerScale },
+                  { scale: Animated.multiply(bannerScale, pillDragScale) },
                 ],
               }}
             >
               <Pressable
                 testID="toast-pill-popup"
-                style={[styles.islandPill, banner.kind === 'error' && styles.islandPillDanger]}
+                style={[styles.islandPill, pillDynamicStyle, banner.kind === 'error' && styles.islandPillDanger]}
                 onPress={() => {
                   cardSwipeY.setValue(0);
                   setNotifExpanded('toast');
@@ -1768,6 +1966,17 @@ function WaveJamApp({
                 <Text style={styles.islandPillText} numberOfLines={1} ellipsizeMode="tail">
                   {banner.pill}
                 </Text>
+                <Animated.View
+                  pointerEvents="none"
+                  style={[
+                    styles.islandLiveDot,
+                    {
+                      backgroundColor: banner.kind === 'error' ? '#ff6b6b' : '#c8f33c',
+                      opacity: dotPulseOpacity,
+                      transform: [{ scale: dotPulseScale }],
+                    },
+                  ]}
+                />
               </Pressable>
             </Animated.View>
           ) : activePillKind === 'update' && updateInfo?.hasUpdate ? (
@@ -1776,17 +1985,17 @@ function WaveJamApp({
               {...pillPanResponder.panHandlers}
               style={{
                 maxWidth: '100%',
-                opacity: updatePopupAnim,
+                opacity: Animated.multiply(updatePopupAnim, pillDragOpacity),
                 transform: [
                   { translateX: updatePopupTranslateX },
                   { translateY: Animated.add(updatePopupTranslateY, pillSwipeY) },
-                  { scale: updatePopupScale },
+                  { scale: Animated.multiply(updatePopupScale, pillDragScale) },
                 ],
               }}
             >
               <Pressable
                 testID="update-pill-popup"
-                style={styles.islandPill}
+                style={[styles.islandPill, pillDynamicStyle]}
                 onPress={() => {
                   cardSwipeY.setValue(0);
                   setNotifExpanded('update');
@@ -1798,6 +2007,17 @@ function WaveJamApp({
                 <Text style={styles.islandPillText} numberOfLines={1} ellipsizeMode="tail">
                   v{updateInfo.latestVersionName} Ready
                 </Text>
+                <Animated.View
+                  pointerEvents="none"
+                  style={[
+                    styles.islandLiveDot,
+                    {
+                      backgroundColor: '#c8f33c',
+                      opacity: dotPulseOpacity,
+                      transform: [{ scale: dotPulseScale }],
+                    },
+                  ]}
+                />
               </Pressable>
             </Animated.View>
           ) : null}
@@ -1810,7 +2030,7 @@ function WaveJamApp({
             style={[
               styles.pill,
               styles.pillHeaderCompact,
-              { maxWidth: activePillKind ? 96 : 132, flexShrink: 1 },
+              { maxWidth: activePillKind ? (isCompactScreen ? 76 : 94) : 132, flexShrink: 1 },
               connStatus === 'connected'
                 ? styles.pillGreen
                 : connStatus === 'connecting'
@@ -1836,7 +2056,7 @@ function WaveJamApp({
             </Text>
           </Pressable>
 
-          {rttMs !== null && (
+          {rttMs !== null && !hideRttForPill && (
             <View style={[styles.pill, styles.pillHeaderCompact, styles.pillMuted, { flexShrink: 0 }]}>
               <Text style={styles.monoXs} numberOfLines={1}>
                 {rttMs}ms
@@ -2842,6 +3062,7 @@ function WaveJamApp({
                         const next = !autoSyncEnabled;
                         setAutoSyncEnabled(next);
                         WaveJamNative.setAutoSync(next, true);
+                        showStatusEvent(next ? 'autoSyncOn' : 'autoSyncOff');
                       }}
                     >
                       <Text style={[styles.chipText, autoSyncEnabled && styles.chipTextActive]}>
@@ -2998,6 +3219,7 @@ function WaveJamApp({
                               const next = !autoSyncEnabled;
                               setAutoSyncEnabled(next);
                               WaveJamNative.setAutoSync(next, false);
+                              showStatusEvent(next ? 'autoSyncOn' : 'autoSyncOff');
                             }}
                           >
                             <Text style={[styles.chipText, autoSyncEnabled && styles.chipTextActive]}>
@@ -3009,7 +3231,7 @@ function WaveJamApp({
                             style={[styles.chipBtn, { marginRight: 0 }]}
                             onPress={() => {
                               WaveJamNative.resyncNow();
-                              showToast('Resyncing stream & clock…', 'info');
+                              showStatusEvent('resyncing');
                             }}
                           >
                             <Text style={styles.chipText}>Resync</Text>
@@ -3534,7 +3756,7 @@ function WaveJamApp({
               onPress={() => {
                 WaveJamNative.copyText(inviteUrl);
                 setQrModalOpen(false);
-                showToast('Invite link copied to clipboard!', 'info');
+                showStatusEvent('copied');
               }}
             >
               <Text style={styles.btnPrimaryText}>Copy Invite Link</Text>
@@ -3794,10 +4016,10 @@ function WaveJamApp({
             style={[
               styles.islandWrap,
               {
-                opacity: detailCardAnim,
+                opacity: Animated.multiply(detailCardAnim, cardDragOpacity),
                 transform: [
                   { translateY: Animated.add(detailTranslateY, cardSwipeY) },
-                  { scale: detailScale },
+                  { scale: Animated.multiply(detailScale, cardDragScale) },
                 ],
               },
             ]}
@@ -4071,20 +4293,27 @@ const styles = StyleSheet.create({
     position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 13,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: 14,
     backgroundColor: '#171717',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
+    borderColor: 'rgba(255,255,255,0.09)',
     overflow: 'hidden',
     maxWidth: '100%',
     elevation: 14,
     shadowColor: '#c8f33c',
-    shadowOpacity: 0.24,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.28,
+    shadowRadius: 13,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  islandLiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    flexShrink: 0,
   },
   islandPillDanger: {
     shadowColor: '#ff6b6b',

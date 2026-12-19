@@ -340,7 +340,7 @@ test('App surfaces available update in header and prominently at top of Home wit
       gestureHost.props.onResponderGrant(touchMove);
       gestureHost.props.onResponderMove(touchMove2);
       gestureHost.props.onResponderRelease(touchUp);
-      await new Promise<void>((r) => setTimeout(() => r(), 240));
+      await new Promise<void>((r) => setTimeout(() => r(), 260));
     });
     expect(() => tree!.root.findByProps({ testID: 'toast-pill-popup' })).toThrow();
   } finally {
@@ -944,6 +944,96 @@ test('3D pill notifications automatically animate out backwards when not dismiss
     WaveJamNative.checkAppUpdate = origCheck;
     WaveJamNative.getAppVersionInfo = origVer;
     WaveJamNative.connect = origConnect;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});
+
+test('Member join/leave notifications show exact user names and never fall back to generic text', async () => {
+  const prevAvailable = WaveJamNative.isAvailable;
+  const origAddListener = WaveJamNative.addListener;
+  const origConnect = WaveJamNative.connect;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const listeners = new Map<string, Array<(p: any) => void>>();
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({ versionCode: 20, versionName: '1.0.20' });
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue({ available: false, hasUpdate: false });
+  WaveJamNative.addListener = jest.fn((event: string, cb: (p: any) => void) => {
+    const list = listeners.get(event) || [];
+    list.push(cb);
+    listeners.set(event, list);
+    return { remove: () => {} } as any;
+  });
+
+  const emit = (event: string, payload: any) => {
+    (listeners.get(event) || []).forEach((fn) => fn(payload));
+  };
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App notificationTimeoutMs={5000} />);
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+
+    const baseRoom = {
+      code: 'JAM88',
+      title: "Anubhav's Jam",
+      hostName: 'Anubhav',
+      hostId: 'h1',
+      targetLatencyMs: 120,
+      masterVolume: 1,
+      autoSync: true,
+      streamConfig: { active: false, codec: 'adpcm', sampleRate: 48000, channels: 2, sourceType: 'none', nowPlaying: '' },
+      members: [{ id: 'h1', name: 'Anubhav', role: 'host', deviceType: 'mobile' }],
+    };
+
+    await ReactTestRenderer.act(async () => {
+      emit('wj:hello', { clientId: 'h1' });
+      emit('wj:room', { json: JSON.stringify({ type: 'room:joined', role: 'host', room: baseRoom }) });
+    });
+
+    // Riya joins -> pill and expanded card display her exact name
+    const roomWithRiya = {
+      ...baseRoom,
+      members: [
+        ...baseRoom.members,
+        { id: 'u2', name: 'Riya', role: 'listener', deviceType: 'mobile' },
+      ],
+    };
+    await ReactTestRenderer.act(async () => {
+      emit('wj:room', { json: JSON.stringify({ type: 'room:state', room: roomWithRiya }) });
+    });
+
+    const joinPill = tree!.root.findByProps({ testID: 'toast-pill-popup' });
+    expect(JSON.stringify(tree!.toJSON())).toContain('Riya joined');
+    await ReactTestRenderer.act(async () => {
+      joinPill.props.onPress();
+    });
+    expect(JSON.stringify(tree!.toJSON())).toContain('Riya joined the broadcast');
+
+    // Riya leaves -> pill displays "Riya left"
+    await ReactTestRenderer.act(async () => {
+      emit('wj:room', { json: JSON.stringify({ type: 'room:state', room: baseRoom }) });
+    });
+    const leavePill = tree!.root.findByProps({ testID: 'toast-pill-popup' });
+    expect(JSON.stringify(tree!.toJSON())).toContain('Riya left');
+    await ReactTestRenderer.act(async () => {
+      leavePill.props.onPress();
+    });
+    expect(JSON.stringify(tree!.toJSON())).toContain('Riya left the broadcast');
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
     await ReactTestRenderer.act(async () => {
       tree?.unmount();
     });
