@@ -792,7 +792,8 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/favicon-32\.png\?v=22/);
     assert.match(html, /\/apple-touch-icon\.png\?v=22/);
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
-    assert.match(html, /\/styles\.css\?v=24/);
+    assert.match(html, /\/styles\.css\?v=25/);
+    assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
     assert.match(html, /\/js\/app\.js\?v=30/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=29/);
     assert.match(appJs, /\.\/capture-engine\.js\?v=30/);

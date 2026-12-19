@@ -37,7 +37,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=24" />
+  <link rel="stylesheet" href="/styles.css?v=25" />
 </head>
 <body class="theme-host">
   <script>
@@ -60,15 +60,20 @@
   <div class="app-shell">
     <!-- Top Navigation Bar (Arvo Style on Host / Editorial on Receiver) -->
     <header class="topbar">
-      <div class="brand">
-        <!-- Geometric Arvo-style Prism Emblem (Host Theme) -->
-        <div class="brand-prism arvo-only" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 2L21 19H15.5L12 12L8.5 19H3L12 2Z"/>
-            <circle cx="12" cy="18.5" r="2"/>
-          </svg>
+      <div class="brand-group">
+        <div class="brand">
+          <!-- Geometric Arvo-style Prism Emblem (Host Theme) -->
+          <div class="brand-prism arvo-only" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M12 2L21 19H15.5L12 12L8.5 19H3L12 2Z"/>
+              <circle cx="12" cy="18.5" r="2"/>
+            </svg>
+          </div>
+          <span class="brand-wordmark"><span class="fw-light">wave</span><strong>Jam</strong></span>
         </div>
-        <span class="brand-wordmark"><span class="fw-light">wave</span><strong>Jam</strong></span>
+
+        <!-- Compact Status Pill on the immediate right of waveJam logo -->
+        <div id="wjStatusSlot" class="wj-status-slot" role="status" aria-live="polite"></div>
       </div>
 
       <div class="topbar-center">
@@ -78,9 +83,6 @@
           <button id="navBroadcastBtn" class="arvo-nav-btn" type="button">Broadcast</button>
           <button id="navJoinBtn" class="arvo-nav-btn" type="button">Join Room</button>
         </nav>
-
-        <!-- Centered Compact Status Pill between waveJam logo & connected status -->
-        <div id="wjStatusSlot" class="wj-status-slot" role="status" aria-live="polite"></div>
       </div>
 
       <div class="topbar-status">

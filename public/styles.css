@@ -134,6 +134,14 @@ body.theme-receiver .app-shell {
   padding: 6px 0 22px;
 }
 
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 .topbar-center {
   flex: 1;
   min-width: 0;
@@ -259,7 +267,7 @@ body.theme-receiver .app-shell {
 .badge-dark { background: var(--btn-bg); color: var(--btn-ink); }
 .badge-outline { background: transparent; color: var(--ink); border: 1px solid var(--border-strong); }
 
-/* WaveJam Top-Center Expandable Status Island Popup */
+/* WaveJam Brand-Adjacent Expandable Status Island Popup */
 .wj-status-slot {
   position: relative;
   flex: 0 1 auto;
@@ -267,16 +275,9 @@ body.theme-receiver .app-shell {
   min-width: 0;
   z-index: 95;
   display: flex;
-  justify-content: center;
+  justify-content: flex-start;
   align-items: center;
   font-family: "Poppins", var(--font-sans);
-}
-
-.arvo-nav:not(.hidden) + .wj-status-slot {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
 }
 
 .wj-status-card-portal {
@@ -318,6 +319,7 @@ body.theme-receiver .app-shell {
   touch-action: pan-x;
   user-select: none;
   will-change: transform, opacity;
+  transform-origin: left center;
   background: radial-gradient(120% 160% at 50% 130%, var(--wj-accent-glow), transparent 60%), #171717;
   border: 1px solid rgba(255, 255, 255, 0.09);
   box-shadow: 0 0 20px var(--wj-accent-soft), 0 10px 22px rgba(0, 0, 0, 0.3);
@@ -528,20 +530,20 @@ body.theme-receiver .app-shell {
   0% {
     opacity: 0;
     filter: blur(4px);
-    transform: translateY(-14px) scale(0.68);
+    transform: translateX(-14px) translateY(-3px) scale(0.7);
   }
   60% {
     opacity: 1;
     filter: blur(0);
-    transform: translateY(2px) scale(1.045);
+    transform: translateX(2px) translateY(0) scale(1.045);
   }
   82% {
-    transform: translateY(-1px) scale(0.985);
+    transform: translateX(-1px) scale(0.985);
   }
   100% {
     opacity: 1;
     filter: blur(0);
-    transform: translateY(0) scale(1);
+    transform: translateX(0) translateY(0) scale(1);
   }
 }
 
@@ -2464,12 +2466,12 @@ body.theme-receiver .receiver-mini-dock {
 
 @media (max-width: 760px) {
   .arvo-nav,
+  .topbar-center,
   #hostAvatarBadge { display: none !important; }
-  .arvo-nav:not(.hidden) + .wj-status-slot {
-    position: relative;
-    left: auto;
-    top: auto;
-    transform: none;
+  .brand-group {
+    flex: 1;
+    min-width: 0;
+    gap: 8px;
   }
   .topbar { padding: 4px 0 14px; gap: 6px; }
   .brand-wordmark { font-size: 1.1rem; }
