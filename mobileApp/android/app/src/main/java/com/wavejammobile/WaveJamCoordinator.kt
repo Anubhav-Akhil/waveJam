@@ -364,7 +364,18 @@ class WaveJamCoordinator(
     }
   }
 
+  private val offlineP2pFallbackRunnable = Runnable {
+    if (!isOnlineMode && role == "host") {
+      val fallbackPeers = onlineListenerIds.filter { !localServer.isClientUdpConfirmed(it) }
+      if (fallbackPeers.isNotEmpty()) {
+        rtcManager.syncHostPeers(fallbackPeers)
+        updateHostP2pStatus()
+      }
+    }
+  }
+
   private fun updateOnlinePeersFromRoom(room: JSONObject?) {
+    handler.removeCallbacks(offlineP2pFallbackRunnable)
     if (room == null) {
       onlineListenerIds = emptyList()
       resetP2pState()
@@ -385,12 +396,24 @@ class WaveJamCoordinator(
     onlineListenerIds = list
     rtcManager.setSession(role, clientId, true, offlineLocalOnly = !isOnlineMode)
     if (role == "host") {
-      rtcManager.syncHostPeers(list)
-      updateHostP2pStatus()
+      if (isOnlineMode) {
+        rtcManager.syncHostPeers(list)
+        updateHostP2pStatus()
+      } else {
+        // Primary Offline P2P is direct raw LAN UDP (WJD3); only engage WebRTC fallback for peers whose raw UDP fails after 1.2s
+        val unconfirmed = list.filter { !localServer.isClientUdpConfirmed(it) }
+        val activeP2pTargets = list.filter { !localServer.isClientUdpConfirmed(it) && rtcManager.needsWsFallback(listOf(it)) == false }
+        rtcManager.syncHostPeers(activeP2pTargets)
+        updateHostP2pStatus()
+        if (unconfirmed.isNotEmpty()) {
+          handler.postDelayed(offlineP2pFallbackRunnable, 1200L)
+        }
+      }
     }
   }
 
   private fun resetP2pState() {
+    handler.removeCallbacks(offlineP2pFallbackRunnable)
     p2pActive = false
     onlineListenerIds = emptyList()
     p2pClockSync.stop()

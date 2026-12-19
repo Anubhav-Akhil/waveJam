@@ -881,10 +881,11 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(localSrvSrc).toContain('0x33.toByte()');
   expect(localSrvSrc).toContain('payload.size <= 680');
   expect(captureSrc).toContain('isOfflineSystem -> 144');
-  expect(captureSrc).toContain('clockNowMs - chunkDurMs + 2.5');
+  expect(captureSrc).toContain('clockNowMs - chunkDurMs + 1.0');
   expect(playerSrc).toContain('offlineArrivalEnvelopeMs');
   expect(playerSrc).toContain('liveQueueFloorMs');
-  expect(aaudioSrc).toContain('gState.sampleRate / 210');
+  expect(playerSrc).toContain('offlineTrimFloor');
+  expect(aaudioSrc).toContain('gState.sampleRate / 145');
 
   const gradleSrc = fs.readFileSync(path.join(rootDir, 'android/app/build.gradle'), 'utf8');
   const rtcMgrSrc = fs.readFileSync(path.join(androidJava, 'WaveJamRtcManager.kt'), 'utf8');
@@ -897,6 +898,7 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(localSrvSrc).toContain('relayRtcSignal');
   expect(localSrvSrc).toContain('isClientUdpConfirmed');
   expect(coordinatorSrc).toContain('offlineLocalOnly = !isOnlineMode');
+  expect(coordinatorSrc).toContain('offlineP2pFallbackRunnable');
   expect(rtcMgrSrc).toContain('CTRL_CHANNEL_LABEL = "wavejam-ctrl"');
   expect(rtcMgrSrc).toContain('!entry.iceHealthy');
   expect(rtcMgrSrc).toContain('DataChannel.Observer');

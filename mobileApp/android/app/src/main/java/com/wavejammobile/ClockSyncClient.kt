@@ -154,7 +154,7 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     }
 
     val sorted = samples.sortedBy { it.rtt }
-    val keepFrac = if (lowLatencyLanMode) 0.25 else 0.25
+    val keepFrac = if (lowLatencyLanMode) 0.20 else 0.25
     val keep = max(1, ceil(sorted.size * keepFrac).toInt())
     val best = sorted.take(keep)
 

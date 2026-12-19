@@ -137,7 +137,7 @@ class WaveJamPlayerEngine(
   private var lastOutL = 0f
   private var lastOutR = 0f
   private var smoothedOnlineHwDelayMs: Double = Double.NaN
-  @Volatile private var offlineArrivalEnvelopeMs: Double = 3.2
+  @Volatile private var offlineArrivalEnvelopeMs: Double = 5.2
   private val spectrumSmooth = FloatArray(32)
 
   fun isEnabled(): Boolean = enabledFlag.get()
@@ -368,9 +368,9 @@ class WaveJamPlayerEngine(
         val cs = activeClockSync
         if (cs.initialized) {
           val ageMs = cs.nowServerMs() - pkt.captureServerTimeMs
-          if (ageMs in 0.4..48.0) {
-            val envAlpha = if (ageMs > offlineArrivalEnvelopeMs) 0.28 else 0.015
-            offlineArrivalEnvelopeMs = (offlineArrivalEnvelopeMs * (1.0 - envAlpha) + ageMs * envAlpha).coerceIn(2.2, 22.0)
+          if (ageMs in 0.5..48.0) {
+            val envAlpha = if (ageMs > offlineArrivalEnvelopeMs) 0.32 else 0.01
+            offlineArrivalEnvelopeMs = (offlineArrivalEnvelopeMs * (1.0 - envAlpha) + ageMs * envAlpha).coerceIn(4.0, 24.0)
           }
         }
       }
@@ -866,8 +866,8 @@ class WaveJamPlayerEngine(
     val isOfflineLive = isOfflineDirect && (offlineSourceType == "system" || offlineSourceType == "mic")
     val isOfflineFile = isOfflineDirect && offlineSourceType == "file"
     val liveQueueFloorMs = when {
-      isOfflineLive -> max(3.6, offlineArrivalEnvelopeMs + 0.8)
-      isOfflineFile -> max(12.0, offlineArrivalEnvelopeMs + 2.5)
+      isOfflineLive -> max(5.5, offlineArrivalEnvelopeMs + 1.2)
+      isOfflineFile -> max(13.0, offlineArrivalEnvelopeMs + 2.5)
       else -> 8.0
     }
     val maxAutoCushion = when {
@@ -881,13 +881,14 @@ class WaveJamPlayerEngine(
       isOfflineFile -> max(16.0, hwDelayMs + liveQueueFloorMs + targetLatencyMs + deviceTrimMs)
       else -> max(60.0, targetLatencyMs + deviceTrimMs)
     }
+    val offlineTrimFloor = if (isOfflineLive) max(2.5, liveQueueFloorMs + min(0.0, deviceTrimMs)) else liveQueueFloorMs
     val minFeasibleOffsetMs = hwDelayMs + when {
-      isOfflineLive -> liveQueueFloorMs
-      isOfflineDirect -> max(14.0, offlineArrivalEnvelopeMs + 3.0)
+      isOfflineLive -> offlineTrimFloor
+      isOfflineDirect -> max(13.0, offlineArrivalEnvelopeMs + 2.5)
       else -> 8.0
     }
     val liveClampMargin = when {
-      isOfflineLive -> liveQueueFloorMs
+      isOfflineLive -> offlineTrimFloor
       isOfflineDirect -> max(12.0, offlineArrivalEnvelopeMs + 2.0)
       else -> 6.0
     }
@@ -901,8 +902,8 @@ class WaveJamPlayerEngine(
       val bufferedMs = computeBufferedMs()
       latestBufferedMs = bufferedMs
       val minResumeMs = when {
-        isOfflineLive -> if (wasUnderrun) min(12.0, max(3.6, liveQueueFloorMs * 0.78) + autoCushionMs * 0.22) else 3.0
-        isOfflineDirect -> min(40.0, 14.0 + autoCushionMs * 0.15)
+        isOfflineLive -> if (wasUnderrun) min(16.0, max(5.2, liveQueueFloorMs * 0.78) + autoCushionMs * 0.25) else 4.0
+        isOfflineDirect -> min(42.0, 16.0 + autoCushionMs * 0.15)
         p2pTransportActive -> min(34.0, max(20.0, requestedOffsetMs * 0.08) + autoCushionMs * 0.08)
         else -> min(42.0, max(24.0, requestedOffsetMs * 0.10) + autoCushionMs * 0.08)
       }
@@ -986,7 +987,7 @@ class WaveJamPlayerEngine(
       val firstDurMs = (first.frameCount * 1000.0) / first.sampleRate
       val startSkipMs = max(0.0, -leadMs)
       val remAfterSkipMs = computeBufferedMs() - min(firstDurMs, startSkipMs)
-      if (isOfflineLive && remAfterSkipMs < 2.8 && autoCushionMs < maxAutoCushion) {
+      if (isOfflineLive && remAfterSkipMs < 3.8 && autoCushionMs < maxAutoCushion) {
         autoCushionMs = min(maxAutoCushion, autoCushionMs + 2.5)
         latestAutoCushionMs = autoCushionMs
         fillDecayingSilence(outL, outR, 0, blockFrames)
@@ -1029,12 +1030,12 @@ class WaveJamPlayerEngine(
     val doAudit = autoSyncEnabled && autoResyncRequested
     if (autoResyncRequested) autoResyncRequested = false
     val trimFloor = if (isOfflineLive) 0.0 else 2.0
-    if (doAudit && isOfflineDirect && autoCushionMs > trimFloor && (System.currentTimeMillis() - lastUnderrunAtMs >= 2500L)) {
+    if (doAudit && isOfflineDirect && autoCushionMs > trimFloor && (System.currentTimeMillis() - lastUnderrunAtMs >= 3000L)) {
       val tailCheck = queue.peekLast()
       val tailCheckEndMs = if (tailCheck != null) tailCheck.captureServerTimeMs + (tailCheck.frameCount * 1000.0) / tailCheck.sampleRate else playedServerTimeMs
-      val minHeadroomForTrim = if (isOfflineLive) 3.8 else 12.0
+      val minHeadroomForTrim = if (isOfflineLive) 4.8 else 13.0
       if (tailCheckEndMs - desiredCaptureMs > minHeadroomForTrim) {
-        autoCushionMs = max(0.0, autoCushionMs - (if (isOfflineLive) 1.2 else 1.5))
+        autoCushionMs = max(0.0, autoCushionMs - (if (isOfflineLive) 1.0 else 1.5))
         latestAutoCushionMs = autoCushionMs
         effectiveOffsetMs = max(requestedOffsetMs, minFeasibleOffsetMs) + autoCushionMs
         desiredCaptureMs = (speakerOutServerMs - effectiveOffsetMs).coerceAtMost(nowServerMs - liveClampMargin)
@@ -1042,23 +1043,23 @@ class WaveJamPlayerEngine(
     }
 
     val snapThresh = when {
-      doManual -> if (isOfflineLive) 2.5 else 5.0
+      doManual -> if (isOfflineLive) 3.5 else 5.5
       !isOfflineDirect -> if (autoSyncEnabled) (if (doAudit) 14.0 else 18.0) else 24.0
-      doAudit -> if (isOfflineLive) 6.0 else 14.0
-      autoSyncEnabled -> if (isOfflineLive) 10.0 else 18.0
-      else -> 24.0
+      doAudit -> if (isOfflineLive) 10.0 else 15.0
+      autoSyncEnabled -> if (isOfflineLive) 16.0 else 20.0
+      else -> 26.0
     }
     val negSnapThresh = when {
-      doManual -> if (isOfflineLive) 2.5 else 5.0
+      doManual -> if (isOfflineLive) 3.5 else 5.5
       !isOfflineDirect -> 45.0
-      isOfflineLive -> 12.0
+      isOfflineLive -> 18.0
       else -> snapThresh
     }
     val snapLeadMin = when {
-      doManual -> if (isOfflineLive) 3.2 else 7.0
+      doManual -> if (isOfflineLive) 4.2 else 7.5
       !isOfflineDirect -> if (autoSyncEnabled) 18.0 else 24.0
-      doAudit -> if (isOfflineLive) 4.5 else 9.0
-      else -> 12.0
+      doAudit -> if (isOfflineLive) 5.5 else 9.5
+      else -> 13.0
     }
 
     if (rawErrorMs > snapThresh) {
