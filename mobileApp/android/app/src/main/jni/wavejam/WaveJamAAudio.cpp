@@ -303,7 +303,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   const bool exclusive = (gState.lib.getSharingMode != nullptr) &&
                          (gState.lib.getSharingMode(s) == AAUDIO_SHARING_MODE_EXCLUSIVE);
   const int32_t targetHal = ultraLowLatency
-    ? std::min(cap, std::max<int32_t>(burst * 3, actualRate / 110))
+    ? std::min(cap, std::max<int32_t>(burst * 2, actualRate / 220))
     : std::min(cap, std::max<int32_t>(burst * 2, actualRate / 55));
   gState.lib.setBufferSizeInFrames(s, targetHal);
 
@@ -314,7 +314,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   gState.burstFrames = burst;
   gState.halBufferFrames = std::max(1, gState.lib.getBufferSizeInFrames(s));
   gState.targetLeadFrames = ultraLowLatency
-    ? std::max<int32_t>(burst * 2, gState.sampleRate / 145) // ~6.9ms ring headroom prevents callback starvation without shifting speaker sync
+    ? std::max<int32_t>(burst * 2, gState.sampleRate / 160) // ~6.0ms ring headroom prevents callback starvation with minimal speaker lag
     : std::max<int32_t>(burst * 2, gState.sampleRate / 65); // ~15ms SPSC ring headroom for Online Anywhere
   gState.smoothedHalMs = (static_cast<double>(gState.halBufferFrames) * 1000.0) / gState.sampleRate;
   gState.smoothedRingMs = (static_cast<double>(gState.targetLeadFrames) * 500.0) / gState.sampleRate;
@@ -361,7 +361,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeWrite(
       // Stalled audio stream (~500ms) -> signal reopen cleanly
       return JNI_FALSE;
     }
-    timespec req{0, 250000L}; // 0.25ms wakeup keeps SPSC lead crisp without starving callback
+    timespec req{0, 500000L}; // 0.5ms wakeup prevents SPSC callback underruns without latency
     nanosleep(&req, nullptr);
   }
 
@@ -384,7 +384,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeGetDelayMs(JNIEnv* /*env*/, jcl
   const uint64_t w = gState.writeIdx.load(std::memory_order_relaxed);
   const uint64_t ringQueued = (w >= r) ? (w - r) : 0;
   const double instantRingMs = (static_cast<double>(ringQueued) * 1000.0) / gState.sampleRate;
-  const double ringAlpha = gState.ultraLow ? 0.10 : 0.12;
+  const double ringAlpha = gState.ultraLow ? 0.20 : 0.14;
   gState.smoothedRingMs = gState.smoothedRingMs * (1.0 - ringAlpha) + instantRingMs * ringAlpha;
 
   const int64_t written = gState.lib.getFramesWritten(s);

@@ -889,8 +889,8 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(playerSrc).toContain('hostSystemAlignMs');
   expect(playerSrc).toContain('isOfflineLive -> 10.0');
   expect(playerSrc).toContain('softClipDsp');
-  expect(aaudioSrc).toContain('burst * 3');
-  expect(aaudioSrc).toContain('gState.sampleRate / 145');
+  expect(playerSrc).toContain('lastConsumedSeq');
+  expect(aaudioSrc).toContain('gState.sampleRate / 160');
 
   const gradleSrc = fs.readFileSync(path.join(rootDir, 'android/app/build.gradle'), 'utf8');
   const rtcMgrSrc = fs.readFileSync(path.join(androidJava, 'WaveJamRtcManager.kt'), 'utf8');
