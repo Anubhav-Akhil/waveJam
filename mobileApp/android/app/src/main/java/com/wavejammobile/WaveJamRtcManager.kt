@@ -34,8 +34,10 @@ class WaveJamRtcManager(
 ) {
   companion object {
     private const val CHANNEL_LABEL = "wavejam-audio"
+    private const val FAST_CHANNEL_LABEL = "wavejam-audio-fast"
     private const val CTRL_CHANNEL_LABEL = "wavejam-ctrl"
     private const val MAX_DC_BUFFER_BYTES = 64L * 1024L
+    private const val MAX_PCM_DC_BUFFER_BYTES = 16L * 1024L
     private const val RETRY_DELAY_MS = 6000L
 
     @Volatile private var webrtcInitialized = false
@@ -48,6 +50,8 @@ class WaveJamRtcManager(
   ) {
     @Volatile var dc: DataChannel? = null
     @Volatile var dcOpen: Boolean = false
+    @Volatile var fastDc: DataChannel? = null
+    @Volatile var fastDcOpen: Boolean = false
     @Volatile var ctrlDc: DataChannel? = null
     @Volatile var ctrlDcOpen: Boolean = false
     @Volatile var remoteDescSet: Boolean = false
@@ -166,16 +170,24 @@ class WaveJamRtcManager(
   }
 
   fun broadcastBinary(bytes: ByteArray): Int {
+    val isPcm16 = bytes.size >= 5 && bytes[4].toInt() == 1
+    val maxBufferBytes = if (isPcm16) MAX_PCM_DC_BUFFER_BYTES else MAX_DC_BUFFER_BYTES
     var sent = 0
     for (entry in peers.values) {
-      if (!entry.dcOpen || entry.closed) continue
+      val hasAnyAudioDc = entry.dcOpen || entry.fastDcOpen
+      if (!hasAnyAudioDc || entry.closed) continue
       synchronized(entry.dcLock) {
-        val dc = entry.dc ?: return@synchronized
-        if (!entry.dcOpen || entry.closed) return@synchronized
+        if (entry.closed) return@synchronized
+        val targetDc = when {
+          isPcm16 && entry.fastDcOpen && entry.fastDc != null -> entry.fastDc
+          entry.dcOpen && entry.dc != null -> entry.dc
+          entry.fastDcOpen && entry.fastDc != null -> entry.fastDc
+          else -> null
+        } ?: return@synchronized
         try {
-          if (dc.state() != DataChannel.State.OPEN) return@synchronized
-          if (dc.bufferedAmount() > MAX_DC_BUFFER_BYTES) return@synchronized
-          if (dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), true))) {
+          if (targetDc.state() != DataChannel.State.OPEN) return@synchronized
+          if (targetDc.bufferedAmount() > maxBufferBytes) return@synchronized
+          if (targetDc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), true))) {
             sent++
           }
         } catch (_: Throwable) {
@@ -214,8 +226,9 @@ class WaveJamRtcManager(
   fun needsWsFallback(listenerIds: List<String>): Boolean {
     if (factoryFailed || role != "host" || !isOnlineMode) return true
     for (id in listenerIds) {
-      val entry = peers[id]
-      if (entry == null || entry.closed || !entry.dcOpen || !entry.iceHealthy || entry.dc == null) return true
+      val entry = peers[id] ?: return true
+      val hasAudioDc = (entry.dcOpen && entry.dc != null) || (entry.fastDcOpen && entry.fastDc != null)
+      if (entry.closed || !hasAudioDc || !entry.iceHealthy) return true
     }
     return false
   }
@@ -223,7 +236,8 @@ class WaveJamRtcManager(
   fun isListenerP2pOpen(): Boolean {
     if (role != "listener" || !isOnlineMode) return false
     for (entry in peers.values) {
-      if (!entry.closed && entry.dcOpen && entry.iceHealthy && entry.dc != null) {
+      val hasAudioDc = (entry.dcOpen && entry.dc != null) || (entry.fastDcOpen && entry.fastDc != null)
+      if (!entry.closed && hasAudioDc && entry.iceHealthy) {
         return true
       }
     }
@@ -235,7 +249,8 @@ class WaveJamRtcManager(
     var minRtt = Double.POSITIVE_INFINITY
     for (id in listenerIds) {
       val entry = peers[id] ?: return null
-      if (entry.closed || !entry.dcOpen || !entry.iceHealthy || entry.dc == null) return null
+      val hasAudioDc = (entry.dcOpen && entry.dc != null) || (entry.fastDcOpen && entry.fastDc != null)
+      if (entry.closed || !hasAudioDc || !entry.iceHealthy) return null
       val rtt = entry.p2pRttMs
       if (rtt != null && rtt.isFinite() && rtt >= 0.0 && rtt < minRtt) {
         minRtt = rtt
@@ -261,6 +276,7 @@ class WaveJamRtcManager(
     val entry = peers.remove(peerId) ?: return
     entry.closed = true
     entry.dcOpen = false
+    entry.fastDcOpen = false
     entry.ctrlDcOpen = false
     try { entry.retryFuture?.cancel(false) } catch (_: Throwable) {}
     entry.retryFuture = null
@@ -271,6 +287,13 @@ class WaveJamRtcManager(
         try { dc.unregisterObserver() } catch (_: Throwable) {}
         try { dc.close() } catch (_: Throwable) {}
         try { dc.dispose() } catch (_: Throwable) {}
+      }
+      val fdc = entry.fastDc
+      entry.fastDc = null
+      if (fdc != null) {
+        try { fdc.unregisterObserver() } catch (_: Throwable) {}
+        try { fdc.close() } catch (_: Throwable) {}
+        try { fdc.dispose() } catch (_: Throwable) {}
       }
       val cdc = entry.ctrlDc
       entry.ctrlDc = null
@@ -312,7 +335,15 @@ class WaveJamRtcManager(
     }
     val dc = pc.createDataChannel(CHANNEL_LABEL, dcInit)
     if (dc != null) {
-      attachDataChannel(entry, dc)
+      attachDataChannel(entry, dc, isFast = false)
+    }
+    val fastInit = DataChannel.Init().apply {
+      ordered = false
+      maxRetransmits = 0
+    }
+    val fastDc = pc.createDataChannel(FAST_CHANNEL_LABEL, fastInit)
+    if (fastDc != null) {
+      attachDataChannel(entry, fastDc, isFast = true)
     }
     val ctrlInit = DataChannel.Init().apply {
       ordered = false
@@ -492,6 +523,7 @@ class WaveJamRtcManager(
           } else if (role == "listener") {
             if (!healthy && (newState == PeerConnection.IceConnectionState.FAILED || newState == PeerConnection.IceConnectionState.CLOSED)) {
               entry.dcOpen = false
+              entry.fastDcOpen = false
             }
             emitListenerP2pStateIfChanged()
           }
@@ -517,6 +549,7 @@ class WaveJamRtcManager(
           } else if (role == "listener") {
             if (!healthy && (newState == PeerConnection.PeerConnectionState.FAILED || newState == PeerConnection.PeerConnectionState.CLOSED)) {
               entry.dcOpen = false
+              entry.fastDcOpen = false
             }
             emitListenerP2pStateIfChanged()
           }
@@ -548,13 +581,13 @@ class WaveJamRtcManager(
         val entry = entryProvider() ?: return
         if (entry.closed || dc == null) return
         val label = dc.label()
-        if (label != CHANNEL_LABEL && label != CTRL_CHANNEL_LABEL) return
+        if (label != CHANNEL_LABEL && label != FAST_CHANNEL_LABEL && label != CTRL_CHANNEL_LABEL) return
         executor.execute {
           if (!entry.closed) {
-            if (label == CTRL_CHANNEL_LABEL) {
-              attachCtrlDataChannel(entry, dc)
-            } else {
-              attachDataChannel(entry, dc)
+            when (label) {
+              CTRL_CHANNEL_LABEL -> attachCtrlDataChannel(entry, dc)
+              FAST_CHANNEL_LABEL -> attachDataChannel(entry, dc, isFast = true)
+              else -> attachDataChannel(entry, dc, isFast = false)
             }
           }
         }
@@ -565,16 +598,26 @@ class WaveJamRtcManager(
     }
   }
 
-  private fun attachDataChannel(entry: PeerEntry, dc: DataChannel) {
-    entry.dc = dc
-    entry.dcOpen = dc.state() == DataChannel.State.OPEN
+  private fun attachDataChannel(entry: PeerEntry, dc: DataChannel, isFast: Boolean = false) {
+    val openInit = dc.state() == DataChannel.State.OPEN
+    if (isFast) {
+      entry.fastDc = dc
+      entry.fastDcOpen = openInit
+    } else {
+      entry.dc = dc
+      entry.dcOpen = openInit
+    }
     dc.registerObserver(object : DataChannel.Observer {
       override fun onBufferedAmountChange(previousAmount: Long) {}
 
       override fun onStateChange() {
         val state = try { dc.state() } catch (_: Throwable) { DataChannel.State.CLOSED }
         val openNow = !entry.closed && state == DataChannel.State.OPEN
-        entry.dcOpen = openNow
+        if (isFast) {
+          entry.fastDcOpen = openNow
+        } else {
+          entry.dcOpen = openNow
+        }
         executor.execute {
           if (role == "listener") {
             emitListenerP2pStateIfChanged()
@@ -598,7 +641,7 @@ class WaveJamRtcManager(
         }
       }
     })
-    if (role == "listener" && entry.dcOpen) {
+    if (role == "listener" && openInit) {
       emitListenerP2pStateIfChanged()
     }
   }

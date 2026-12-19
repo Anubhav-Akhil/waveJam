@@ -843,7 +843,8 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(coordinatorSrc).toContain('removeHeader("Sec-WebSocket-Extensions")');
   expect(coordinatorSrc).toContain('tcpNoDelay = true');
   expect(coordinatorSrc).toContain('val candidates = if (v4.isNotEmpty()) v4.take(4) else v6.take(4)');
-  expect(coordinatorSrc).toContain('val maxQueueBytes = if (!isOnlineMode) 48 * 1024L else 64 * 1024L');
+  expect(coordinatorSrc).toContain('!isOnlineMode -> 48 * 1024L');
+  expect(coordinatorSrc).toContain('else -> 64 * 1024L');
   expect(coordinatorSrc).toContain('player.updateTargetLatency(targetLatencyMs.toDouble())');
   expect(coordinatorSrc).toContain('p2pClockSync.sampleCount() >= 4');
   expect(coordinatorSrc).toContain('msg.put("cushionMs", player.latestAutoCushionMs)');
@@ -889,11 +890,16 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(gradleSrc).toContain('io.getstream:stream-webrtc-android:1.3.10');
   expect(rtcMgrSrc).toContain('ordered = false');
   expect(rtcMgrSrc).toContain('maxRetransmits = 1');
+  expect(rtcMgrSrc).toContain('FAST_CHANNEL_LABEL = "wavejam-audio-fast"');
+  expect(rtcMgrSrc).toContain('MAX_PCM_DC_BUFFER_BYTES = 16L * 1024L');
   expect(rtcMgrSrc).toContain('CTRL_CHANNEL_LABEL = "wavejam-ctrl"');
   expect(rtcMgrSrc).toContain('!entry.iceHealthy');
   expect(rtcMgrSrc).toContain('DataChannel.Observer');
   expect(rtcMgrSrc).toContain('"wjp"');
   expect(rtcMgrSrc).toContain('"wjq"');
+  expect(captureSrc).toContain('dispatchEncodedAudio');
+  expect(captureSrc).toContain('profile.codecId == JamProtocol.CODEC_PCM16) 240');
+  expect(coordinatorSrc).toContain('isPcm16 -> 12 * 1024L');
 });
 
 test('3D pill notifications automatically animate out backwards when not dismissed manually', async () => {

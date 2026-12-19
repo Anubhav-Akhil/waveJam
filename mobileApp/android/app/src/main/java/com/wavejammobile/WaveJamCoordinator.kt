@@ -714,7 +714,12 @@ class WaveJamCoordinator(
       }
     }
     val socket = ws ?: return
-    val maxQueueBytes = if (!isOnlineMode) 48 * 1024L else 64 * 1024L
+    val isPcm16 = isOnlineMode && bytes.size >= 5 && bytes[4].toInt() == 1
+    val maxQueueBytes = when {
+      !isOnlineMode -> 48 * 1024L
+      isPcm16 -> 12 * 1024L
+      else -> 64 * 1024L
+    }
     val queued = socket.queueSize()
     if (isOnlineMode && queued > 16 * 1024L) {
       maybeAdaptQuality(if (queued > 40 * 1024L) "poor" else "moderate", "adpcm-low")

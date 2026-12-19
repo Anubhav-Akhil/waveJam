@@ -1,4 +1,5 @@
 import {
+  CODEC_PCM16,
   downsampleAudioFrames,
   encodeAudioPacket,
   getStreamProfile,
@@ -535,6 +536,30 @@ export class AudioCaptureEngine {
       factor: profile.downsampleFactor,
       channels: profile.channels,
     });
+
+    const totalFrames = downsampled.left.length;
+    const maxPcmFramesPerPkt = 256; // 256 * 4 + 28 = 1052 bytes -> fits single UDP/SCTP datagram without fragmentation
+    if (profile.codecId === CODEC_PCM16 && totalFrames > maxPcmFramesPerPkt) {
+      for (let offset = 0; offset < totalFrames; offset += maxPcmFramesPerPkt) {
+        const end = Math.min(totalFrames, offset + maxPcmFramesPerPkt);
+        const subL = downsampled.left.subarray(offset, end);
+        const subR = downsampled.right.subarray(offset, end);
+        const subTimeMs = captureServerTimeMs + (offset / downsampled.sampleRate) * 1000;
+        const packetBuffer = encodeAudioPacket({
+          codec: profile.codecId,
+          channels: downsampled.channels,
+          generation: this.generation,
+          seq: this.seq++,
+          sampleRate: downsampled.sampleRate,
+          captureServerTimeMs: subTimeMs,
+          left: subL,
+          right: subR,
+          adpcmState: this.adpcmState,
+        });
+        this.onPacket?.(packetBuffer);
+      }
+      return;
+    }
 
     const packetBuffer = encodeAudioPacket({
       codec: profile.codecId,

@@ -571,19 +571,20 @@ class WaveJamCaptureService : Service() {
           muted = c.captureMuted,
         )
 
-        val packet = JamProtocol.encodePacket(
-          codecId = profile.codecId,
+        seq = dispatchEncodedAudio(
+          coord = c,
+          profile = profile,
           channels = resampled.channels,
-          generation = generation,
-          seq = seq++,
           sampleRate = resampled.sampleRate,
-          captureServerTimeMs = chunkCaptureServerMs,
+          frameCount = resampled.frameCount,
           left = resampled.left,
           right = resampled.right,
+          generation = generation,
+          startSeq = seq,
+          captureServerTimeMs = chunkCaptureServerMs,
           adpcmState = adpcmState,
+          monitorLocally = false,
         )
-
-        c.sendBinaryPacket(packet)
 
         val nowMs = System.currentTimeMillis()
         if (c.isUiForeground && nowMs - lastLevelEmit >= 75L) {
@@ -592,6 +593,67 @@ class WaveJamCaptureService : Service() {
         }
       }
     }, "WaveJamCaptureThread").apply { start() }
+  }
+
+  private fun dispatchEncodedAudio(
+    coord: WaveJamCoordinator,
+    profile: JamProtocol.StreamProfile,
+    channels: Int,
+    sampleRate: Int,
+    frameCount: Int,
+    left: ShortArray,
+    right: ShortArray,
+    generation: Int,
+    startSeq: Long,
+    captureServerTimeMs: Double,
+    adpcmState: IntArray,
+    monitorLocally: Boolean,
+  ): Long {
+    var curSeq = startSeq
+    // Keep Online PCM16 packets <= 240 frames (988 bytes) so every datagram fits 1 unfragmented UDP/SCTP MTU
+    val maxSubFrames = if (coord.isOnlineMode && profile.codecId == JamProtocol.CODEC_PCM16) 240 else frameCount
+    if (maxSubFrames > 0 && frameCount > maxSubFrames) {
+      var offset = 0
+      while (offset < frameCount) {
+        val len = min(maxSubFrames, frameCount - offset)
+        val subL = left.copyOfRange(offset, offset + len)
+        val subR = right.copyOfRange(offset, offset + len)
+        val subTimeMs = captureServerTimeMs + (offset * 1000.0) / sampleRate
+        val pkt = JamProtocol.encodePacket(
+          codecId = profile.codecId,
+          channels = channels,
+          generation = generation,
+          seq = curSeq++,
+          sampleRate = sampleRate,
+          captureServerTimeMs = subTimeMs,
+          left = subL,
+          right = subR,
+          adpcmState = adpcmState,
+        )
+        coord.sendBinaryPacket(pkt)
+        if (monitorLocally && coord.hostFileMonitor && coord.player.isEnabled()) {
+          coord.player.pushPacketBytes(pkt)
+        }
+        offset += len
+      }
+      return curSeq
+    }
+    val packet = JamProtocol.encodePacket(
+      codecId = profile.codecId,
+      channels = channels,
+      generation = generation,
+      seq = curSeq++,
+      sampleRate = sampleRate,
+      captureServerTimeMs = captureServerTimeMs,
+      left = left,
+      right = right,
+      adpcmState = adpcmState,
+    )
+    coord.sendBinaryPacket(packet)
+    if (monitorLocally && coord.hostFileMonitor && coord.player.isEnabled()) {
+      coord.player.pushPacketBytes(packet)
+    }
+    return curSeq
   }
 
   private fun emitCaptureLevels(left: ShortArray, frameCount: Int, muted: Boolean) {
@@ -686,21 +748,20 @@ class WaveJamCaptureService : Service() {
             gain = c.inputGain,
             muted = isSilent,
           )
-          val packet = JamProtocol.encodePacket(
-            codecId = profile.codecId,
+          seq = dispatchEncodedAudio(
+            coord = c,
+            profile = profile,
             channels = resampled.channels,
-            generation = generation,
-            seq = seq++,
             sampleRate = resampled.sampleRate,
-            captureServerTimeMs = chunkCaptureServerMs,
+            frameCount = resampled.frameCount,
             left = resampled.left,
             right = resampled.right,
+            generation = generation,
+            startSeq = seq,
+            captureServerTimeMs = chunkCaptureServerMs,
             adpcmState = adpcmState,
+            monitorLocally = true,
           )
-          c.sendBinaryPacket(packet)
-          if (c.hostFileMonitor && c.player.isEnabled()) {
-            c.player.pushPacketBytes(packet)
-          }
           if (emitLvl) {
             emitCaptureLevels(resampled.left, resampled.frameCount, isSilent)
           }

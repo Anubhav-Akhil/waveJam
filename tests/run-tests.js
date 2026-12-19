@@ -793,8 +793,9 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/apple-touch-icon\.png\?v=22/);
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=24/);
-    assert.match(html, /\/js\/app\.js\?v=29/);
+    assert.match(html, /\/js\/app\.js\?v=30/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=29/);
+    assert.match(appJs, /\.\/capture-engine\.js\?v=30/);
     assert.match(appJs, /notifyRoomMemberChanges/);
     assert.match(appJs, /\$\{name\} joined/);
     assert.match(appJs, /\$\{name\} left/);
@@ -802,7 +803,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(stylesCss, /wjShimmerSweep/);
     assert.match(appJs, /\.\/visualizer\.js\?v=27/);
     assert.match(appJs, /\.\/qr-scanner\.js\?v=27/);
-    assert.match(appJs, /\.\/rtc-peer\.js\?v=27/);
+    assert.match(appJs, /\.\/rtc-peer\.js\?v=30/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
     assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
@@ -2102,6 +2103,60 @@ await test('Manual resync snaps even with autoSync OFF and Online autoSync avoid
   // Simulate -30ms clock jitter
   onlineAuto.render(outL, outR, 2230);
   assert.equal(onlineAuto.holdOutputFrames, 0, 'Online Auto Sync must NOT silence-hold on -30ms jitter');
+});
+
+await test('Hi-Fi PCM16 Online transport slices chunks under UDP MTU, routes via zero-retransmit fast channel, and caps queues', async () => {
+  const { AudioCaptureEngine } = await import('../public/js/capture-engine.js');
+  const { WaveJamRtcPeer } = await import('../public/js/rtc-peer.js');
+  const { decodeAudioPacket, getStreamProfile } = await import('../public/js/dsp-core.js');
+
+  const emitted = [];
+  const cap = new AudioCaptureEngine({
+    clockSync: { nowServerMs: () => 5000 },
+    onPacket: (buf) => emitted.push(buf),
+  });
+  cap.sampleRate = 48000;
+  cap.generation = 7;
+  cap.setCodec('pcm16');
+  const l = new Float32Array(768).fill(0.125);
+  const r = new Float32Array(768).fill(-0.125);
+  cap._encodeAndEmit(getStreamProfile('pcm16'), l, r, 5000);
+
+  assert.equal(emitted.length, 3, '768-frame PCM16 chunk must split cleanly into 3 MTU-safe sub-packets');
+  let totalDecodedFrames = 0;
+  for (let i = 0; i < emitted.length; i++) {
+    assert.ok(emitted[i].byteLength <= 1052, `Sub-packet ${i} exceeds UDP MTU safe size: ${emitted[i].byteLength}`);
+    const dec = decodeAudioPacket(emitted[i]);
+    assert.equal(dec.codec, CODEC_PCM16);
+    assert.equal(dec.seq, i);
+    totalDecodedFrames += dec.frameCount;
+  }
+  assert.equal(totalDecodedFrames, 768);
+
+  // Verify WaveJamRtcPeer routes PCM16 to fastDc (maxRetransmits=0) with 16KB cap & skips when congested
+  const fastSent = [];
+  const slowSent = [];
+  const peer = new WaveJamRtcPeer({ sendSignal: () => {}, getServerNowMs: () => 5000 });
+  peer.peers.set('p1', {
+    peerId: 'p1',
+    closed: false,
+    iceHealthy: true,
+    dc: { readyState: 'open', bufferedAmount: 0, send: (b) => slowSent.push(b) },
+    fastDc: { readyState: 'open', bufferedAmount: 0, send: (b) => fastSent.push(b) },
+    ctrlDc: null,
+  });
+  peer.broadcastBinary(emitted[0]);
+  assert.equal(fastSent.length, 1, 'PCM16 must prefer fastDc (wavejam-audio-fast)');
+  assert.equal(slowSent.length, 0);
+
+  // When fastDc bufferedAmount exceeds 16KB PCM cap, skip excess packets instead of bloating SCTP ping
+  peer.peers.get('p1').fastDc.bufferedAmount = 18 * 1024;
+  peer.broadcastBinary(emitted[1]);
+  assert.equal(fastSent.length, 1, 'PCM16 must shed frames above 16KB DC backpressure cap');
+
+  const rtcSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'rtc-peer.js'), 'utf8');
+  assert.match(rtcSrc, /FAST_CHANNEL_LABEL = 'wavejam-audio-fast'/);
+  assert.match(rtcSrc, /MAX_PCM_DC_BUFFER_BYTES = 16 \* 1024/);
 });
 
 console.log(`\nSummary: ${passed} tests passed.\n`);
