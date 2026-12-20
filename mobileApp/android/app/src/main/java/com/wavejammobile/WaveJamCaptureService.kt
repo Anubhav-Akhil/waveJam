@@ -285,7 +285,7 @@ class WaveJamCaptureService : Service() {
 
     val isOffline = WaveJamCoordinator.shared?.isOnlineMode == false
     val rawMinBytes = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-    val minBytes = rawMinBytes.coerceAtLeast(if (isOffline) 192 * 4 * 5 else 1920 * 4 * 4)
+    val minBytes = rawMinBytes.coerceAtLeast(if (isOffline) 240 * 4 * 8 else 1920 * 4 * 4)
 
     val record = AudioRecord.Builder()
       .setAudioFormat(format)
@@ -399,7 +399,7 @@ class WaveJamCaptureService : Service() {
     val isOfflineSystem = sourceType == "system" && coord?.isOnlineMode == false
     val isOfflineLive = coord?.isOnlineMode == false
     val chunkFrames = when {
-      isOfflineSystem -> 144 // 3.0ms exact @ 48kHz; divides by 1,2,3 and fits WJD2 2x UDP bundling even in pcm16
+      isOfflineSystem -> 240 // 5.0ms exact @ 48kHz; cuts Wi-Fi packet churn 40% while fitting WJD3 & PCM16 under UDP MTU
       isOfflineLive -> 480   // 10ms over LAN/Hotspot mic
       else -> 960            // 20ms Online (~990 B ADPCM fits inside 1 unfragmented cellular UDP packet)
     }

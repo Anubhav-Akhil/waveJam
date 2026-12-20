@@ -242,36 +242,16 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
 
   const int32_t rate = (preferredSampleRate == 44100 || preferredSampleRate == 48000) ? preferredSampleRate : 48000;
 
-  // In ultraLowLatency offline mode, prefer USAGE_GAME first to bypass OEM USAGE_MEDIA Dolby/Dirac effect queues
-  // (+10-18ms hidden latency), trying EXCLUSIVE MMAP before SHARED LOW_LATENCY.
+  // In ultraLowLatency offline mode, use SHARED LOW_LATENCY USAGE_GAME first to bypass OEM deep_buffer/Dolby
+  // queues cleanly without fragile EXCLUSIVE MMAP hardware DMA dropouts.
   AAudioStream* s = nullptr;
   if (ultraLowLatency) {
-    AAudioStream* exGame = openSingleStream(rate, 14, 2, AAUDIO_SHARING_MODE_EXCLUSIVE);
-    if (exGame) {
-      if (gState.lib.getPerformanceMode(exGame) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
-        s = exGame;
+    AAudioStream* shGame = openSingleStream(rate, 14, 2, AAUDIO_SHARING_MODE_SHARED);
+    if (shGame) {
+      if (gState.lib.getPerformanceMode(shGame) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
+        s = shGame;
       } else {
-        gState.lib.closeStream(exGame);
-      }
-    }
-    if (!s) {
-      AAudioStream* shGame = openSingleStream(rate, 14, 2, AAUDIO_SHARING_MODE_SHARED);
-      if (shGame) {
-        if (gState.lib.getPerformanceMode(shGame) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
-          s = shGame;
-        } else {
-          gState.lib.closeStream(shGame);
-        }
-      }
-    }
-    if (!s) {
-      AAudioStream* exMedia = openSingleStream(rate, 1, 2, AAUDIO_SHARING_MODE_EXCLUSIVE);
-      if (exMedia) {
-        if (gState.lib.getPerformanceMode(exMedia) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
-          s = exMedia;
-        } else {
-          gState.lib.closeStream(exMedia);
-        }
+        gState.lib.closeStream(shGame);
       }
     }
   }
@@ -303,7 +283,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   const bool exclusive = (gState.lib.getSharingMode != nullptr) &&
                          (gState.lib.getSharingMode(s) == AAUDIO_SHARING_MODE_EXCLUSIVE);
   const int32_t targetHal = ultraLowLatency
-    ? std::min(cap, std::max<int32_t>(burst * 2, actualRate / 220))
+    ? std::min(cap, std::max<int32_t>(burst * 3, actualRate / 100))
     : std::min(cap, std::max<int32_t>(burst * 2, actualRate / 55));
   gState.lib.setBufferSizeInFrames(s, targetHal);
 
@@ -314,7 +294,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   gState.burstFrames = burst;
   gState.halBufferFrames = std::max(1, gState.lib.getBufferSizeInFrames(s));
   gState.targetLeadFrames = ultraLowLatency
-    ? std::max<int32_t>(burst + 72, gState.sampleRate / 185) // ~5.5-6.5ms ring floor frees ~3.5ms for Wi-Fi packet queue with zero sync shift
+    ? std::max<int32_t>(burst * 2, gState.sampleRate / 100) // ~10ms shared ring headroom prevents JVM scheduling underruns
     : std::max<int32_t>(burst * 2, gState.sampleRate / 65); // ~15ms SPSC ring headroom for Online Anywhere
   gState.smoothedHalMs = (static_cast<double>(gState.halBufferFrames) * 1000.0) / gState.sampleRate;
   gState.smoothedRingMs = ultraLowLatency
@@ -363,7 +343,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeWrite(
       // Stalled audio stream (~500ms) -> signal reopen cleanly
       return JNI_FALSE;
     }
-    timespec req{0, 300000L}; // 0.3ms wakeup feeds 2ms ultra-low blocks smoothly without callback underruns
+    timespec req{0, 500000L}; // 0.5ms wakeup prevents SPSC callback underruns cleanly
     nanosleep(&req, nullptr);
   }
 
@@ -386,7 +366,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeGetDelayMs(JNIEnv* /*env*/, jcl
   const uint64_t w = gState.writeIdx.load(std::memory_order_relaxed);
   const uint64_t ringQueued = (w >= r) ? (w - r) : 0;
   const double instantRingMs = (static_cast<double>(ringQueued) * 1000.0) / gState.sampleRate;
-  const double ringAlpha = gState.ultraLow ? 0.20 : 0.14;
+  const double ringAlpha = 0.14;
   gState.smoothedRingMs = gState.smoothedRingMs * (1.0 - ringAlpha) + instantRingMs * ringAlpha;
 
   const int64_t written = gState.lib.getFramesWritten(s);

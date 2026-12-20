@@ -880,19 +880,19 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(localSrvSrc).toContain('prev2BinaryPayload');
   expect(localSrvSrc).toContain('0x33.toByte()');
   expect(localSrvSrc).toContain('payload.size <= 680');
-  expect(captureSrc).toContain('isOfflineSystem -> 144');
+  expect(captureSrc).toContain('isOfflineSystem -> 240');
   expect(captureSrc).toContain('clockNowMs - chunkDurMs');
   expect(captureSrc).toContain('if (isOfflineSystem) 60.0 else 120.0');
   expect(playerSrc).toContain('offlineArrivalEnvelopeMs');
   expect(playerSrc).toContain('liveQueueFloorMs');
   expect(playerSrc).toContain('offlineTrimFloor');
-  expect(playerSrc).toContain('ULTRA_LOW_BLOCK_FRAMES = 96');
+  expect(playerSrc).toContain('ULTRA_LOW_BLOCK_FRAMES = 192');
   expect(playerSrc).toContain('hostSystemAlignMs');
-  expect(playerSrc).toContain('isOfflineLive -> 10.0');
+  expect(playerSrc).toContain('isOfflineLive -> 32.0');
   expect(playerSrc).toContain('softClipDsp');
   expect(playerSrc).toContain('lastConsumedSeq');
   expect(playerSrc).toContain('concealGap(');
-  expect(aaudioSrc).toContain('gState.sampleRate / 185');
+  expect(aaudioSrc).toContain('gState.sampleRate / 100');
 
   const gradleSrc = fs.readFileSync(path.join(rootDir, 'android/app/build.gradle'), 'utf8');
   const rtcMgrSrc = fs.readFileSync(path.join(androidJava, 'WaveJamRtcManager.kt'), 'utf8');
