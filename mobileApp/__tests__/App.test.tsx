@@ -12,6 +12,7 @@ jest.mock('react-native-safe-area-context', () => ({
 
 import App, { formatBytesMb, pickNextOfflineIndex } from '../App';
 import { CircularSpectrum } from '../src/components/CircularSpectrum';
+import { PlayingBars } from '../src/components/PlayingBars';
 import {
   DownloadIcon,
   FolderMusicIcon,
@@ -1328,6 +1329,255 @@ test('Receiver Sound & Sync Tuning renders interactive Visual EQ Curve, Beat Ali
     WaveJamNative.enableReceiverAudio = origEnableRecv;
     WaveJamNative.setEq = origSetEq;
     WaveJamNative.resyncNow = origResync;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});
+
+test('PlayingBars component renders cleanly in active and paused states', async () => {
+  let trees: ReactTestRenderer.ReactTestRenderer[] = [];
+  await ReactTestRenderer.act(async () => {
+    trees = [
+      ReactTestRenderer.create(<PlayingBars active color="#52b788" size={18} />),
+      ReactTestRenderer.create(<PlayingBars active={false} color="#111111" size={14} />),
+    ];
+  });
+  expect(trees[0].root.findByProps({ testID: 'playing-bars-indicator' })).toBeTruthy();
+  expect(trees[1].root.findByProps({ testID: 'playing-bars-indicator' })).toBeTruthy();
+  await ReactTestRenderer.act(async () => {
+    trees.forEach((t) => t.unmount());
+  });
+});
+
+test('Rich Offline Playlist Drawer supports duration hydration, Playing Bars, search, Swipe-to-Queue, and removal', async () => {
+  const prevAvailable = WaveJamNative.isAvailable;
+  const listeners: Record<string, (p: any) => void> = {};
+  const origAddListener = WaveJamNative.addListener;
+  const origConnect = WaveJamNative.connect;
+  const origGetPref = WaveJamNative.getPref;
+  const origGetVer = WaveJamNative.getAppVersionInfo;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origGetIps = WaveJamNative.getOfflineIps;
+  const origStartDisc = WaveJamNative.startOfflineDiscovery;
+  const origStopDisc = WaveJamNative.stopOfflineDiscovery;
+  const origStartServer = WaveJamNative.startOfflineServer;
+  const origLoadFolder = WaveJamNative.loadSavedOfflineFolder;
+  const origGetDurations = WaveJamNative.getOfflineTrackDurations;
+  const origStartFile = WaveJamNative.startOfflineFileStream;
+  const origStopCapture = WaveJamNative.stopCapture;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.addListener = jest.fn((event, cb) => {
+    listeners[event] = cb;
+    return { remove: () => {} };
+  });
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 67,
+    versionName: '1.0.67',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getOfflineIps = jest.fn().mockResolvedValue([{ name: 'wlan0', address: '192.168.43.1' }]);
+  WaveJamNative.startOfflineDiscovery = jest.fn();
+  WaveJamNative.stopOfflineDiscovery = jest.fn();
+  WaveJamNative.startOfflineServer = jest.fn().mockResolvedValue({
+    port: 3000,
+    ips: [{ name: 'wlan0', address: '192.168.43.1' }],
+  });
+  WaveJamNative.loadSavedOfflineFolder = jest.fn().mockResolvedValue({
+    folderUri: 'content://folder/music',
+    tracks: [
+      { uri: 'content://song/1', name: 'Midnight Drive.mp3' },
+      { uri: 'content://song/2', name: 'Solar Echo.mp3' },
+      { uri: 'content://song/3', name: 'Neon Lights.mp3' },
+    ],
+  });
+  WaveJamNative.getOfflineTrackDurations = jest.fn().mockResolvedValue({
+    'content://song/1': 222,
+    'content://song/2': 185,
+    'content://song/3': 245,
+  });
+  WaveJamNative.startOfflineFileStream = jest.fn().mockImplementation(async (_uri, name) => {
+    listeners['wj:capture']?.({ active: true, muted: false, sourceType: 'file', nowPlaying: name });
+  });
+  WaveJamNative.stopCapture = jest.fn();
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+
+    const pressByText = (text: string) => {
+      const labelNode = tree!.root.findAll((n) => n.props?.children === text)[0];
+      let cur: any = labelNode;
+      while (cur && typeof cur.props?.onPress !== 'function') cur = cur.parent;
+      return cur;
+    };
+
+    await ReactTestRenderer.act(async () => {
+      pressByText('Broadcast').props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      await pressByText('Offline Hotspot / Wi-Fi').props.onPress();
+    });
+    const nameInput = tree!.root.findAll((n) => n.props?.placeholder === 'Enter your name (e.g. Anubhav)')[0];
+    await ReactTestRenderer.act(async () => {
+      nameInput.props.onChangeText('Anubhav');
+    });
+    await ReactTestRenderer.act(async () => {
+      await pressByText('Start Offline Broadcast').props.onPress();
+    });
+
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:hello']?.({ clientId: 'h1' });
+      listeners['wj:room']?.({
+        json: JSON.stringify({
+          type: 'room:joined',
+          role: 'host',
+          room: {
+            code: 'H0T2',
+            title: "Anubhav's Jam",
+            hostName: 'Anubhav',
+            hostId: 'h1',
+            offline: true,
+            targetLatencyMs: 0,
+            masterVolume: 1.0,
+            streamConfig: { active: false, generation: 1, codec: 'adpcm', sampleRate: 48000, channels: 2, sourceType: 'none', nowPlaying: '' },
+            members: [{ id: 'h1', name: 'Anubhav', role: 'host', deviceType: 'mobile' }],
+          },
+        }),
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Open Offline Songs picker and play loaded playlist
+    await ReactTestRenderer.act(async () => {
+      pressByText('Offline Songs').props.onPress();
+    });
+    const playLoadedNode = tree!.root.findAll(
+      (n) => Array.isArray(n.props?.children) && n.props.children.join('').includes('Play Loaded Playlist'),
+    )[0];
+    let playCur: any = playLoadedNode;
+    while (playCur && typeof playCur.props?.onPress !== 'function') playCur = playCur.parent;
+    await ReactTestRenderer.act(async () => {
+      await playCur.props.onPress();
+      listeners['wj:file-progress']?.({
+        title: 'Midnight Drive.mp3',
+        positionSec: 12,
+        durationSec: 222,
+        playing: true,
+      });
+      await Promise.resolve();
+    });
+
+    expect(WaveJamNative.getOfflineTrackDurations).toHaveBeenCalled();
+    expect(tree!.root.findAllByProps({ testID: 'playing-bars-indicator' }).length).toBeGreaterThanOrEqual(1);
+
+    // Open Playlist Drawer from Queue button
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'open-playlist-drawer-btn' }).props.onPress();
+    });
+    expect(tree!.root.findByProps({ testID: 'offline-playlist-drawer' })).toBeTruthy();
+
+    const drawerDump = JSON.stringify(tree!.toJSON());
+    expect(drawerDump).toContain('Midnight Drive.mp3');
+    expect(drawerDump).toContain('Solar Echo.mp3');
+    expect(drawerDump).toContain('Neon Lights.mp3');
+    expect(drawerDump).toContain('3:42');
+    expect(drawerDump).toContain('3:05');
+    expect(drawerDump).toContain('4:05');
+    expect(drawerDump).toContain('10:52');
+
+    // Live search filtering inside drawer
+    const drawerNode = tree!.root.findByProps({ testID: 'offline-playlist-drawer' });
+    const searchInput = tree!.root.findByProps({ testID: 'playlist-search-input' });
+    await ReactTestRenderer.act(async () => {
+      searchInput.props.onChangeText('Solar');
+    });
+    expect(drawerNode.findAll((n) => n.props?.children === 'Solar Echo.mp3').length).toBeGreaterThanOrEqual(1);
+    expect(drawerNode.findAll((n) => n.props?.children === 'Neon Lights.mp3').length).toBe(0);
+
+    await ReactTestRenderer.act(async () => {
+      searchInput.props.onChangeText('');
+    });
+
+    // Swipe right on track index 2 (Neon Lights.mp3) to queue it Play Next
+    const swipeRow = tree!.root.findByProps({ testID: 'playlist-row-gesture-2' });
+    const startEvt = {
+      touchHistory: {
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: 1000,
+        numberActiveTouches: 1,
+        touchBank: [{ touchActive: true, startPageX: 40, startPageY: 200, currentPageX: 40, currentPageY: 200, previousPageX: 40, previousPageY: 200, startTimeStamp: 1000, currentTimeStamp: 1000, previousTimeStamp: 1000 }],
+      },
+      nativeEvent: { locationX: 40, locationY: 200, pageX: 40, pageY: 200, touches: [{ identifier: 1, pageX: 40, pageY: 200 }], changedTouches: [{ identifier: 1, pageX: 40, pageY: 200 }] },
+    };
+    const moveEvt = {
+      touchHistory: {
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: 1025,
+        numberActiveTouches: 1,
+        touchBank: [{ touchActive: true, startPageX: 40, startPageY: 200, currentPageX: 130, currentPageY: 200, previousPageX: 40, previousPageY: 200, startTimeStamp: 1000, currentTimeStamp: 1025, previousTimeStamp: 1000 }],
+      },
+      nativeEvent: { locationX: 130, locationY: 200, pageX: 130, pageY: 200, touches: [{ identifier: 1, pageX: 130, pageY: 200 }], changedTouches: [{ identifier: 1, pageX: 130, pageY: 200 }] },
+    };
+    const endEvt = {
+      touchHistory: {
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: 1045,
+        numberActiveTouches: 0,
+        touchBank: [{ touchActive: false, startPageX: 40, startPageY: 200, currentPageX: 130, currentPageY: 200, previousPageX: 130, previousPageY: 200, startTimeStamp: 1000, currentTimeStamp: 1045, previousTimeStamp: 1025 }],
+      },
+      nativeEvent: { locationX: 130, locationY: 200, pageX: 130, pageY: 200, touches: [], changedTouches: [{ identifier: 1, pageX: 130, pageY: 200 }] },
+    };
+    await ReactTestRenderer.act(async () => {
+      swipeRow.props.onResponderGrant(startEvt);
+      swipeRow.props.onResponderMove(moveEvt);
+      swipeRow.props.onResponderRelease(endEvt);
+    });
+
+    // After queuing Neon Lights.mp3 next, index 1 row is Neon Lights.mp3 and index 2 is Solar Echo.mp3
+    expect(
+      drawerNode
+        .findByProps({ testID: 'playlist-row-gesture-1' })
+        .findAll((n) => n.props?.children === 'Neon Lights.mp3').length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Remove track index 2 (Solar Echo.mp3)
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'remove-track-btn-2' }).props.onPress();
+    });
+    expect(drawerNode.findAll((n) => n.props?.children === 'Solar Echo.mp3').length).toBe(0);
+
+    // Close drawer cleanly
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'close-playlist-drawer' }).props.onPress();
+    });
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.getAppVersionInfo = origGetVer;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getOfflineIps = origGetIps;
+    WaveJamNative.startOfflineDiscovery = origStartDisc;
+    WaveJamNative.stopOfflineDiscovery = origStopDisc;
+    WaveJamNative.startOfflineServer = origStartServer;
+    WaveJamNative.loadSavedOfflineFolder = origLoadFolder;
+    WaveJamNative.getOfflineTrackDurations = origGetDurations;
+    WaveJamNative.startOfflineFileStream = origStartFile;
+    WaveJamNative.stopCapture = origStopCapture;
     await ReactTestRenderer.act(async () => {
       tree?.unmount();
     });

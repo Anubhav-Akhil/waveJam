@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaMetadataRetriever
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -20,6 +21,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.WritableArray
 import com.facebook.react.bridge.WritableMap
@@ -143,6 +145,8 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
           val item = Arguments.createMap()
           item.putString("uri", u.toString())
           item.putString("name", displayName.replace(Regex("\\.[^.]+$"), ""))
+          val durSec = readAudioDurationSec(u)
+          if (durSec > 0.0) item.putDouble("durationSec", durSec)
           arr.pushMap(item)
         }
         promise?.resolve(arr)
@@ -659,6 +663,46 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
         promise.resolve(res)
       }
     }, "WaveJamFolderReload").start()
+  }
+
+  private fun readAudioDurationSec(uri: Uri): Double {
+    val mmr = MediaMetadataRetriever()
+    return try {
+      mmr.setDataSource(reactCtx, uri)
+      val raw = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+      val ms = raw?.toDoubleOrNull() ?: 0.0
+      if (ms > 0.0 && ms.isFinite()) ms / 1000.0 else 0.0
+    } catch (_: Exception) {
+      0.0
+    } finally {
+      try {
+        mmr.release()
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  @ReactMethod
+  fun getOfflineTrackDurations(uris: ReadableArray, promise: Promise) {
+    val targets = ArrayList<String>(uris.size())
+    for (i in 0 until uris.size()) {
+      val s = uris.getString(i)
+      if (!s.isNullOrBlank()) targets.add(s)
+    }
+    if (targets.isEmpty()) {
+      promise.resolve(Arguments.createMap())
+      return
+    }
+    Thread({
+      val map = Arguments.createMap()
+      for (uStr in targets) {
+        val dur = readAudioDurationSec(Uri.parse(uStr))
+        if (dur > 0.0) {
+          map.putDouble(uStr, dur)
+        }
+      }
+      promise.resolve(map)
+    }, "WaveJamTrackDurations").start()
   }
 
   @ReactMethod

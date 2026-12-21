@@ -8,6 +8,7 @@ export type VizMode = 'bars' | 'wave';
 export interface OfflineFileItem {
   uri: string;
   name: string;
+  durationSec?: number;
 }
 
 export interface OfflineIpInfo {

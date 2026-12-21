@@ -20,6 +20,8 @@ import {
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CircularSpectrum } from './src/components/CircularSpectrum';
 import { EqCurveCard } from './src/components/EqCurveCard';
+import { OfflinePlaylistDrawer } from './src/components/OfflinePlaylistDrawer';
+import { PlayingBars } from './src/components/PlayingBars';
 import {
   BackIcon,
   DownloadIcon,
@@ -299,7 +301,9 @@ function WaveJamApp({
   const [shuffleEnabled, setShuffleEnabled] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('all');
   const [songPickerModalOpen, setSongPickerModalOpen] = useState(false);
+  const [playlistDrawerOpen, setPlaylistDrawerOpen] = useState(false);
   const [offlineSongsSelected, setOfflineSongsSelected] = useState(false);
+  const hydratedDurationUrisRef = useRef<Set<string>>(new Set());
   const [fileProgress, setFileProgress] = useState({
     title: '',
     positionSec: 0,
@@ -1132,12 +1136,22 @@ function WaveJamApp({
         }
       }),
       WaveJamNative.addListener('wj:file-progress', (p) => {
+        const liveDur = Number(p.durationSec || 0);
         setFileProgress({
           title: String(p.title || ''),
           positionSec: Number(p.positionSec || 0),
-          durationSec: Number(p.durationSec || 0),
+          durationSec: liveDur,
           playing: Boolean(p.playing),
         });
+        if (liveDur > 0) {
+          const curIdx = offlineTrackIdxRef.current;
+          const curItem = offlinePlaylistRef.current[curIdx];
+          if (curItem && (!curItem.durationSec || Math.abs(curItem.durationSec - liveDur) >= 2)) {
+            setOfflinePlaylist((prev) =>
+              prev.map((item, idx) => (idx === curIdx ? { ...item, durationSec: liveDur } : item)),
+            );
+          }
+        }
         if (p.ended) {
           const list = offlinePlaylistRef.current;
           const nextIdx = pickNextOfflineIndex(
@@ -1302,6 +1316,7 @@ function WaveJamApp({
     setCaptureMuted(false);
     setCaptureSource('none');
     setOfflineSongsSelected(false);
+    setPlaylistDrawerOpen(false);
     setFileProgress({ title: '', positionSec: 0, durationSec: 0, playing: false });
     setAudioUnlocked(false);
     setPlayerMuted(false);
@@ -1614,6 +1629,43 @@ function WaveJamApp({
     }
   };
 
+  useEffect(() => {
+    if (!WaveJamNative.isAvailable || offlinePlaylist.length === 0) return;
+    const missing = offlinePlaylist
+      .filter(
+        (t) =>
+          (!t.durationSec || t.durationSec <= 0) &&
+          !hydratedDurationUrisRef.current.has(t.uri),
+      )
+      .slice(0, 60)
+      .map((t) => t.uri);
+    if (missing.length === 0) return;
+    missing.forEach((u) => hydratedDurationUrisRef.current.add(u));
+    let cancelled = false;
+    WaveJamNative.getOfflineTrackDurations(missing)
+      .then((map) => {
+        if (cancelled || !map) return;
+        const hasValid = Object.values(map).some((v) => Number(v) > 0);
+        if (!hasValid) return;
+        setOfflinePlaylist((prev) => {
+          let changed = false;
+          const next = prev.map((item) => {
+            const d = Number(map[item.uri] || 0);
+            if (d > 0 && item.durationSec !== d) {
+              changed = true;
+              return { ...item, durationSec: d };
+            }
+            return item;
+          });
+          return changed ? next : prev;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [offlinePlaylist]);
+
   const playOfflineTrackAt = async (idx: number, explicitList?: OfflineFileItem[]) => {
     const list = explicitList || offlinePlaylist;
     const item = list[idx];
@@ -1625,6 +1677,46 @@ function WaveJamApp({
       setFileProgress((prev) => ({ ...prev, title: item.name, playing: true }));
     } catch (err: any) {
       showToast(err?.message || 'Unable to play offline song.');
+    }
+  };
+
+  const handleQueueOfflineNext = (fromIdx: number) => {
+    if (fromIdx < 0 || fromIdx >= offlinePlaylist.length) return;
+    const cur = offlineTrackIdx;
+    if (fromIdx === cur) {
+      showToast('Already playing now', 'info');
+      return;
+    }
+    const nextList = [...offlinePlaylist];
+    const [moved] = nextList.splice(fromIdx, 1);
+    const adjustedCur = fromIdx < cur ? Math.max(0, cur - 1) : cur;
+    const insertAt = Math.min(adjustedCur + 1, nextList.length);
+    nextList.splice(insertAt, 0, moved);
+    setOfflinePlaylist(nextList);
+    setOfflineTrackIdx(adjustedCur);
+    showToast(`Queued "${moved.name}" to play next`, 'info');
+  };
+
+  const handleRemoveOfflineTrack = (idx: number) => {
+    if (idx < 0 || idx >= offlinePlaylist.length) return;
+    const nextList = offlinePlaylist.filter((_, i) => i !== idx);
+    setOfflinePlaylist(nextList);
+    if (nextList.length === 0) {
+      setOfflineTrackIdx(0);
+      if (capturing && captureSource === 'file') {
+        WaveJamNative.stopCapture();
+      }
+      setFileProgress({ title: '', positionSec: 0, durationSec: 0, playing: false });
+      return;
+    }
+    if (idx < offlineTrackIdx) {
+      setOfflineTrackIdx(offlineTrackIdx - 1);
+    } else if (idx === offlineTrackIdx) {
+      const nextPlayIdx = Math.min(idx, nextList.length - 1);
+      setOfflineTrackIdx(nextPlayIdx);
+      if (capturing && captureSource === 'file') {
+        playOfflineTrackAt(nextPlayIdx, nextList);
+      }
     }
   };
 
@@ -3139,7 +3231,15 @@ function WaveJamApp({
                   <View style={styles.playerCard}>
                     <View style={styles.playerHeader}>
                       <View style={styles.playerArtBadge}>
-                        <MusicNoteIcon size={20} color="#ffffff" />
+                        {capturing && captureSource === 'file' ? (
+                          <PlayingBars
+                            active={fileProgress.playing && !captureMuted}
+                            color={adaptiveAccent}
+                            size={18}
+                          />
+                        ) : (
+                          <MusicNoteIcon size={20} color="#ffffff" />
+                        )}
                       </View>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={styles.playerTrackTitle} numberOfLines={1}>
@@ -3185,11 +3285,12 @@ function WaveJamApp({
                         </Text>
                       </Pressable>
                       <Pressable
+                        testID="open-playlist-drawer-btn"
                         style={[styles.chipBtn, styles.playerFolderPill, { marginRight: 0 }]}
-                        onPress={handlePickOfflineFolder}
+                        onPress={() => setPlaylistDrawerOpen(true)}
                       >
                         <FolderMusicIcon size={14} color={theme.ink} />
-                        <Text style={styles.chipText}>Folder</Text>
+                        <Text style={styles.chipText}>Queue ({offlinePlaylist.length})</Text>
                       </Pressable>
                       <Pressable
                         style={[styles.chipBtn, { marginRight: 0 }]}
@@ -3209,6 +3310,7 @@ function WaveJamApp({
                           >
                             <Text style={[styles.chipText, idx === offlineTrackIdx && styles.chipTextActive]} numberOfLines={1}>
                               {idx + 1}. {track.name}
+                              {track.durationSec && track.durationSec > 0 ? ` · ${fmtDuration(track.durationSec)}` : ''}
                             </Text>
                           </Pressable>
                         ))}
@@ -3786,6 +3888,13 @@ function WaveJamApp({
                     </View>
                   </Pressable>
                   <Pressable
+                    testID="mini-open-playlist-drawer-btn"
+                    style={styles.miniIconBtn}
+                    onPress={() => setPlaylistDrawerOpen(true)}
+                  >
+                    <FolderMusicIcon size={16} color={theme.ink} />
+                  </Pressable>
+                  <Pressable
                     style={[
                       styles.miniIconBtn,
                       (capturing && captureSource !== 'file' ? captureMuted : !hostFileSpeaker) && styles.mutedIconBg,
@@ -3982,6 +4091,22 @@ function WaveJamApp({
           </View>
         </View>
       </Modal>
+
+      <OfflinePlaylistDrawer
+        visible={playlistDrawerOpen}
+        playlist={offlinePlaylist}
+        currentIdx={offlineTrackIdx}
+        isPlaying={capturing && captureSource === 'file' && fileProgress.playing && !captureMuted}
+        currentDurationSec={fileProgress.durationSec}
+        theme={theme}
+        accentColor={adaptiveAccent}
+        onClose={() => setPlaylistDrawerOpen(false)}
+        onSelectTrack={(idx) => playOfflineTrackAt(idx)}
+        onQueueNext={handleQueueOfflineNext}
+        onRemoveTrack={handleRemoveOfflineTrack}
+        onPickFolder={handlePickOfflineFolder}
+        onPickFiles={handlePickOfflineSongs}
+      />
 
       {/* QR Invite Modal (Online Anywhere only) */}
       <Modal

@@ -237,6 +237,11 @@ export const WaveJamNative = {
     return NativeBridge.loadSavedOfflineFolder();
   },
 
+  async getOfflineTrackDurations(uris: string[]): Promise<Record<string, number>> {
+    if (!NativeBridge?.getOfflineTrackDurations || !uris.length) return {};
+    return NativeBridge.getOfflineTrackDurations(uris);
+  },
+
   async startOfflineFileStream(
     uri: string,
     title: string,
