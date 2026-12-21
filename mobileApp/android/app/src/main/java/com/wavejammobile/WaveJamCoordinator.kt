@@ -618,10 +618,11 @@ class WaveJamCoordinator(
     }
     val snap = externalMediaSnapshot ?: WaveJamNotificationListenerService.latestSnapshot
     val isPlayingOrUnmuted = if (captureSourceType == "file") !filePausedState else !captureMuted
+    val appLabel = snap?.sourceApp
     val subtitle = when (captureSourceType) {
       "file" -> "Offline Song • ${roomTitle ?: roomCode ?: "Jam"}"
       "mic" -> if (captureMuted) "Mic Muted" else "Live Mic"
-      else -> if (snap?.sourceApp?.isNotBlank() == true) "${snap.sourceApp} • Whole Device" else "Whole Device Audio"
+      else -> if (!appLabel.isNullOrBlank()) "$appLabel • Whole Device" else "Whole Device Audio"
     }
     val artBmp = captureArtworkBitmap ?: if (captureSourceType == "system") snap?.artwork else null
     floatingOverlay.showOrUpdate(

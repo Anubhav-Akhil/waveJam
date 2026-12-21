@@ -1,5 +1,6 @@
 package com.wavejammobile
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -157,10 +158,6 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     }
     bubble.addView(bIcon)
     bubble.addView(bText)
-    bubble.setOnClickListener {
-      collapsed = false
-      syncModeVisibility()
-    }
 
     // 2. Expanded Floating Controller Card
     val card = LinearLayout(appContext).apply {
@@ -361,6 +358,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     }
   }
 
+  @SuppressLint("ClickableViewAccessibility")
   private fun makeDragTouchListener(
     targetView: View,
     wm: WindowManager,
@@ -406,6 +404,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     }
   }
 
+  @SuppressLint("ClickableViewAccessibility")
   private fun attachDragHandler(
     targetView: LinearLayout,
     wm: WindowManager,
