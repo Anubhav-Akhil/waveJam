@@ -11,6 +11,16 @@ export function getServerTimeMs() {
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ALLOWED_CODECS = new Set(['auto', 'pcm16', 'adpcm', 'adpcm-eco', 'adpcm-low', 'adpcm-ultra']);
 
+function sanitizeArtworkData(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 24000) return '';
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return '';
+}
+
 function randomBytesPortable(length) {
   const arr = new Uint8Array(length);
   if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
@@ -746,6 +756,7 @@ export class RoomManager {
       channels: msg.channels === 1 ? 1 : 2,
       sourceType: sanitizeText(msg.sourceType, 24, 'system'),
       nowPlaying: sanitizeText(msg.nowPlaying, 96, 'Live Device Audio'),
+      artworkData: sanitizeArtworkData(msg.artworkData),
     };
     if (msg.targetLatencyMs !== undefined) {
       const nextBase = clampNumber(msg.targetLatencyMs, 60, 2000, room.baseTargetLatencyMs || room.targetLatencyMs);
@@ -768,6 +779,7 @@ export class RoomManager {
     if (!room) return;
     room.streamConfig.active = false;
     room.streamConfig.nowPlaying = '';
+    room.streamConfig.artworkData = '';
     this._notifyRoomMutation(room.code);
     this._broadcastToRoom(room, {
       type: 'host:stream-stop',

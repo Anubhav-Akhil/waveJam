@@ -730,14 +730,18 @@ export class SyncPlayerEngine {
     if (this.highShelf) this.highShelf.gain.setTargetAtTime(this.eq.treble, t, 0.02);
   }
 
-  updateMediaSession(title, roomName) {
+  updateMediaSession(title, roomName, artworkData = '') {
     if (!('mediaSession' in navigator)) return;
     try {
-      navigator.mediaSession.metadata = new MediaMetadata({
+      const metaInit = {
         title: title || 'Live Synced Audio',
         artist: roomName ? `WaveJam • ${roomName}` : 'WaveJam Sync',
         album: 'Multi-Device Jam Session',
-      });
+      };
+      if (artworkData && typeof artworkData === 'string' && artworkData.startsWith('data:image/')) {
+        metaInit.artwork = [{ src: artworkData, sizes: '128x128', type: 'image/jpeg' }];
+      }
+      navigator.mediaSession.metadata = new MediaMetadata(metaInit);
       navigator.mediaSession.playbackState = this.enabled ? 'playing' : 'paused';
     } catch {
       // ignore unsupported MediaMetadata quirks

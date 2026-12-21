@@ -6,18 +6,20 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.net.Uri
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Base64
 import androidx.core.app.NotificationManagerCompat
+import java.io.ByteArrayOutputStream
 
 /**
  * Listens to active Android MediaSessions and media transport notifications from external apps
@@ -28,9 +30,11 @@ class WaveJamNotificationListenerService : NotificationListenerService() {
   data class MediaSnapshot(
     val title: String,
     val artist: String,
+    val album: String,
     val sourceApp: String,
     val playing: Boolean,
     val artwork: Bitmap? = null,
+    val artworkUri: String = "",
   ) {
     fun formatNowPlaying(): String {
       return when {
@@ -124,6 +128,26 @@ class WaveJamNotificationListenerService : NotificationListenerService() {
       }
     }
 
+    fun bitmapToCompactDataUri(bmp: Bitmap?, maxDim: Int = 112, quality: Int = 70): String {
+      if (bmp == null || bmp.isRecycled) return ""
+      return try {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return ""
+        val scaled = if (w > maxDim || h > maxDim) {
+          val ratio = maxDim.toFloat() / maxOf(w, h).toFloat()
+          Bitmap.createScaledBitmap(bmp, (w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1), true)
+        } else bmp
+        val baos = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+        val bytes = baos.toByteArray()
+        if (bytes.isEmpty() || bytes.size > 18000) return ""
+        "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+      } catch (_: Exception) {
+        ""
+      }
+    }
+
     private fun downscaleArtwork(bmp: Bitmap?): Bitmap? {
       if (bmp == null || bmp.isRecycled) return null
       val maxDim = 256
@@ -163,6 +187,7 @@ class WaveJamNotificationListenerService : NotificationListenerService() {
             ?: meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
             ?: ""
           ).trim()
+        val album = (meta.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: "").trim()
         val state = try { ctrl.playbackState?.state } catch (_: Exception) { null }
         val isPlaying = state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
         val art = downscaleArtwork(
@@ -170,12 +195,15 @@ class WaveJamNotificationListenerService : NotificationListenerService() {
             ?: meta.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: meta.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
         )
+        val artUri = bitmapToCompactDataUri(art)
         val snap = MediaSnapshot(
           title = title,
           artist = artist,
+          album = album,
           sourceApp = resolveAppLabel(context, ctrl.packageName),
           playing = isPlaying,
           artwork = art,
+          artworkUri = artUri,
         )
         if (isPlaying && !bestPlaying) {
           bestSnap = snap
@@ -329,9 +357,11 @@ class WaveJamNotificationListenerService : NotificationListenerService() {
       return MediaSnapshot(
         title = title,
         artist = artist,
+        album = "",
         sourceApp = resolveAppLabel(this, sbn.packageName),
         playing = true,
         artwork = null,
+        artworkUri = "",
       )
     }
     return null

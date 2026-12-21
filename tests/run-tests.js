@@ -23,6 +23,7 @@ import { ClockSync } from '../public/js/clock-sync.js';
 import { ScheduledAudioEngine, SyncPlayerEngine } from '../public/js/player-engine.js';
 import { AudioVisualizer } from '../public/js/visualizer.js';
 import { createWaveJamServer } from '../server/index.js';
+import { RoomManager } from '../server/rooms.js';
 import { createWaveJamRelayCore, handleWorkerRequest } from '../cloudflare/relay.js';
 import { getLanAddresses } from '../server/network.js';
 import { extractTunnelUrl, sanitizePublicUrl, TunnelManager } from '../server/tunnel.js';
@@ -2158,6 +2159,55 @@ await test('Hi-Fi PCM16 Online transport slices chunks under UDP MTU, routes via
   const rtcSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'rtc-peer.js'), 'utf8');
   assert.match(rtcSrc, /FAST_CHANNEL_LABEL = 'wavejam-audio-fast'/);
   assert.match(rtcSrc, /MAX_PCM_DC_BUFFER_BYTES = 16 \* 1024/);
+});
+
+test('RoomManager forwards valid base64 album artworkData and strips unsafe URIs', () => {
+  const sent = [];
+  const fakeHost = {
+    id: 'host1',
+    sendText: (obj) => sent.push(obj),
+    isOpen: true,
+  };
+  const rm = new RoomManager();
+  rm.registerClient(fakeHost);
+  rm.handleControlMessage(fakeHost, JSON.stringify({
+    type: 'room:create',
+    name: 'Host',
+    roomTitle: 'Art Room',
+    deviceType: 'mobile',
+    codec: 'adpcm',
+    targetLatencyMs: 80,
+  }));
+  const room = rm.rooms.values().next().value;
+  assert.ok(room);
+
+  const validArt = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+  rm.handleControlMessage(fakeHost, JSON.stringify({
+    type: 'host:stream-config',
+    generation: 2,
+    codec: 'adpcm',
+    sampleRate: 48000,
+    channels: 2,
+    sourceType: 'file',
+    nowPlaying: 'Midnight — Artist',
+    artworkData: validArt,
+  }));
+  assert.equal(room.streamConfig.artworkData, validArt);
+
+  rm.handleControlMessage(fakeHost, JSON.stringify({
+    type: 'host:stream-config',
+    generation: 3,
+    codec: 'adpcm',
+    sampleRate: 48000,
+    channels: 2,
+    sourceType: 'file',
+    nowPlaying: 'Midnight — Artist',
+    artworkData: 'javascript:alert(1)',
+  }));
+  assert.equal(room.streamConfig.artworkData, '');
+
+  rm.handleControlMessage(fakeHost, JSON.stringify({ type: 'host:stream-stop' }));
+  assert.equal(room.streamConfig.artworkData, '');
 });
 
 console.log(`\nSummary: ${passed} tests passed.\n`);

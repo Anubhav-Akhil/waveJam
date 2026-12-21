@@ -197,6 +197,7 @@ class WaveJamLocalServer(
     var channels: Int = 2,
     var sourceType: String = "none",
     var nowPlaying: String = "",
+    var artworkData: String = "",
   )
 
   private data class OfflineRoom(
@@ -785,6 +786,8 @@ class WaveJamLocalServer(
       channels = if (msg.optInt("channels", 2) == 1) 1 else 2
       sourceType = sanitizeText(msg.optString("sourceType"), 24, "system")
       nowPlaying = sanitizeText(msg.optString("nowPlaying"), 96, "Offline Audio")
+      val rawArt = msg.optString("artworkData", "").trim()
+      artworkData = if (rawArt.length <= 24000 && rawArt.startsWith("data:image/")) rawArt else ""
     }
     if (msg.has("targetLatencyMs")) {
       val lat = msg.optInt("targetLatencyMs", room.targetLatencyMs).coerceIn(0, 2000)
@@ -808,6 +811,7 @@ class WaveJamLocalServer(
     val room = getHostRoom(conn) ?: return
     room.streamConfig.active = false
     room.streamConfig.nowPlaying = ""
+    room.streamConfig.artworkData = ""
     broadcastToRoom(
       room,
       JSONObject()
@@ -940,6 +944,7 @@ class WaveJamLocalServer(
       .put("channels", sc.channels)
       .put("sourceType", sc.sourceType)
       .put("nowPlaying", sc.nowPlaying)
+      .put("artworkData", sc.artworkData)
 
   private fun serializeRoom(room: OfflineRoom): JSONObject {
     val arr = JSONArray()

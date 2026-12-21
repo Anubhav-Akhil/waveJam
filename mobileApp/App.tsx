@@ -4,6 +4,7 @@ import {
   AppState,
   BackHandler,
   Easing,
+  Image,
   Modal,
   PanResponder,
   Platform,
@@ -287,12 +288,16 @@ function WaveJamApp({
   const [captureSource, setCaptureSource] = useState('none');
   const [mediaListenerEnabled, setMediaListenerEnabled] = useState(false);
   const [mediaAccessModalOpen, setMediaAccessModalOpen] = useState(false);
+  const [floatingOverlayEnabled, setFloatingOverlayEnabled] = useState(false);
+  const [canDrawOverlay, setCanDrawOverlay] = useState(false);
   const [detectedMedia, setDetectedMedia] = useState<{
     title: string;
     artist: string;
+    album?: string;
     sourceApp: string;
     playing: boolean;
     formatted: string;
+    artworkUri?: string;
   } | null>(null);
   const prevOfflineHandlerRef = useRef<() => void>(() => {});
   const nextOfflineHandlerRef = useRef<() => void>(() => {});
@@ -960,17 +965,27 @@ function WaveJamApp({
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [savedUrl, savedHost, savedListener, savedSessionRaw, savedTheme] = await Promise.all([
+      const [savedUrl, savedHost, savedListener, savedSessionRaw, savedTheme, savedOverlay] = await Promise.all([
         WaveJamNative.getPref('wavejam_server_url'),
         WaveJamNative.getPref('wavejam_host_name'),
         WaveJamNative.getPref('wavejam_listener_name'),
         WaveJamNative.getPref('wavejam_active_session'),
         WaveJamNative.getPref('wavejam_theme_mode'),
+        WaveJamNative.getPref('wavejam_floating_overlay'),
       ]);
       if (!mounted) return;
       if (savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'system') {
         setThemeMode(savedTheme);
       }
+      if (savedOverlay === '1') {
+        setFloatingOverlayEnabled(true);
+        WaveJamNative.setFloatingOverlayEnabled(true);
+      }
+      WaveJamNative.canDrawFloatingOverlay()
+        .then((ok) => {
+          if (mounted) setCanDrawOverlay(Boolean(ok));
+        })
+        .catch(() => {});
       const rawClean = savedUrl ? normalizeServerUrl(savedUrl) : '';
       const isLegacyUrl = LEGACY_SERVER_URLS.has(rawClean);
       const cleanUrl = !rawClean || isLegacyUrl ? DEFAULT_SERVER_URL : rawClean;
@@ -1247,11 +1262,18 @@ function WaveJamApp({
         }
         if (active && typeof p.nowPlaying === 'string' && p.nowPlaying) {
           const np = p.nowPlaying;
+          const art = typeof p.artworkData === 'string' ? p.artworkData : undefined;
           setRoom((prev) =>
             prev
               ? {
                   ...prev,
-                  streamConfig: { ...prev.streamConfig, active: true, sourceType: source, nowPlaying: np },
+                  streamConfig: {
+                    ...prev.streamConfig,
+                    active: true,
+                    sourceType: source,
+                    nowPlaying: np,
+                    ...(art !== undefined ? { artworkData: art } : {}),
+                  },
                 }
               : prev,
           );
@@ -1269,9 +1291,11 @@ function WaveJamApp({
           setDetectedMedia({
             title: String(p.title),
             artist: String(p.artist || ''),
+            album: String(p.album || ''),
             sourceApp: String(p.sourceApp || ''),
             playing: Boolean(p.playing),
             formatted: String(p.formatted || p.title),
+            artworkUri: String(p.artworkUri || ''),
           });
         } else {
           setDetectedMedia(null);
@@ -1495,6 +1519,9 @@ function WaveJamApp({
         setDetectedMedia(m?.title ? m : null);
       })
       .catch(() => {});
+    WaveJamNative.canDrawFloatingOverlay()
+      .then((ok) => setCanDrawOverlay(Boolean(ok)))
+      .catch(() => {});
     if (!WaveJamNative.isAvailable || !AppState?.addEventListener) return;
     const sub = AppState.addEventListener('change', (nextState) => {
       const activeNow = nextState === 'active';
@@ -1509,6 +1536,9 @@ function WaveJamApp({
           if (nextEnabled) setMediaAccessModalOpen(false);
           setDetectedMedia(m?.title ? m : null);
         })
+        .catch(() => {});
+      WaveJamNative.canDrawFloatingOverlay()
+        .then((ok) => setCanDrawOverlay(Boolean(ok)))
         .catch(() => {});
       if (!updateInfoRef.current || Date.now() - lastUpdateAttemptRef.current > 5 * 60_000) {
         runSilentUpdateCheck(serverUrlRef.current, false);
@@ -1867,7 +1897,7 @@ function WaveJamApp({
     const missing = offlinePlaylist
       .filter(
         (t) =>
-          (!t.durationSec || t.durationSec <= 0) &&
+          (!t.durationSec || t.durationSec <= 0 || (!t.title && !t.artist && !t.artworkUri)) &&
           !hydratedDurationUrisRef.current.has(t.uri),
       )
       .slice(0, 60)
@@ -1875,18 +1905,38 @@ function WaveJamApp({
     if (missing.length === 0) return;
     missing.forEach((u) => hydratedDurationUrisRef.current.add(u));
     let cancelled = false;
-    WaveJamNative.getOfflineTrackDurations(missing)
+    WaveJamNative.getOfflineTrackMetadata(missing)
       .then((map) => {
         if (cancelled || !map) return;
-        const hasValid = Object.values(map).some((v) => Number(v) > 0);
-        if (!hasValid) return;
+        const entries = Object.values(map);
+        if (!entries.some((m) => m && (Number(m.durationSec) > 0 || m.title || m.artist || m.artworkUri))) return;
         setOfflinePlaylist((prev) => {
           let changed = false;
           const next = prev.map((item) => {
-            const d = Number(map[item.uri] || 0);
-            if (d > 0 && item.durationSec !== d) {
+            const m = map[item.uri];
+            if (!m) return item;
+            const d = Number(m.durationSec || 0);
+            const nextDur = d > 0 ? d : item.durationSec;
+            const nextTitle = m.title || item.title;
+            const nextArtist = m.artist || item.artist;
+            const nextAlbum = m.album || item.album;
+            const nextArt = m.artworkUri || item.artworkUri;
+            if (
+              nextDur !== item.durationSec ||
+              nextTitle !== item.title ||
+              nextArtist !== item.artist ||
+              nextAlbum !== item.album ||
+              nextArt !== item.artworkUri
+            ) {
               changed = true;
-              return { ...item, durationSec: d };
+              return {
+                ...item,
+                durationSec: nextDur,
+                title: nextTitle,
+                artist: nextArtist,
+                album: nextAlbum,
+                artworkUri: nextArt,
+              };
             }
             return item;
           });
@@ -3349,14 +3399,36 @@ function WaveJamApp({
                 </View>
               </View>
 
-              <Text style={styles.trackTitle} numberOfLines={1}>
-                {streamActive ? (room.streamConfig.nowPlaying || 'LIVE DEVICE AUDIO').toUpperCase() : 'NO AUDIO CAPTURING YET'}
-              </Text>
-              <Text style={styles.mutedSm}>
-                {streamActive
-                  ? `${room.streamConfig.codec.toUpperCase()} • ${room.streamConfig.sourceType.toUpperCase()}`
-                  : 'Waiting for host stream'}
-              </Text>
+              {(() => {
+                const activeStageArtUri = streamActive
+                  ? room.streamConfig.artworkData ||
+                    (capturing && captureSource === 'file' ? offlinePlaylist[offlineTrackIdx]?.artworkUri : '') ||
+                    (capturing && captureSource === 'system' ? detectedMedia?.artworkUri : '') ||
+                    ''
+                  : '';
+                return (
+                  <View style={styles.stageTrackRow}>
+                    {Boolean(activeStageArtUri) && (
+                      <Image
+                        testID="stage-album-art"
+                        source={{ uri: activeStageArtUri }}
+                        style={styles.stageAlbumArt}
+                        resizeMode="cover"
+                      />
+                    )}
+                    <View style={{ flex: activeStageArtUri ? 1 : undefined, minWidth: 0, alignItems: activeStageArtUri ? 'flex-start' : 'center' }}>
+                      <Text style={styles.trackTitle} numberOfLines={1}>
+                        {streamActive ? (room.streamConfig.nowPlaying || 'LIVE DEVICE AUDIO').toUpperCase() : 'NO AUDIO CAPTURING YET'}
+                      </Text>
+                      <Text style={styles.mutedSm} numberOfLines={1}>
+                        {streamActive
+                          ? `${room.streamConfig.codec.toUpperCase()} • ${room.streamConfig.sourceType.toUpperCase()}`
+                          : 'Waiting for host stream'}
+                      </Text>
+                    </View>
+                  </View>
+                );
+              })()}
 
               {role !== 'host' && (
                 <View style={styles.transportRow}>
@@ -3596,25 +3668,88 @@ function WaveJamApp({
                   </Pressable>
                 )}
 
+                <Pressable
+                  testID="floating-overlay-toggle"
+                  style={styles.mediaListenerStrip}
+                  onPress={() => {
+                    if (!canDrawOverlay) {
+                      WaveJamNative.openOverlaySettings();
+                      return;
+                    }
+                    const next = !floatingOverlayEnabled;
+                    setFloatingOverlayEnabled(next);
+                    WaveJamNative.setPref('wavejam_floating_overlay', next ? '1' : '0');
+                    WaveJamNative.setFloatingOverlayEnabled(next);
+                  }}
+                >
+                  <View style={styles.mediaListenerIconCircle}>
+                    <PhoneAudioIcon size={16} color={theme.onInk} />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.mediaListenerTitle} numberOfLines={1}>
+                      Floating Mini Controller
+                    </Text>
+                    <Text style={styles.mutedXs} numberOfLines={2}>
+                      {canDrawOverlay
+                        ? floatingOverlayEnabled
+                          ? 'Active • Floats controls over Spotify or YouTube Music while hosting'
+                          : 'Off • Float live Mute, Song & Listener controls over other apps'
+                        : 'Grant Display Over Other Apps to float host controls over Spotify / YT Music'}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.chipBtn,
+                      canDrawOverlay && floatingOverlayEnabled && styles.chipBtnActive,
+                      { marginRight: 0, flexShrink: 0 },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        canDrawOverlay && floatingOverlayEnabled && styles.chipTextActive,
+                      ]}
+                    >
+                      {!canDrawOverlay ? 'Allow' : floatingOverlayEnabled ? 'ON' : 'OFF'}
+                    </Text>
+                  </View>
+                </Pressable>
+
                 {showOfflineSongPlayer && (
                   <View style={styles.playerCard}>
                     <View style={styles.playerHeader}>
                       <View style={styles.playerArtBadge}>
-                        {capturing && captureSource === 'file' ? (
-                          <PlayingBars
-                            active={fileProgress.playing && !captureMuted}
-                            color={adaptiveAccent}
-                            size={18}
+                        {offlinePlaylist[offlineTrackIdx]?.artworkUri ? (
+                          <Image
+                            testID="player-album-art"
+                            source={{ uri: offlinePlaylist[offlineTrackIdx].artworkUri }}
+                            style={styles.playerArtImg}
+                            resizeMode="cover"
                           />
-                        ) : (
+                        ) : null}
+                        {capturing && captureSource === 'file' ? (
+                          <View style={offlinePlaylist[offlineTrackIdx]?.artworkUri ? styles.playerArtBarsOverlay : undefined}>
+                            <PlayingBars
+                              active={fileProgress.playing && !captureMuted}
+                              color={offlinePlaylist[offlineTrackIdx]?.artworkUri ? '#ffffff' : adaptiveAccent}
+                              size={18}
+                            />
+                          </View>
+                        ) : !offlinePlaylist[offlineTrackIdx]?.artworkUri ? (
                           <MusicNoteIcon size={20} color="#ffffff" />
-                        )}
+                        ) : null}
                       </View>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={styles.playerTrackTitle} numberOfLines={1}>
-                          {fileProgress.title || offlinePlaylist[offlineTrackIdx]?.name || 'Offline Song'}
+                          {offlinePlaylist[offlineTrackIdx]?.title ||
+                            fileProgress.title ||
+                            offlinePlaylist[offlineTrackIdx]?.name ||
+                            'Offline Song'}
                         </Text>
                         <Text style={styles.mutedXs} numberOfLines={1}>
+                          {offlinePlaylist[offlineTrackIdx]?.artist
+                            ? `${offlinePlaylist[offlineTrackIdx].artist} • `
+                            : ''}
                           Track {offlinePlaylist.length > 0 ? Math.min(offlineTrackIdx + 1, offlinePlaylist.length) : 1} of{' '}
                           {Math.max(1, offlinePlaylist.length)} •{' '}
                           {repeatMode === 'one' ? 'Repeat 1' : repeatMode === 'all' ? 'Repeat All' : 'No Repeat'}
@@ -5590,6 +5725,21 @@ function createStyles(C: ThemePalette) {
     textShadowRadius: 8,
   },
   eqSlidersStack: { marginTop: 6, gap: 2 },
+  stageTrackRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    maxWidth: '100%',
+  },
+  stageAlbumArt: {
+    width: 44,
+    height: 44,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: C.borderStrong,
+    flexShrink: 0,
+  },
   trackTitle: { fontSize: 16, fontWeight: '700', color: C.ink, letterSpacing: 0.6 },
   transportRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, marginTop: 8 },
   transportBtn: {
@@ -5867,12 +6017,33 @@ function createStyles(C: ThemePalette) {
     gap: 10,
   },
   playerArtBadge: {
+    position: 'relative',
     width: 42,
     height: 42,
     borderRadius: 12,
     backgroundColor: '#141416',
     borderWidth: C.isDark ? 1 : 0,
     borderColor: C.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  playerArtImg: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    width: 42,
+    height: 42,
+  },
+  playerArtBarsOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(0,0,0,0.44)',
     alignItems: 'center',
     justifyContent: 'center',
   },

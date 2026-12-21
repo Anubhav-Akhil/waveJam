@@ -2,6 +2,7 @@ package com.wavejammobile
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -168,11 +169,17 @@ class WaveJamCoordinator(
   @Volatile var isCapturing: Boolean = false
   @Volatile var captureSourceType: String = "none"
   @Volatile var captureNowPlaying: String = ""
+  @Volatile var captureArtworkData: String = ""
+  @Volatile var captureArtworkBitmap: Bitmap? = null
   @Volatile var remoteNowPlaying: String = ""
+  @Volatile var remoteArtworkData: String = ""
   @Volatile var captureMuted: Boolean = false
   @Volatile var filePausedState: Boolean = false
+  @Volatile var floatingOverlayEnabled: Boolean = false
+  @Volatile private var overlayDismissedThisBg: Boolean = false
   @Volatile private var lastConfigGeneration: Int = -1
   @Volatile var externalMediaSnapshot: WaveJamNotificationListenerService.MediaSnapshot? = null
+  private val floatingOverlay by lazy { WaveJamFloatingOverlay(appContext) }
   @Volatile var inputGain: Float = 1.4f
   @Volatile var selectedCodec: String = "adpcm"
   @Volatile var effectiveCodec: String = "adpcm"
@@ -398,6 +405,7 @@ class WaveJamCoordinator(
       }
     }
     onlineListenerIds = list
+    syncFloatingOverlay()
     rtcManager.setSession(role, clientId, true, offlineLocalOnly = !isOnlineMode)
     if (role == "host") {
       if (isOnlineMode) {
@@ -573,11 +581,57 @@ class WaveJamCoordinator(
     isUiForeground = foreground
     clockSync.backgroundIdleMode = !foreground
     p2pClockSync.backgroundIdleMode = !foreground
+    if (foreground) {
+      overlayDismissedThisBg = false
+      floatingOverlay.hide()
+    } else {
+      syncFloatingOverlay()
+    }
     if (foreground && isOnlineMode && ws != null) {
       acquireRoomWifiLock()
     } else if (!foreground && roomCode == null && !isCapturing && !player.isEnabled()) {
       releaseRoomKeepAlive()
     }
+  }
+
+  fun setFloatingOverlayEnabled(enabled: Boolean) {
+    floatingOverlayEnabled = enabled
+    if (!enabled) {
+      overlayDismissedThisBg = false
+      floatingOverlay.hide()
+    } else {
+      overlayDismissedThisBg = false
+      syncFloatingOverlay()
+    }
+  }
+
+  fun dismissOverlayForBackground() {
+    overlayDismissedThisBg = true
+    floatingOverlay.hide()
+  }
+
+  fun syncFloatingOverlay() {
+    val activeNow = isCapturing && role == "host"
+    if (!floatingOverlayEnabled || overlayDismissedThisBg || isUiForeground || !activeNow) {
+      floatingOverlay.hide()
+      return
+    }
+    val snap = externalMediaSnapshot ?: WaveJamNotificationListenerService.latestSnapshot
+    val isPlayingOrUnmuted = if (captureSourceType == "file") !filePausedState else !captureMuted
+    val subtitle = when (captureSourceType) {
+      "file" -> "Offline Song • ${roomTitle ?: roomCode ?: "Jam"}"
+      "mic" -> if (captureMuted) "Mic Muted" else "Live Mic"
+      else -> if (snap?.sourceApp?.isNotBlank() == true) "${snap.sourceApp} • Whole Device" else "Whole Device Audio"
+    }
+    val artBmp = captureArtworkBitmap ?: if (captureSourceType == "system") snap?.artwork else null
+    floatingOverlay.showOrUpdate(
+      title = captureNowPlaying.ifBlank { "waveJam Live" },
+      subtitle = subtitle,
+      sourceType = captureSourceType,
+      isPlayingOrUnmuted = isPlayingOrUnmuted,
+      listenerCount = onlineListenerIds.size,
+      artwork = artBmp,
+    )
   }
 
   fun connect(serverUrl: String) {
@@ -1276,6 +1330,8 @@ class WaveJamCoordinator(
     filePausedState = false
     captureSourceType = sourceType
     var effectiveTitle = title
+    var artData = ""
+    var artBmp: Bitmap? = null
     if (sourceType == "system") {
       WaveJamNotificationListenerService.refreshNow(appContext)
       val snap = externalMediaSnapshot ?: WaveJamNotificationListenerService.latestSnapshot
@@ -1283,9 +1339,13 @@ class WaveJamCoordinator(
         externalMediaSnapshot = snap
         val formatted = snap.formatNowPlaying()
         if (formatted.isNotBlank()) effectiveTitle = formatted
+        artData = snap.artworkUri
+        artBmp = snap.artwork
       }
     }
     captureNowPlaying = effectiveTitle
+    captureArtworkData = artData
+    captureArtworkBitmap = artBmp
     player.offlineDirectSync = !isOnlineMode
     player.offlineSourceType = sourceType
     if (sourceType == "file") {
@@ -1298,11 +1358,13 @@ class WaveJamCoordinator(
     }
     broadcastStreamConfig(srcSampleRate)
     refreshCaptureServiceMedia()
+    syncFloatingOverlay()
     emitEvent("wj:capture", mapOf(
       "active" to true,
       "muted" to false,
       "sourceType" to sourceType,
       "nowPlaying" to effectiveTitle,
+      "artworkData" to artData,
     ))
   }
 
@@ -1313,6 +1375,9 @@ class WaveJamCoordinator(
     filePausedState = false
     captureSourceType = "none"
     captureNowPlaying = ""
+    captureArtworkData = ""
+    captureArtworkBitmap = null
+    floatingOverlay.hide()
     if (wasFile && role == "host" && player.isEnabled()) {
       player.disable()
     }
@@ -1322,8 +1387,34 @@ class WaveJamCoordinator(
       "muted" to false,
       "sourceType" to "none",
       "nowPlaying" to "",
+      "artworkData" to "",
       "reason" to reason,
     ))
+  }
+
+  fun onFileTrackMetaExtracted(title: String, artist: String, artBmp: Bitmap?, artData: String) {
+    if (!isCapturing || captureSourceType != "file") return
+    var nextNp = captureNowPlaying
+    if (title.isNotBlank() && artist.isNotBlank()) {
+      nextNp = "$title — $artist"
+    } else if (title.isNotBlank()) {
+      nextNp = title
+    }
+    val changed = nextNp != captureNowPlaying || artData != captureArtworkData
+    captureArtworkBitmap = artBmp
+    if (artData.isNotEmpty()) captureArtworkData = artData
+    if (nextNp.isNotBlank()) captureNowPlaying = nextNp
+    if (changed) {
+      broadcastStreamConfig(48000)
+      emitEvent("wj:capture", mapOf(
+        "active" to true,
+        "muted" to captureMuted,
+        "sourceType" to "file",
+        "nowPlaying" to captureNowPlaying,
+        "artworkData" to captureArtworkData,
+      ))
+    }
+    syncFloatingOverlay()
   }
 
   fun onExternalMediaChanged(snapshot: WaveJamNotificationListenerService.MediaSnapshot) {
@@ -1332,24 +1423,31 @@ class WaveJamCoordinator(
     emitEvent("wj:media-metadata", mapOf(
       "title" to snapshot.title,
       "artist" to snapshot.artist,
+      "album" to snapshot.album,
       "sourceApp" to snapshot.sourceApp,
       "playing" to snapshot.playing,
       "formatted" to formatted,
+      "artworkUri" to snapshot.artworkUri,
       "enabled" to WaveJamNotificationListenerService.isNotificationAccessEnabled(appContext),
     ))
     if (isCapturing && captureSourceType == "system") {
       val nextNp = formatted.ifBlank { "Phone Device Audio" }
-      if (nextNp != captureNowPlaying) {
+      val nextArt = snapshot.artworkUri
+      captureArtworkBitmap = snapshot.artwork
+      if (nextNp != captureNowPlaying || nextArt != captureArtworkData) {
         captureNowPlaying = nextNp
+        captureArtworkData = nextArt
         broadcastStreamConfig(48000)
         emitEvent("wj:capture", mapOf(
           "active" to true,
           "muted" to captureMuted,
           "sourceType" to "system",
           "nowPlaying" to nextNp,
+          "artworkData" to nextArt,
         ))
       }
       refreshCaptureServiceMedia()
+      syncFloatingOverlay()
     }
   }
 
@@ -1358,21 +1456,27 @@ class WaveJamCoordinator(
     emitEvent("wj:media-metadata", mapOf(
       "title" to "",
       "artist" to "",
+      "album" to "",
       "sourceApp" to "",
       "playing" to false,
       "formatted" to "",
+      "artworkUri" to "",
       "enabled" to WaveJamNotificationListenerService.isNotificationAccessEnabled(appContext),
     ))
-    if (isCapturing && captureSourceType == "system" && captureNowPlaying != "Phone Device Audio") {
+    if (isCapturing && captureSourceType == "system" && (captureNowPlaying != "Phone Device Audio" || captureArtworkData.isNotEmpty())) {
       captureNowPlaying = "Phone Device Audio"
+      captureArtworkData = ""
+      captureArtworkBitmap = null
       broadcastStreamConfig(48000)
       emitEvent("wj:capture", mapOf(
         "active" to true,
         "muted" to captureMuted,
         "sourceType" to "system",
         "nowPlaying" to "Phone Device Audio",
+        "artworkData" to "",
       ))
       refreshCaptureServiceMedia()
+      syncFloatingOverlay()
     }
   }
 
@@ -1384,11 +1488,13 @@ class WaveJamCoordinator(
           filePausedState = nextPaused
           WaveJamCaptureService.activeInstance?.setFilePaused(nextPaused)
           refreshCaptureServiceMedia()
+          syncFloatingOverlay()
           emitEvent("wj:media-action", mapOf("action" to "toggle-file-pause", "paused" to nextPaused))
         } else if (isCapturing) {
           val nextMuted = !captureMuted
           captureMuted = nextMuted
           refreshCaptureServiceMedia()
+          syncFloatingOverlay()
           emitEvent("wj:capture", mapOf(
             "active" to true,
             "muted" to nextMuted,
@@ -1437,6 +1543,7 @@ class WaveJamCoordinator(
       .put("channels", p.channels)
       .put("sourceType", captureSourceType)
       .put("nowPlaying", captureNowPlaying)
+      .put("artworkData", captureArtworkData)
       .put("targetLatencyMs", targetLatencyMs)
     sendJson(msg)
   }

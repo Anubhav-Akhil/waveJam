@@ -9,6 +9,10 @@ export interface OfflineFileItem {
   uri: string;
   name: string;
   durationSec?: number;
+  title?: string;
+  artist?: string;
+  album?: string;
+  artworkUri?: string;
 }
 
 export interface OfflineIpInfo {
@@ -55,6 +59,7 @@ export interface StreamConfig {
   channels: number;
   sourceType: string;
   nowPlaying: string;
+  artworkData?: string;
 }
 
 export interface RoomState {

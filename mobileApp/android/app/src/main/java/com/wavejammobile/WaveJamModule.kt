@@ -144,9 +144,15 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
           }
           val item = Arguments.createMap()
           item.putString("uri", u.toString())
-          item.putString("name", displayName.replace(Regex("\\.[^.]+$"), ""))
-          val durSec = readAudioDurationSec(u)
-          if (durSec > 0.0) item.putDouble("durationSec", durSec)
+          val meta = readAudioMetaMap(u)
+          val id3Title = meta.title
+          val fallbackName = displayName.replace(Regex("\\.[^.]+$"), "")
+          item.putString("name", fallbackName)
+          if (id3Title.isNotEmpty()) item.putString("title", id3Title)
+          if (meta.artist.isNotEmpty()) item.putString("artist", meta.artist)
+          if (meta.album.isNotEmpty()) item.putString("album", meta.album)
+          if (meta.artworkUri.isNotEmpty()) item.putString("artworkUri", meta.artworkUri)
+          if (meta.durationSec > 0.0) item.putDouble("durationSec", meta.durationSec)
           arr.pushMap(item)
         }
         promise?.resolve(arr)
@@ -427,6 +433,7 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   fun setCaptureMuted(muted: Boolean) {
     coordinator.captureMuted = muted
     coordinator.refreshCaptureServiceMedia()
+    coordinator.syncFloatingOverlay()
     emitToJs("wj:capture", mapOf(
       "active" to coordinator.isCapturing,
       "muted" to muted,
@@ -513,6 +520,26 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   }
 
   @ReactMethod
+  fun canDrawFloatingOverlay(promise: Promise) {
+    promise.resolve(WaveJamFloatingOverlay.canDrawOverlays(reactCtx))
+  }
+
+  @ReactMethod
+  fun openOverlaySettings(promise: Promise) {
+    val activity = reactCtx.currentActivity
+    if (activity == null) {
+      promise.resolve(false)
+      return
+    }
+    promise.resolve(WaveJamFloatingOverlay.openOverlayPermissionSettings(activity))
+  }
+
+  @ReactMethod
+  fun setFloatingOverlayEnabled(enabled: Boolean) {
+    coordinator.setFloatingOverlayEnabled(enabled)
+  }
+
+  @ReactMethod
   fun getDetectedMediaMetadata(promise: Promise) {
     val enabled = WaveJamNotificationListenerService.isNotificationAccessEnabled(reactCtx)
     if (enabled) {
@@ -523,9 +550,11 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
     map.putBoolean("enabled", enabled)
     map.putString("title", snap?.title ?: "")
     map.putString("artist", snap?.artist ?: "")
+    map.putString("album", snap?.album ?: "")
     map.putString("sourceApp", snap?.sourceApp ?: "")
     map.putBoolean("playing", snap?.playing ?: false)
     map.putString("formatted", snap?.formatNowPlaying() ?: "")
+    map.putString("artworkUri", snap?.artworkUri ?: "")
     promise.resolve(map)
   }
 
@@ -711,15 +740,41 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
     }, "WaveJamFolderReload").start()
   }
 
-  private fun readAudioDurationSec(uri: Uri): Double {
+  private data class AudioTrackMeta(
+    val durationSec: Double,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val artworkUri: String,
+  )
+
+  private fun readAudioMetaMap(uri: Uri): AudioTrackMeta {
     val mmr = MediaMetadataRetriever()
     return try {
       mmr.setDataSource(reactCtx, uri)
-      val raw = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-      val ms = raw?.toDoubleOrNull() ?: 0.0
-      if (ms > 0.0 && ms.isFinite()) ms / 1000.0 else 0.0
+      val rawDur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+      val ms = rawDur?.toDoubleOrNull() ?: 0.0
+      val durSec = if (ms > 0.0 && ms.isFinite()) ms / 1000.0 else 0.0
+      val title = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim().orEmpty()
+      val artist = (
+        mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+          ?: mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+          ?: ""
+        ).trim()
+      val album = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim().orEmpty()
+      var artUri = ""
+      val artBytes = mmr.embeddedPicture
+      if (artBytes != null && artBytes.isNotEmpty()) {
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+        val decoded = android.graphics.BitmapFactory.decodeByteArray(artBytes, 0, artBytes.size, opts)
+        if (decoded != null) {
+          artUri = WaveJamNotificationListenerService.bitmapToCompactDataUri(decoded, maxDim = 112, quality = 68)
+          if (!decoded.isRecycled) decoded.recycle()
+        }
+      }
+      AudioTrackMeta(durSec, title, artist, album, artUri)
     } catch (_: Exception) {
-      0.0
+      AudioTrackMeta(0.0, "", "", "", "")
     } finally {
       try {
         mmr.release()
@@ -727,6 +782,8 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
       }
     }
   }
+
+  private fun readAudioDurationSec(uri: Uri): Double = readAudioMetaMap(uri).durationSec
 
   @ReactMethod
   fun getOfflineTrackDurations(uris: ReadableArray, promise: Promise) {
@@ -749,6 +806,35 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
       }
       promise.resolve(map)
     }, "WaveJamTrackDurations").start()
+  }
+
+  @ReactMethod
+  fun getOfflineTrackMetadata(uris: ReadableArray, promise: Promise) {
+    val targets = ArrayList<String>(uris.size())
+    for (i in 0 until uris.size()) {
+      val s = uris.getString(i)
+      if (!s.isNullOrBlank()) targets.add(s)
+    }
+    if (targets.isEmpty()) {
+      promise.resolve(Arguments.createMap())
+      return
+    }
+    Thread({
+      val map = Arguments.createMap()
+      for (uStr in targets) {
+        val meta = readAudioMetaMap(Uri.parse(uStr))
+        if (meta.durationSec > 0.0 || meta.title.isNotEmpty() || meta.artist.isNotEmpty() || meta.artworkUri.isNotEmpty()) {
+          val entry = Arguments.createMap()
+          if (meta.durationSec > 0.0) entry.putDouble("durationSec", meta.durationSec)
+          if (meta.title.isNotEmpty()) entry.putString("title", meta.title)
+          if (meta.artist.isNotEmpty()) entry.putString("artist", meta.artist)
+          if (meta.album.isNotEmpty()) entry.putString("album", meta.album)
+          if (meta.artworkUri.isNotEmpty()) entry.putString("artworkUri", meta.artworkUri)
+          map.putMap(uStr, entry)
+        }
+      }
+      promise.resolve(map)
+    }, "WaveJamTrackMeta").start()
   }
 
   @ReactMethod

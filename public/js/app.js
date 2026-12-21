@@ -492,7 +492,7 @@ function handleServerMessage(msg) {
         showStatus('trackChanged', { pill: nextNp, msg: nextNp, sub: 'Now playing' });
       }
       playerEngine.setTargetLatency(msg.targetLatencyMs);
-      playerEngine.updateMediaSession(msg.streamConfig?.nowPlaying, state.room?.title);
+      playerEngine.updateMediaSession(msg.streamConfig?.nowPlaying, state.room?.title, msg.streamConfig?.artworkData);
       updateNowPlayingUI();
       break;
     }
@@ -967,6 +967,19 @@ function updateNowPlayingUI() {
   const effectiveLabel = profile ? profile.label : 'ADPCM 398k';
 
   $('livePulse').classList.toggle('spinning', active && !captureMuted);
+  const artworkEl = document.querySelector('#livePulse .scallop-artwork');
+  if (artworkEl) {
+    const safeArt = active && typeof cfg?.artworkData === 'string' && cfg.artworkData.startsWith('data:image/')
+      ? cfg.artworkData
+      : '';
+    if (safeArt) {
+      artworkEl.style.backgroundImage = `url("${safeArt}")`;
+      artworkEl.style.backgroundSize = 'cover';
+      artworkEl.style.backgroundPosition = 'center';
+    } else {
+      artworkEl.style.backgroundImage = '';
+    }
+  }
   $('streamStatusLabel').textContent = active
     ? `${effectiveLabel} • ${cfg.sourceType?.toUpperCase() || 'LIVE'}${captureMuted ? ' • MUTED' : ''}`
     : 'Waiting for host stream';
@@ -1357,7 +1370,7 @@ async function setHostMonitor(enabled, { scroll = false } = {}) {
 async function unlockPlayerAudio() {
   await playerEngine.enable();
   playerEngine.setTargetLatency(state.room?.targetLatencyMs || 120);
-  playerEngine.updateMediaSession(state.room?.streamConfig?.nowPlaying, state.room?.title);
+  playerEngine.updateMediaSession(state.room?.streamConfig?.nowPlaying, state.room?.title, state.room?.streamConfig?.artworkData);
   visualizer.setAnalyser(playerEngine.getAnalyserNode());
   $('unlockGate').classList.add('hidden');
   $('playerControls').classList.remove('hidden');

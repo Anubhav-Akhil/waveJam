@@ -242,6 +242,25 @@ export const WaveJamNative = {
     return NativeBridge.getOfflineTrackDurations(uris);
   },
 
+  async getOfflineTrackMetadata(
+    uris: string[],
+  ): Promise<
+    Record<
+      string,
+      { durationSec?: number; title?: string; artist?: string; album?: string; artworkUri?: string }
+    >
+  > {
+    if (NativeBridge?.getOfflineTrackMetadata && uris.length) {
+      return NativeBridge.getOfflineTrackMetadata(uris);
+    }
+    const durs = await this.getOfflineTrackDurations(uris);
+    const out: Record<string, { durationSec?: number }> = {};
+    for (const [k, v] of Object.entries(durs || {})) {
+      if (Number(v) > 0) out[k] = { durationSec: Number(v) };
+    }
+    return out;
+  },
+
   async isMediaListenerEnabled(): Promise<boolean> {
     if (!NativeBridge?.isMediaListenerEnabled) return false;
     return Boolean(await NativeBridge.isMediaListenerEnabled());
@@ -257,16 +276,32 @@ export const WaveJamNative = {
     return Boolean(await NativeBridge.openAppInfoSettings());
   },
 
+  async canDrawFloatingOverlay(): Promise<boolean> {
+    if (!NativeBridge?.canDrawFloatingOverlay) return false;
+    return Boolean(await NativeBridge.canDrawFloatingOverlay());
+  },
+
+  async openOverlaySettings(): Promise<boolean> {
+    if (!NativeBridge?.openOverlaySettings) return false;
+    return Boolean(await NativeBridge.openOverlaySettings());
+  },
+
+  setFloatingOverlayEnabled(enabled: boolean) {
+    NativeBridge?.setFloatingOverlayEnabled?.(enabled);
+  },
+
   async getDetectedMediaMetadata(): Promise<{
     enabled: boolean;
     title: string;
     artist: string;
+    album?: string;
     sourceApp: string;
     playing: boolean;
     formatted: string;
+    artworkUri?: string;
   }> {
     if (!NativeBridge?.getDetectedMediaMetadata) {
-      return { enabled: false, title: '', artist: '', sourceApp: '', playing: false, formatted: '' };
+      return { enabled: false, title: '', artist: '', album: '', sourceApp: '', playing: false, formatted: '', artworkUri: '' };
     }
     return NativeBridge.getDetectedMediaMetadata();
   },

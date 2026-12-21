@@ -1018,6 +1018,8 @@ class WaveJamCaptureService : Service() {
           if (metaTitle.isNotEmpty()) fileTrackTitle = metaTitle
           fileTrackArtist = metaArtist
           fileTrackArt = artBmp
+          val compactData = WaveJamNotificationListenerService.bitmapToCompactDataUri(artBmp, maxDim = 112, quality = 68)
+          WaveJamCoordinator.shared?.onFileTrackMetaExtracted(metaTitle, metaArtist, artBmp, compactData)
           refreshMediaFromCoordinator(force = true)
         }
       } catch (_: Exception) {

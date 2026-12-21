@@ -1888,3 +1888,234 @@ test('Whole-device media listener detection and Lock-Screen media actions sync H
     });
   }
 });
+
+test('Album Art & ID3 metadata extraction and Floating Mini Controller Overlay work cleanly on Host', async () => {
+  const prevAvailable = WaveJamNative.isAvailable;
+  const listeners: Record<string, (p: any) => void> = {};
+  const origAddListener = WaveJamNative.addListener;
+  const origConnect = WaveJamNative.connect;
+  const origGetPref = WaveJamNative.getPref;
+  const origSetPref = WaveJamNative.setPref;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const origStartServer = WaveJamNative.startOfflineServer;
+  const origLoadFolder = WaveJamNative.loadSavedOfflineFolder;
+  const origGetMeta = WaveJamNative.getOfflineTrackMetadata;
+  const origCanDraw = WaveJamNative.canDrawFloatingOverlay;
+  const origOpenOverlay = WaveJamNative.openOverlaySettings;
+  const origSetOverlay = WaveJamNative.setFloatingOverlayEnabled;
+  const origStartFile = WaveJamNative.startOfflineFileStream;
+
+  const sampleArt = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+  let overlayPerm = false;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.addListener = jest.fn((ev, cb) => {
+    listeners[ev] = cb;
+    return { remove: () => {} };
+  });
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
+  WaveJamNative.setPref = jest.fn();
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 72,
+    versionName: '1.0.72',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.startOfflineServer = jest.fn().mockResolvedValue({
+    port: 3000,
+    ips: [{ name: 'wlan0', address: '192.168.43.1' }],
+  });
+  WaveJamNative.loadSavedOfflineFolder = jest.fn().mockResolvedValue({
+    folderUri: 'content://folder/music',
+    tracks: [{ uri: 'content://song/1', name: 'track_01' }],
+  });
+  WaveJamNative.getOfflineTrackMetadata = jest.fn().mockResolvedValue({
+    'content://song/1': {
+      durationSec: 215,
+      title: 'Midnight Horizon',
+      artist: 'Nova Pulse',
+      album: 'Afterglow EP',
+      artworkUri: sampleArt,
+    },
+  });
+  WaveJamNative.canDrawFloatingOverlay = jest.fn().mockImplementation(async () => overlayPerm);
+  WaveJamNative.openOverlaySettings = jest.fn().mockResolvedValue(true);
+  WaveJamNative.setFloatingOverlayEnabled = jest.fn();
+  WaveJamNative.startOfflineFileStream = jest.fn().mockImplementation(async () => {
+    listeners['wj:capture']?.({
+      active: true,
+      muted: false,
+      sourceType: 'file',
+      nowPlaying: 'Midnight Horizon — Nova Pulse',
+      artworkData: sampleArt,
+    });
+    return true;
+  });
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+
+    const pressByText = (text: string) => {
+      const labelNode = tree!.root.findAll((n) => n.props?.children === text)[0];
+      let cur: any = labelNode;
+      while (cur && typeof cur.props?.onPress !== 'function') cur = cur.parent;
+      return cur;
+    };
+
+    await ReactTestRenderer.act(async () => {
+      pressByText('Broadcast').props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      await pressByText('Offline Hotspot / Wi-Fi').props.onPress();
+    });
+    const nameInput = tree!.root.findAll((n) => n.props?.placeholder === 'Enter your name (e.g. Anubhav)')[0];
+    await ReactTestRenderer.act(async () => {
+      nameInput.props.onChangeText('Anubhav');
+    });
+    await ReactTestRenderer.act(async () => {
+      await pressByText('Start Offline Broadcast').props.onPress();
+    });
+
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:hello']?.({ clientId: 'h1' });
+      listeners['wj:room']?.({
+        json: JSON.stringify({
+          type: 'room:joined',
+          role: 'host',
+          room: {
+            code: 'ART72',
+            title: "Anubhav's Jam",
+            hostName: 'Anubhav',
+            hostId: 'h1',
+            offline: true,
+            targetLatencyMs: 0,
+            masterVolume: 1.0,
+            streamConfig: { active: false, generation: 1, codec: 'adpcm', sampleRate: 48000, channels: 2, sourceType: 'none', nowPlaying: '' },
+            members: [{ id: 'h1', name: 'Anubhav', role: 'host', deviceType: 'mobile' }],
+          },
+        }),
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Tapping Floating Mini Controller without permission opens Android Overlay Settings
+    const overlayBtn = tree!.root.findByProps({ testID: 'floating-overlay-toggle' });
+    await ReactTestRenderer.act(async () => {
+      overlayBtn.props.onPress();
+    });
+    expect(WaveJamNative.openOverlaySettings).toHaveBeenCalled();
+
+    // Grant permission, return to Host Studio (or re-trigger canDrawFloatingOverlay) -> toggle turns ON
+    overlayPerm = true;
+    await ReactTestRenderer.act(async () => {
+      tree!.unmount();
+    });
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+    await ReactTestRenderer.act(async () => {
+      pressByText('Broadcast').props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      await pressByText('Offline Hotspot / Wi-Fi').props.onPress();
+    });
+    const nameInput2 = tree!.root.findAll((n) => n.props?.placeholder === 'Enter your name (e.g. Anubhav)')[0];
+    await ReactTestRenderer.act(async () => {
+      nameInput2.props.onChangeText('Anubhav');
+    });
+    await ReactTestRenderer.act(async () => {
+      await pressByText('Start Offline Broadcast').props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:hello']?.({ clientId: 'h1' });
+      listeners['wj:room']?.({
+        json: JSON.stringify({
+          type: 'room:joined',
+          role: 'host',
+          room: {
+            code: 'ART72',
+            title: "Anubhav's Jam",
+            hostName: 'Anubhav',
+            hostId: 'h1',
+            offline: true,
+            targetLatencyMs: 0,
+            masterVolume: 1.0,
+            streamConfig: { active: false, generation: 1, codec: 'adpcm', sampleRate: 48000, channels: 2, sourceType: 'none', nowPlaying: '' },
+            members: [{ id: 'h1', name: 'Anubhav', role: 'host', deviceType: 'mobile' }],
+          },
+        }),
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'floating-overlay-toggle' }).props.onPress();
+    });
+    expect(WaveJamNative.setFloatingOverlayEnabled).toHaveBeenCalledWith(true);
+    expect(WaveJamNative.setPref).toHaveBeenCalledWith('wavejam_floating_overlay', '1');
+
+    // Play Offline Song with ID3 metadata & Album Art
+    await ReactTestRenderer.act(async () => {
+      pressByText('Offline Songs').props.onPress();
+    });
+    const playLoadedNode = tree!.root.findAll(
+      (n) => Array.isArray(n.props?.children) && n.props.children.join('').includes('Play Loaded Playlist'),
+    )[0];
+    let playCur: any = playLoadedNode;
+    while (playCur && typeof playCur.props?.onPress !== 'function') playCur = playCur.parent;
+    await ReactTestRenderer.act(async () => {
+      await playCur.props.onPress();
+      await Promise.resolve();
+    });
+
+    expect(WaveJamNative.getOfflineTrackMetadata).toHaveBeenCalled();
+    expect(tree!.root.findByProps({ testID: 'stage-album-art' }).props.source).toEqual({ uri: sampleArt });
+    expect(tree!.root.findByProps({ testID: 'player-album-art' }).props.source).toEqual({ uri: sampleArt });
+    const dump = JSON.stringify(tree!.toJSON());
+    expect(dump).toContain('Midnight Horizon');
+    expect(dump).toContain('Nova Pulse');
+
+    // Open Queue Drawer and confirm ID3 Artist/Album & Search by Artist work cleanly
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'open-playlist-drawer-btn' }).props.onPress();
+    });
+    const searchInput = tree!.root.findByProps({ testID: 'playlist-search-input' });
+    await ReactTestRenderer.act(async () => {
+      searchInput.props.onChangeText('Nova');
+    });
+    const drawerNode = tree!.root.findByProps({ testID: 'offline-playlist-drawer' });
+    expect(drawerNode.findAll((n) => n.props?.children === 'Midnight Horizon').length).toBeGreaterThanOrEqual(1);
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.setPref = origSetPref;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
+    WaveJamNative.startOfflineServer = origStartServer;
+    WaveJamNative.loadSavedOfflineFolder = origLoadFolder;
+    WaveJamNative.getOfflineTrackMetadata = origGetMeta;
+    WaveJamNative.canDrawFloatingOverlay = origCanDraw;
+    WaveJamNative.openOverlaySettings = origOpenOverlay;
+    WaveJamNative.setFloatingOverlayEnabled = origSetOverlay;
+    WaveJamNative.startOfflineFileStream = origStartFile;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});

@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Animated,
+  Image,
   Modal,
   PanResponder,
   Pressable,
@@ -133,11 +134,24 @@ function PlaylistTrackRow({
               { backgroundColor: isCurrent ? accentColor : theme.surfaceMuted },
             ]}
           >
+            {item.artworkUri ? (
+              <Image
+                source={{ uri: item.artworkUri }}
+                style={styles.rowArtwork}
+                resizeMode="cover"
+              />
+            ) : null}
             {isCurrent ? (
-              <PlayingBars active={isPlaying} color={theme.isDark ? '#0a0b0e' : '#ffffff'} size={14} />
-            ) : (
+              <View style={item.artworkUri ? styles.artworkPlayingOverlay : undefined}>
+                <PlayingBars
+                  active={isPlaying}
+                  color={item.artworkUri ? '#ffffff' : theme.isDark ? '#0a0b0e' : '#ffffff'}
+                  size={14}
+                />
+              </View>
+            ) : !item.artworkUri ? (
               <Text style={[styles.indexText, { color: theme.muted }]}>{origIdx + 1}</Text>
-            )}
+            ) : null}
           </View>
 
           <View style={styles.rowInfo}>
@@ -148,16 +162,20 @@ function PlaylistTrackRow({
               ]}
               numberOfLines={1}
             >
-              {item.name}
+              {item.title || item.name}
             </Text>
             <Text style={[styles.trackSub, { color: theme.muted }]} numberOfLines={1}>
               {isCurrent
-                ? isPlaying
-                  ? 'Playing now'
-                  : 'Paused'
-                : isUpNext
-                  ? 'Up next in queue'
-                  : 'Swipe right for Up Next'}
+                ? item.artist
+                  ? `${isPlaying ? 'Playing now' : 'Paused'} • ${item.artist}`
+                  : isPlaying
+                    ? 'Playing now'
+                    : 'Paused'
+                : item.artist
+                  ? `${item.artist}${item.album ? ` • ${item.album}` : ''}`
+                  : isUpNext
+                    ? 'Up next in queue'
+                    : 'Swipe right for Up Next'}
             </Text>
           </View>
 
@@ -209,7 +227,15 @@ export function OfflinePlaylistDrawer({
     const q = query.trim().toLowerCase();
     const mapped = playlist.map((item, idx) => ({ item, origIdx: idx }));
     if (!q) return mapped;
-    return mapped.filter((entry) => entry.item.name.toLowerCase().includes(q));
+    return mapped.filter((entry) => {
+      const it = entry.item;
+      return (
+        it.name.toLowerCase().includes(q) ||
+        Boolean(it.title && it.title.toLowerCase().includes(q)) ||
+        Boolean(it.artist && it.artist.toLowerCase().includes(q)) ||
+        Boolean(it.album && it.album.toLowerCase().includes(q))
+      );
+    });
   }, [playlist, query]);
 
   const totalKnownDuration = useMemo(() => {
@@ -469,12 +495,34 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   indexBadge: {
-    width: 30,
-    height: 30,
-    borderRadius: 9,
+    position: 'relative',
+    width: 36,
+    height: 36,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
+    overflow: 'hidden',
+  },
+  rowArtwork: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+  },
+  artworkPlayingOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(0,0,0,0.48)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   indexText: {
     fontFamily: 'monospace',
