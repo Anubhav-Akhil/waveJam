@@ -180,6 +180,21 @@ class WaveJamCoordinator(
   @Volatile private var lastConfigGeneration: Int = -1
   @Volatile var externalMediaSnapshot: WaveJamNotificationListenerService.MediaSnapshot? = null
   private val floatingOverlay by lazy { WaveJamFloatingOverlay(appContext) }
+  val partyController: WaveJamPartyController by lazy {
+    WaveJamPartyController(appContext) { intensity, isDrop, torchFired, hapticFired ->
+      if (isUiForeground) {
+        handler.post {
+          if (!isUiForeground) return@post
+          emitEvent("wj:party-beat", mapOf(
+            "intensity" to intensity,
+            "isDrop" to isDrop,
+            "torchFired" to torchFired,
+            "hapticFired" to hapticFired,
+          ))
+        }
+      }
+    }
+  }
   @Volatile var inputGain: Float = 1.4f
   @Volatile var selectedCodec: String = "adpcm"
   @Volatile var effectiveCodec: String = "adpcm"
@@ -1099,6 +1114,7 @@ class WaveJamCoordinator(
         stopOfflineUdpTransport()
         resetP2pState()
         player.disable()
+        partyController.silence()
         stopCaptureService(keepRoomAlive = false)
         releaseRoomKeepAlive()
         emitEvent("wj:room", mapOf("json" to rawText))
@@ -1112,6 +1128,7 @@ class WaveJamCoordinator(
         stopOfflineUdpTransport()
         resetP2pState()
         player.disable()
+        partyController.silence()
         stopCaptureService(keepRoomAlive = false)
         releaseRoomKeepAlive()
         emitEvent("wj:disbanded", mapOf(
@@ -1379,6 +1396,9 @@ class WaveJamCoordinator(
     captureArtworkData = ""
     captureArtworkBitmap = null
     floatingOverlay.hide()
+    if (!player.isEnabled()) {
+      partyController.silence()
+    }
     if (wasFile && role == "host" && player.isEnabled()) {
       player.disable()
     }
@@ -1593,6 +1613,7 @@ class WaveJamCoordinator(
 
   fun setFilePaused(paused: Boolean) {
     filePausedState = paused
+    if (paused) partyController.silence()
     WaveJamCaptureService.activeInstance?.setFilePaused(paused)
     refreshCaptureServiceMedia()
   }

@@ -884,6 +884,9 @@ class WaveJamCaptureService : Service() {
         )
 
         val nowMs = System.currentTimeMillis()
+        if (c.partyController.isEnabled() && (activeSourceMode != "file" || !c.hostFileMonitor)) {
+          c.partyController.processPcm16(resampled.left, resampled.frameCount, profile.sampleRate, c.captureMuted)
+        }
         if (c.isUiForeground && nowMs - lastLevelEmit >= 75L) {
           lastLevelEmit = nowMs
           emitCaptureLevels(resampled.left, resampled.frameCount, c.captureMuted)
@@ -1120,6 +1123,9 @@ class WaveJamCaptureService : Service() {
             adpcmState = adpcmState,
             monitorLocally = true,
           )
+          if (c.partyController.isEnabled() && !c.hostFileMonitor) {
+            c.partyController.processPcm16(resampled.left, resampled.frameCount, profile.sampleRate, isSilent)
+          }
           if (emitLvl) {
             emitCaptureLevels(resampled.left, resampled.frameCount, isSilent)
           }

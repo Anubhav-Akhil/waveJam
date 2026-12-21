@@ -607,6 +607,9 @@ class WaveJamPlayerEngine(
 
   private fun emitTelemetryTick(floatL: FloatArray, blockFrames: Int, blockPeak: Float) {
     val coord = WaveJamCoordinator.shared
+    if (coord != null && coord.partyController.isEnabled()) {
+      coord.partyController.processFloat(floatL, blockFrames, trackSampleRate, muted)
+    }
     if (coord != null && !coord.isUiForeground) return
     val nowWall = System.currentTimeMillis()
     if (nowWall - lastLevelsReportMs >= 75L) {

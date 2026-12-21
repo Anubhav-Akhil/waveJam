@@ -22,6 +22,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { CircularSpectrum } from './src/components/CircularSpectrum';
 import { EqCurveCard } from './src/components/EqCurveCard';
 import { OfflinePlaylistDrawer } from './src/components/OfflinePlaylistDrawer';
+import { PartyModeCard } from './src/components/PartyModeCard';
 import { PlayingBars } from './src/components/PlayingBars';
 import {
   BackIcon,
@@ -56,6 +57,7 @@ import {
   ChatEntry,
   CODEC_OPTIONS,
   DARK_COLORS,
+  DEFAULT_PARTY_CONFIG,
   EQ_PRESETS,
   LATENCY_OPTIONS,
   LIGHT_COLORS,
@@ -67,6 +69,8 @@ import {
   OfflineFileItem,
   OfflineIpInfo,
   OfflineNearbyRoom,
+  PartyCapabilities,
+  PartyConfig,
   QUICK_EMOJIS,
   RoomDeckTab,
   RoomState,
@@ -290,6 +294,15 @@ function WaveJamApp({
   const [mediaAccessModalOpen, setMediaAccessModalOpen] = useState(false);
   const [floatingOverlayEnabled, setFloatingOverlayEnabled] = useState(false);
   const [canDrawOverlay, setCanDrawOverlay] = useState(false);
+  const [partyConfig, setPartyConfig] = useState<PartyConfig>(DEFAULT_PARTY_CONFIG);
+  const partyConfigRef = useRef<PartyConfig>(DEFAULT_PARTY_CONFIG);
+  const [partyCaps, setPartyCaps] = useState<PartyCapabilities>({
+    hasFlash: true,
+    hasHaptics: true,
+    hasAmplitudeControl: true,
+  });
+  const [partyDropdownOpen, setPartyDropdownOpen] = useState(false);
+  const partyBeatAnim = useRef(new Animated.Value(0)).current;
   const [detectedMedia, setDetectedMedia] = useState<{
     title: string;
     artist: string;
@@ -965,13 +978,14 @@ function WaveJamApp({
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [savedUrl, savedHost, savedListener, savedSessionRaw, savedTheme, savedOverlay] = await Promise.all([
+      const [savedUrl, savedHost, savedListener, savedSessionRaw, savedTheme, savedOverlay, savedPartyRaw] = await Promise.all([
         WaveJamNative.getPref('wavejam_server_url'),
         WaveJamNative.getPref('wavejam_host_name'),
         WaveJamNative.getPref('wavejam_listener_name'),
         WaveJamNative.getPref('wavejam_active_session'),
         WaveJamNative.getPref('wavejam_theme_mode'),
         WaveJamNative.getPref('wavejam_floating_overlay'),
+        WaveJamNative.getPref('wavejam_party_config'),
       ]);
       if (!mounted) return;
       if (savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'system') {
@@ -981,6 +995,27 @@ function WaveJamApp({
         setFloatingOverlayEnabled(true);
         WaveJamNative.setFloatingOverlayEnabled(true);
       }
+      if (savedPartyRaw) {
+        try {
+          const parsedParty = JSON.parse(savedPartyRaw);
+          if (parsedParty && typeof parsedParty === 'object') {
+            const hydrated: PartyConfig = {
+              ...DEFAULT_PARTY_CONFIG,
+              ...parsedParty,
+              enabled: false,
+            };
+            partyConfigRef.current = hydrated;
+            setPartyConfig(hydrated);
+            WaveJamNative.setPartyConfig(hydrated);
+          }
+        } catch {
+        }
+      }
+      WaveJamNative.getPartyCapabilities()
+        .then((caps) => {
+          if (mounted && caps) setPartyCaps(caps);
+        })
+        .catch(() => {});
       WaveJamNative.canDrawFloatingOverlay()
         .then((ok) => {
           if (mounted) setCanDrawOverlay(Boolean(ok));
@@ -1344,6 +1379,17 @@ function WaveJamApp({
         if (!appActiveRef.current) return;
         levelsSubscribersRef.current.forEach((fn) => fn(next));
       }),
+      WaveJamNative.addListener('wj:party-beat', (p) => {
+        if (!appActiveRef.current) return;
+        const pulseVal = p?.isDrop ? 1 : Math.max(0.45, Math.min(1, Number(p?.intensity || 0.7)));
+        partyBeatAnim.stopAnimation();
+        partyBeatAnim.setValue(pulseVal);
+        Animated.timing(partyBeatAnim, {
+          toValue: 0,
+          duration: 210,
+          useNativeDriver: true,
+        }).start();
+      }),
       WaveJamNative.addListener('wj:chat', (p) => {
         if (roomDeckTabRef.current !== 'vibes') {
           setUnreadVibes(true);
@@ -1593,6 +1639,11 @@ function WaveJamApp({
     setAutoSyncEnabled(true);
     setTrimMs(0);
     WaveJamNative.setDeviceTrim(0);
+    const offParty: PartyConfig = { ...partyConfigRef.current, enabled: false };
+    partyConfigRef.current = offParty;
+    setPartyConfig(offParty);
+    setPartyDropdownOpen(false);
+    WaveJamNative.setPartyConfig(offParty);
     const defaultLat = netModeRef.current === 'offline' ? 0 : 260;
     setHostLatency(defaultLat);
     setRoomLatency(defaultLat);
@@ -3455,6 +3506,37 @@ function WaveJamApp({
                 </View>
               )}
             </View>
+
+            {/* Party Mode: Beat-Synced Flashlight Strobe & Haptic Pulse + Collapsible Settings Dropdown */}
+            <PartyModeCard
+              config={partyConfig}
+              capabilities={partyCaps}
+              dropdownOpen={partyDropdownOpen}
+              onToggleDropdown={() => setPartyDropdownOpen((prev) => !prev)}
+              onToggleParty={() => {
+                const nextEnabled = !partyConfig.enabled;
+                const nextCfg: PartyConfig = { ...partyConfig, enabled: nextEnabled };
+                partyConfigRef.current = nextCfg;
+                setPartyConfig(nextCfg);
+                setPartyDropdownOpen(nextEnabled);
+                WaveJamNative.setPartyConfig(nextCfg);
+                WaveJamNative.setPref('wavejam_party_config', JSON.stringify({ ...nextCfg, enabled: false }));
+                showStatusEvent(nextEnabled ? 'partyOn' : 'partyOff');
+              }}
+              onUpdateConfig={(patch) => {
+                const nextCfg: PartyConfig = { ...partyConfigRef.current, ...patch };
+                partyConfigRef.current = nextCfg;
+                setPartyConfig(nextCfg);
+                WaveJamNative.setPartyConfig(nextCfg);
+                WaveJamNative.setPref('wavejam_party_config', JSON.stringify({ ...nextCfg, enabled: false }));
+              }}
+              beatAnim={partyBeatAnim}
+              isAudioLive={isAudioLive}
+              accentColor={hasActiveStageGlow ? adaptiveAccent : sliderFillTint}
+              theme={theme}
+              trackColor={sliderTrackTint}
+              thumbColor={sliderThumbTint}
+            />
 
             {/* Segmented Room Deck Bar */}
             <View style={styles.switcher} testID="room-deck-tabs">

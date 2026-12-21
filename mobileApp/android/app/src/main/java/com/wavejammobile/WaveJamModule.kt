@@ -294,6 +294,7 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
 
   override fun invalidate() {
     reactCtx.removeActivityEventListener(activityListener)
+    coordinator.partyController.release()
     coordinator.nsdBrowser.stopDiscovery()
     coordinator.localServer.stop()
     coordinator.disconnect()
@@ -432,6 +433,9 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   @ReactMethod
   fun setCaptureMuted(muted: Boolean) {
     coordinator.captureMuted = muted
+    if (muted && (!coordinator.player.isEnabled() || coordinator.player.muted)) {
+      coordinator.partyController.silence()
+    }
     coordinator.refreshCaptureServiceMedia()
     coordinator.syncFloatingOverlay()
     emitToJs("wj:capture", mapOf(
@@ -485,13 +489,51 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   @ReactMethod
   fun disableReceiverAudio() {
     coordinator.player.disable()
+    if (!coordinator.isCapturing || coordinator.captureMuted) {
+      coordinator.partyController.silence()
+    }
     coordinator.refreshCaptureServiceMedia()
   }
 
   @ReactMethod
   fun setReceiverMuted(muted: Boolean) {
     coordinator.player.muted = muted
+    if (muted && (!coordinator.isCapturing || coordinator.captureMuted)) {
+      coordinator.partyController.silence()
+    }
     coordinator.refreshCaptureServiceMedia()
+  }
+
+  @ReactMethod
+  fun getPartyCapabilities(promise: Promise) {
+    val caps = coordinator.partyController.getCapabilities()
+    val map = Arguments.createMap()
+    map.putBoolean("hasFlash", caps.hasFlash)
+    map.putBoolean("hasHaptics", caps.hasHaptics)
+    map.putBoolean("hasAmplitudeControl", caps.hasAmplitudeControl)
+    promise.resolve(map)
+  }
+
+  @ReactMethod
+  fun setPartyConfig(cfg: ReadableMap) {
+    val enabled = if (cfg.hasKey("enabled")) cfg.getBoolean("enabled") else false
+    val torch = if (cfg.hasKey("torchEnabled")) cfg.getBoolean("torchEnabled") else true
+    val haptics = if (cfg.hasKey("hapticsEnabled")) cfg.getBoolean("hapticsEnabled") else true
+    val screenGlow = if (cfg.hasKey("screenGlowEnabled")) cfg.getBoolean("screenGlowEnabled") else true
+    val pattern = (if (cfg.hasKey("pattern")) cfg.getString("pattern") else null) ?: "beat"
+    val sensitivity = if (cfg.hasKey("sensitivity")) cfg.getInt("sensitivity") else 65
+    val pulseMs = if (cfg.hasKey("pulseDurationMs")) cfg.getInt("pulseDurationMs") else 65
+    val strength = if (cfg.hasKey("hapticStrength")) cfg.getInt("hapticStrength") else 80
+    coordinator.partyController.configure(
+      enabled = enabled,
+      torch = torch,
+      haptics = haptics,
+      screenGlow = screenGlow,
+      pattern = pattern,
+      sensitivity = sensitivity,
+      pulseMs = pulseMs,
+      hapticStrength = strength,
+    )
   }
 
   @ReactMethod

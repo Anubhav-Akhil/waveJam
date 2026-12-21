@@ -1,5 +1,5 @@
 import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
-import { AppUpdateInfo, OfflineFileItem, OfflineIpInfo } from '../types/jam';
+import { AppUpdateInfo, OfflineFileItem, OfflineIpInfo, PartyCapabilities, PartyConfig } from '../types/jam';
 
 const NativeBridge = NativeModules.WaveJamNative;
 const emitter = NativeBridge ? new NativeEventEmitter(NativeBridge) : null;
@@ -288,6 +288,17 @@ export const WaveJamNative = {
 
   setFloatingOverlayEnabled(enabled: boolean) {
     NativeBridge?.setFloatingOverlayEnabled?.(enabled);
+  },
+
+  async getPartyCapabilities(): Promise<PartyCapabilities> {
+    if (!NativeBridge?.getPartyCapabilities) {
+      return { hasFlash: true, hasHaptics: true, hasAmplitudeControl: true };
+    }
+    return NativeBridge.getPartyCapabilities();
+  },
+
+  setPartyConfig(cfg: PartyConfig) {
+    NativeBridge?.setPartyConfig?.(cfg);
   },
 
   async getDetectedMediaMetadata(): Promise<{

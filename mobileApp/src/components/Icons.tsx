@@ -193,3 +193,19 @@ export function MoonIcon({ size = 15, color = '#121212' }: IconProps) {
     </Svg>
   );
 }
+
+export function BoltIcon({ size = 17, color = '#121212' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill={color}>
+      <Path d="M13 2L4.5 13.5H11.5L10.5 22L19.5 10.5H12.5L13 2Z" />
+    </Svg>
+  );
+}
+
+export function ChevronDownIcon({ size = 15, color = '#121212', up = false }: IconProps & { up?: boolean }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">
+      <Path d={up ? 'M18 15l-6-6-6 6' : 'M6 9l6 6 6-6'} />
+    </Svg>
+  );
+}

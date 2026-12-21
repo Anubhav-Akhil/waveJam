@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { PanResponder, StyleSheet, View } from 'react-native';
 
 interface TouchSliderProps {
+  testID?: string;
   value: number;
   min: number;
   max: number;
@@ -14,6 +15,7 @@ interface TouchSliderProps {
 }
 
 export function TouchSlider({
+  testID,
   value,
   min,
   max,
@@ -114,6 +116,7 @@ export function TouchSlider({
 
   return (
     <View
+      testID={testID}
       style={styles.hitArea}
       hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
       onLayout={(e) => {

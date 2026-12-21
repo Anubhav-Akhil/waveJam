@@ -1593,7 +1593,7 @@ test('Rich Offline Playlist Drawer supports duration hydration, Playing Bars, se
 
 test('Notification pills & expandable cards match Light and Dark palettes across all status events and swipe-up close', async () => {
   const keys = Object.keys(STATUS_EVENTS) as Array<keyof typeof STATUS_EVENTS>;
-  expect(keys.length).toBe(31);
+  expect(keys.length).toBe(33);
   keys.forEach((k) => {
     const ev = STATUS_EVENTS[k];
     expect(['good', 'warn', 'bad', 'neutral']).toContain(ev.tone);
@@ -2114,6 +2114,158 @@ test('Album Art & ID3 metadata extraction and Floating Mini Controller Overlay w
     WaveJamNative.openOverlaySettings = origOpenOverlay;
     WaveJamNative.setFloatingOverlayEnabled = origSetOverlay;
     WaveJamNative.startOfflineFileStream = origStartFile;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});
+
+test('Party Mode opens settings dropdown when turned ON and configures Beat-Synced Flashlight & Haptic Pulse', async () => {
+  const prevAvailable = WaveJamNative.isAvailable;
+  const listeners: Record<string, (p: any) => void> = {};
+  const origAddListener = WaveJamNative.addListener;
+  const origConnect = WaveJamNative.connect;
+  const origGetPref = WaveJamNative.getPref;
+  const origSetPref = WaveJamNative.setPref;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const origGetPartyCaps = WaveJamNative.getPartyCapabilities;
+  const origSetParty = WaveJamNative.setPartyConfig;
+  const origEnableRecv = WaveJamNative.enableReceiverAudio;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.addListener = jest.fn((event, cb) => {
+    listeners[event] = cb;
+    return { remove: () => {} };
+  });
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
+  WaveJamNative.setPref = jest.fn();
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 74,
+    versionName: '1.0.74',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.getPartyCapabilities = jest.fn().mockResolvedValue({
+    hasFlash: true,
+    hasHaptics: true,
+    hasAmplitudeControl: true,
+  });
+  WaveJamNative.setPartyConfig = jest.fn();
+  WaveJamNative.enableReceiverAudio = jest.fn();
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:room']?.({
+        json: JSON.stringify({
+          type: 'room:joined',
+          role: 'listener',
+          room: {
+            code: 'PARTY1',
+            title: 'Bass Club',
+            hostId: 'host-1',
+            targetLatencyMs: 80,
+            masterVolume: 1,
+            streamConfig: {
+              active: true,
+              generation: 1,
+              codec: 'adpcm',
+              sampleRate: 48000,
+              channels: 2,
+              sourceType: 'system',
+              nowPlaying: 'Club Anthem — DJ Pulse',
+            },
+            members: [
+              { id: 'host-1', name: 'Host', role: 'host', deviceType: 'android' },
+              { id: 'user-2', name: 'Anubhav', role: 'listener', deviceType: 'android' },
+            ],
+          },
+        }),
+      });
+    });
+
+    // Starts OFF with settings dropdown closed
+    expect(tree!.root.findByProps({ testID: 'party-mode-card' })).toBeDefined();
+    expect(tree!.root.findAllByProps({ testID: 'party-mode-dropdown' }).length).toBe(0);
+
+    // Turn Party Mode ON -> dropdown automatically opens and updates native bridge
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'party-mode-toggle' }).props.onPress();
+    });
+    expect(tree!.root.findByProps({ testID: 'party-mode-dropdown' })).toBeDefined();
+    expect(WaveJamNative.setPartyConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        enabled: true,
+        torchEnabled: true,
+        hapticsEnabled: true,
+        pattern: 'beat',
+      }),
+    );
+
+    // Switch pattern to Drop Surge & change sensitivity + toggle Flashlight
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'party-pattern-drop' }).props.onPress();
+      tree!.root.findByProps({ testID: 'party-sensitivity-slider' }).props.onChange(85);
+      tree!.root.findByProps({ testID: 'party-haptic-slider' }).props.onChange(95);
+    });
+    expect(WaveJamNative.setPartyConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        enabled: true,
+        pattern: 'drop',
+        sensitivity: 85,
+        hapticStrength: 95,
+      }),
+    );
+
+    // Trigger live beat animation event cleanly
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:party-beat']?.({ intensity: 0.92, isDrop: true, torchFired: true, hapticFired: true });
+    });
+
+    // Collapse & re-expand settings dropdown while keeping Party Mode ON
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'party-settings-dropdown-toggle' }).props.onPress();
+    });
+    expect(tree!.root.findAllByProps({ testID: 'party-mode-dropdown' }).length).toBe(0);
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'party-settings-dropdown-toggle' }).props.onPress();
+    });
+    expect(tree!.root.findByProps({ testID: 'party-mode-dropdown' })).toBeDefined();
+
+    // Toggle Flashlight off inside dropdown, then turn Party Mode OFF -> dropdown hides
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'party-torch-toggle' }).props.onPress();
+    });
+    expect(WaveJamNative.setPartyConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: true, torchEnabled: false }),
+    );
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'party-mode-toggle' }).props.onPress();
+    });
+    expect(tree!.root.findAllByProps({ testID: 'party-mode-dropdown' }).length).toBe(0);
+    expect(WaveJamNative.setPartyConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: false }),
+    );
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.setPref = origSetPref;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
+    WaveJamNative.getPartyCapabilities = origGetPartyCaps;
+    WaveJamNative.setPartyConfig = origSetParty;
+    WaveJamNative.enableReceiverAudio = origEnableRecv;
     await ReactTestRenderer.act(async () => {
       tree?.unmount();
     });

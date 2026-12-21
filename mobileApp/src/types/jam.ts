@@ -4,6 +4,35 @@ export type LobbyTab = 'home' | 'join' | 'broadcast';
 export type RoomDeckTab = 'studio' | 'squad' | 'vibes';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type VizMode = 'bars' | 'wave';
+export type PartyPattern = 'beat' | 'drop' | 'pulse';
+
+export interface PartyConfig {
+  enabled: boolean;
+  torchEnabled: boolean;
+  hapticsEnabled: boolean;
+  screenGlowEnabled: boolean;
+  pattern: PartyPattern;
+  sensitivity: number;
+  pulseDurationMs: number;
+  hapticStrength: number;
+}
+
+export interface PartyCapabilities {
+  hasFlash: boolean;
+  hasHaptics: boolean;
+  hasAmplitudeControl: boolean;
+}
+
+export const DEFAULT_PARTY_CONFIG: PartyConfig = {
+  enabled: false,
+  torchEnabled: true,
+  hapticsEnabled: true,
+  screenGlowEnabled: true,
+  pattern: 'beat',
+  sensitivity: 65,
+  pulseDurationMs: 65,
+  hapticStrength: 80,
+};
 
 export interface OfflineFileItem {
   uri: string;
@@ -189,7 +218,9 @@ export const STATUS_EVENTS: Record<
   | 'muted'
   | 'kicked'
   | 'hostchanged'
-  | 'copied',
+  | 'copied'
+  | 'partyOn'
+  | 'partyOff',
   StatusEventDef
 > = {
   created: { pill: 'Room live', icon: '✚', msg: 'Room live', sub: 'Host created a jam room', tone: 'good' },
@@ -223,6 +254,8 @@ export const STATUS_EVENTS: Record<
   resumed: { pill: 'Resumed', icon: '▶', msg: 'Resumed', sub: 'Host resumed broadcast', tone: 'good' },
   muted: { pill: 'Muted', icon: '🔇', msg: 'Muted', sub: 'Receiver muted by host', tone: 'warn' },
   kicked: { pill: 'Removed', icon: '⛔', msg: 'Removed', sub: 'Receiver removed by host', tone: 'bad' },
+  partyOn: { pill: 'Party Mode', icon: '⚡', msg: 'Party Mode ON', sub: 'Beat-synced flashlight strobe & haptic pulse active', tone: 'good', platform: 'Mobile' },
+  partyOff: { pill: 'Party Off', icon: '⚡', msg: 'Party Mode OFF', sub: 'Flashlight strobe & haptics stopped', tone: 'neutral', platform: 'Mobile' },
 };
 
 export type StatusEventKey = keyof typeof STATUS_EVENTS;
