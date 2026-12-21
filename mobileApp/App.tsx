@@ -19,6 +19,7 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CircularSpectrum } from './src/components/CircularSpectrum';
+import { EqCurveCard } from './src/components/EqCurveCard';
 import {
   BackIcon,
   DownloadIcon,
@@ -40,6 +41,7 @@ import {
   UpdateArrowIcon,
 } from './src/components/Icons';
 import { QrCodeSvg } from './src/components/QrCodeSvg';
+import { SyncHealthMeter } from './src/components/SyncHealthMeter';
 import { TouchSlider } from './src/components/TouchSlider';
 import {
   normalizeServerUrl,
@@ -311,7 +313,7 @@ function WaveJamApp({
   const [playerMuted, setPlayerMuted] = useState(false);
   const [vol, setVol] = useState(1.4);
   const [trimMs, setTrimMs] = useState(0);
-  const [eqPreset, setEqPreset] = useState<keyof typeof EQ_PRESETS>('flat');
+  const [eqPreset, setEqPreset] = useState<keyof typeof EQ_PRESETS | 'custom'>('flat');
   const [eqBass, setEqBass] = useState(0);
   const [eqMid, setEqMid] = useState(0);
   const [eqTreble, setEqTreble] = useState(0);
@@ -1820,6 +1822,18 @@ function WaveJamApp({
     setEqMid(p.mid);
     setEqTreble(p.treble);
     WaveJamNative.setEq(p.bass, p.mid, p.treble);
+  };
+
+  const applyEqBands = (bass: number, mid: number, treble: number) => {
+    setEqBass(bass);
+    setEqMid(mid);
+    setEqTreble(treble);
+    const matched = (Object.keys(EQ_PRESETS) as Array<keyof typeof EQ_PRESETS>).find((k) => {
+      const p = EQ_PRESETS[k];
+      return Math.abs(p.bass - bass) < 0.05 && Math.abs(p.mid - mid) < 0.05 && Math.abs(p.treble - treble) < 0.05;
+    });
+    setEqPreset(matched ?? 'custom');
+    WaveJamNative.setEq(bass, mid, treble);
   };
 
   const applyThemeMode = (nextMode: ThemeMode) => {
@@ -3372,17 +3386,21 @@ function WaveJamApp({
                   <View
                     style={[
                       styles.pill,
-                      telemetry.status === 'synced'
-                        ? styles.pillGreen
-                        : telemetry.status === 'buffering' || telemetry.status === 'syncing'
-                          ? styles.pillAmber
-                          : styles.pillMuted,
+                      !streamActive || telemetry.status === 'waiting'
+                        ? styles.pillMuted
+                        : telemetry.status === 'synced' && absSyncErr <= 4.5
+                          ? styles.pillGreen
+                          : styles.pillAmber,
                     ]}
                   >
                     <Text style={styles.pillText}>
-                      {telemetry.status === 'synced'
-                        ? `Locked ±${absSyncErr.toFixed(1)}ms`
-                        : telemetry.status}
+                      {!streamActive || telemetry.status === 'waiting'
+                        ? 'Waiting'
+                        : telemetry.status === 'synced' && absSyncErr <= 4.5
+                          ? `In Lock • ±${absSyncErr.toFixed(1)}ms`
+                          : telemetry.status === 'buffering'
+                            ? 'Buffering'
+                            : `Catching Up • ±${absSyncErr.toFixed(1)}ms`}
                     </Text>
                   </View>
                 </View>
@@ -3393,6 +3411,22 @@ function WaveJamApp({
                   </Pressable>
                 ) : (
                   <View style={styles.stackSm}>
+                    <SyncHealthMeter
+                      status={telemetry.status}
+                      syncErrorMs={telemetry.syncErrorMs}
+                      bufferMs={telemetry.bufferMs}
+                      rttMs={rttMs}
+                      engine={telemetry.engine}
+                      resyncCount={telemetry.resyncCount}
+                      streamActive={streamActive}
+                      theme={theme}
+                      accentColor={adaptiveAccent}
+                      onResync={() => {
+                        WaveJamNative.resyncNow();
+                        showStatusEvent('resyncing');
+                      }}
+                    />
+
                     <View style={styles.sliderHead}>
                       <Text style={styles.sliderLabel}>Volume & Boost</Text>
                       <Text style={styles.monoSm}>{Math.round(vol * 100)}%</Text>
@@ -3483,142 +3517,130 @@ function WaveJamApp({
                       </View>
                     </View>
 
-                    <View style={styles.subBox}>
-                      <View style={styles.sliderHead}>
-                        <Text style={styles.sliderLabel}>Song EQ</Text>
-                      </View>
-                      <View style={styles.quickUrlRow}>
-                        {(Object.keys(EQ_PRESETS) as Array<keyof typeof EQ_PRESETS>).map((k) => (
-                          <Pressable
-                            key={k}
-                            style={[styles.chipBtn, eqPreset === k && styles.chipBtnActive]}
-                            onPress={() => applyEqPreset(k)}
-                          >
-                            <Text style={[styles.chipText, eqPreset === k && styles.chipTextActive]}>
-                              {EQ_PRESETS[k].label}
-                            </Text>
-                          </Pressable>
-                        ))}
-                      </View>
-                      <View style={styles.eqSlidersStack}>
-                        <View style={styles.sliderHead}>
-                          <Text style={styles.mutedXs}>Bass</Text>
-                          <Text style={styles.monoXs}>{eqBass > 0 ? `+${eqBass.toFixed(1)}` : eqBass.toFixed(1)} dB</Text>
-                        </View>
-                        <TouchSlider
-                          value={eqBass}
-                          min={-8}
-                          max={10}
-                          step={0.5}
-                          trackColor={sliderTrackTint}
-                          fillColor={sliderFillTint}
-                          thumbColor={sliderThumbTint}
-                          onChange={(b) => {
-                            setEqBass(b);
-                            WaveJamNative.setEq(b, eqMid, eqTreble);
-                          }}
-                        />
-                        <View style={styles.sliderHead}>
-                          <Text style={styles.mutedXs}>Mid</Text>
-                          <Text style={styles.monoXs}>{eqMid > 0 ? `+${eqMid.toFixed(1)}` : eqMid.toFixed(1)} dB</Text>
-                        </View>
-                        <TouchSlider
-                          value={eqMid}
-                          min={-8}
-                          max={10}
-                          step={0.5}
-                          trackColor={sliderTrackTint}
-                          fillColor={sliderFillTint}
-                          thumbColor={sliderThumbTint}
-                          onChange={(m) => {
-                            setEqMid(m);
-                            WaveJamNative.setEq(eqBass, m, eqTreble);
-                          }}
-                        />
-                        <View style={styles.sliderHead}>
-                          <Text style={styles.mutedXs}>Treble</Text>
-                          <Text style={styles.monoXs}>{eqTreble > 0 ? `+${eqTreble.toFixed(1)}` : eqTreble.toFixed(1)} dB</Text>
-                        </View>
-                        <TouchSlider
-                          value={eqTreble}
-                          min={-8}
-                          max={10}
-                          step={0.5}
-                          trackColor={sliderTrackTint}
-                          fillColor={sliderFillTint}
-                          thumbColor={sliderThumbTint}
-                          onChange={(t) => {
-                            setEqTreble(t);
-                            WaveJamNative.setEq(eqBass, eqMid, t);
-                          }}
-                        />
-                      </View>
-                    </View>
-
-                    <View style={styles.telemetryGrid}>
-                      <View style={styles.telCell}>
-                        <Text style={styles.mutedXs}>Sync Offset</Text>
-                        <Text style={styles.monoSm}>±{absSyncErr.toFixed(1)}ms</Text>
-                      </View>
-                      <View style={styles.telCell}>
-                        <Text style={styles.mutedXs}>Buffer</Text>
-                        <Text style={styles.monoSm}>{Math.round(telemetry.bufferMs)}ms</Text>
-                      </View>
-                      <View style={styles.telCell}>
-                        <Text style={styles.mutedXs}>Ping</Text>
-                        <Text style={styles.monoSm}>{rttMs !== null ? `${rttMs}ms` : '--'}</Text>
-                      </View>
-                      <View style={styles.telCell}>
-                        <Text style={styles.mutedXs}>Engine</Text>
-                        <Text style={styles.monoSm}>{telemetry.engine}</Text>
-                      </View>
-                    </View>
+                    <EqCurveCard
+                      bass={eqBass}
+                      mid={eqMid}
+                      treble={eqTreble}
+                      preset={eqPreset}
+                      onSelectPreset={applyEqPreset}
+                      onChangeBands={applyEqBands}
+                      accentColor={sliderFillTint}
+                      theme={theme}
+                      trackColor={sliderTrackTint}
+                    />
                   </View>
                 )}
               </View>
             )}
 
             {/* DECK TAB 2: Jam Squad */}
-            {roomDeckTab === 'squad' && (
-              <View style={styles.card}>
-                <View style={styles.sectionHead}>
-                  <Text style={styles.cardSubTitle}>Jam Squad</Text>
-                  <View style={[styles.pill, styles.pillMuted]}>
-                    <Text style={styles.pillText}>{room.members.length} online</Text>
+            {roomDeckTab === 'squad' && (() => {
+              const listeners = room.members.filter((m) => m.role !== 'host');
+              const driftingCount = listeners.filter(
+                (m) =>
+                  (m.stats?.status === 'buffering' || m.stats?.status === 'syncing') ||
+                  (typeof m.stats?.syncErrorMs === 'number' && Math.abs(m.stats.syncErrorMs) > 6.0),
+              ).length;
+              const syncedCount = listeners.filter(
+                (m) =>
+                  m.stats?.status === 'synced' &&
+                  (typeof m.stats?.syncErrorMs !== 'number' || Math.abs(m.stats.syncErrorMs) <= 6.0),
+              ).length;
+              return (
+                <View style={styles.card}>
+                  <View style={styles.sectionHead}>
+                    <Text style={styles.cardSubTitle}>Jam Squad</Text>
+                    <View style={styles.adaptiveReadoutRow}>
+                      {listeners.length > 0 && (
+                        <View
+                          style={[
+                            styles.pill,
+                            driftingCount > 0 ? styles.pillAmber : syncedCount === listeners.length ? styles.pillGreen : styles.pillMuted,
+                          ]}
+                        >
+                          <Text style={styles.pillText}>
+                            {driftingCount > 0
+                              ? `${driftingCount} adjusting`
+                              : syncedCount === listeners.length
+                                ? 'All In Lock'
+                                : `${room.members.length} online`}
+                          </Text>
+                        </View>
+                      )}
+                      {listeners.length === 0 && (
+                        <View style={[styles.pill, styles.pillMuted]}>
+                          <Text style={styles.pillText}>{room.members.length} online</Text>
+                        </View>
+                      )}
+                    </View>
+                  </View>
+                  <View style={styles.squadGrid}>
+                    {room.members.map((m) => {
+                      const initials =
+                        m.name
+                          .split(/\s+/)
+                          .filter(Boolean)
+                          .slice(0, 2)
+                          .map((w) => w[0].toUpperCase())
+                          .join('') || 'J';
+                      const isMHost = m.role === 'host';
+                      const errVal = m.stats?.syncErrorMs;
+                      const isMemberDrifting =
+                        !isMHost &&
+                        ((m.stats?.status === 'buffering' || m.stats?.status === 'syncing') ||
+                          (typeof errVal === 'number' && Math.abs(errVal) > 6.0));
+                      const isMemberLocked =
+                        !isMHost &&
+                        m.stats?.status === 'synced' &&
+                        (typeof errVal !== 'number' || Math.abs(errVal) <= 6.0);
+                      return (
+                        <View key={m.id} style={styles.squadItem}>
+                          <View
+                            style={[
+                              styles.squadAvatar,
+                              isMHost && styles.squadAvatarHost,
+                              isMemberLocked && { borderColor: theme.green, borderWidth: 1.6 },
+                              isMemberDrifting && { borderColor: theme.amber, borderWidth: 1.6 },
+                            ]}
+                          >
+                            <Text style={[styles.squadInitials, isMHost && { color: theme.onInk }]}>{initials}</Text>
+                          </View>
+                          <Text style={styles.squadName} numberOfLines={1}>
+                            {m.name}
+                            {m.id === clientId ? ' •' : ''}
+                          </Text>
+                          <View style={styles.adaptiveReadoutRow}>
+                            {!isMHost && (
+                              <View
+                                style={[
+                                  styles.dot,
+                                  {
+                                    width: 6,
+                                    height: 6,
+                                    backgroundColor: isMemberLocked
+                                      ? theme.green
+                                      : isMemberDrifting
+                                        ? theme.amber
+                                        : theme.muted,
+                                  },
+                                ]}
+                              />
+                            )}
+                            <Text style={styles.monoXs}>
+                              {isMHost
+                                ? 'HOST'
+                                : errVal !== null && errVal !== undefined
+                                  ? `±${Math.abs(errVal).toFixed(1)}ms`
+                                  : m.stats?.status || 'waiting'}
+                            </Text>
+                          </View>
+                        </View>
+                      );
+                    })}
                   </View>
                 </View>
-                <View style={styles.squadGrid}>
-                  {room.members.map((m) => {
-                    const initials =
-                      m.name
-                        .split(/\s+/)
-                        .filter(Boolean)
-                        .slice(0, 2)
-                        .map((w) => w[0].toUpperCase())
-                        .join('') || 'J';
-                    const isMHost = m.role === 'host';
-                    return (
-                      <View key={m.id} style={styles.squadItem}>
-                        <View style={[styles.squadAvatar, isMHost && styles.squadAvatarHost]}>
-                          <Text style={[styles.squadInitials, isMHost && { color: theme.onInk }]}>{initials}</Text>
-                        </View>
-                        <Text style={styles.squadName} numberOfLines={1}>
-                          {m.name}
-                          {m.id === clientId ? ' •' : ''}
-                        </Text>
-                        <Text style={styles.monoXs}>
-                          {isMHost
-                            ? 'HOST'
-                            : m.stats?.syncErrorMs !== null && m.stats?.syncErrorMs !== undefined
-                              ? `±${Math.abs(m.stats.syncErrorMs).toFixed(1)}ms`
-                              : m.stats?.status || 'waiting'}
-                        </Text>
-                      </View>
-                    );
-                  })}
-                </View>
-              </View>
-            )}
+              );
+            })()}
 
             {/* DECK TAB 3: Vibes & Notes */}
             {roomDeckTab === 'vibes' && (

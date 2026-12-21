@@ -1165,3 +1165,171 @@ test('OLED Dark theme with adaptive accent and Segmented Room Deck work cleanly'
     });
   }
 });
+
+test('Receiver Sound & Sync Tuning renders interactive Visual EQ Curve, Beat Alignment meter, and Squad health summary', async () => {
+  const prevAvailable = WaveJamNative.isAvailable;
+  const origAddListener = WaveJamNative.addListener;
+  const origConnect = WaveJamNative.connect;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const origGetPref = WaveJamNative.getPref;
+  const origSetPref = WaveJamNative.setPref;
+  const origEnableRecv = WaveJamNative.enableReceiverAudio;
+  const origSetEq = WaveJamNative.setEq;
+  const origResync = WaveJamNative.resyncNow;
+  const listeners = new Map<string, Array<(p: any) => void>>();
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
+  WaveJamNative.setPref = jest.fn();
+  WaveJamNative.enableReceiverAudio = jest.fn();
+  WaveJamNative.setEq = jest.fn();
+  WaveJamNative.resyncNow = jest.fn();
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({ versionCode: 66, versionName: '1.0.66' });
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue({ available: false, hasUpdate: false });
+  WaveJamNative.addListener = jest.fn((event: string, cb: (p: any) => void) => {
+    const list = listeners.get(event) || [];
+    list.push(cb);
+    listeners.set(event, list);
+    return { remove: () => {} } as any;
+  });
+
+  const emit = (event: string, payload: any) => {
+    (listeners.get(event) || []).forEach((fn) => fn(payload));
+  };
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+
+    const syncedRoom = {
+      code: 'BEAT1',
+      title: "Anubhav's Jam",
+      hostName: 'Anubhav',
+      hostId: 'h1',
+      targetLatencyMs: 0,
+      masterVolume: 1,
+      autoSync: true,
+      streamConfig: { active: true, generation: 1, codec: 'adpcm', sampleRate: 48000, channels: 2, sourceType: 'system', nowPlaying: 'Neon Pulse' },
+      members: [
+        { id: 'h1', name: 'Anubhav', role: 'host', deviceType: 'mobile' },
+        { id: 'u2', name: 'Riya', role: 'listener', deviceType: 'mobile', stats: { status: 'synced', syncErrorMs: 1.4 } },
+      ],
+    };
+
+    await ReactTestRenderer.act(async () => {
+      emit('wj:hello', { clientId: 'u2' });
+      emit('wj:room', { json: JSON.stringify({ type: 'room:joined', role: 'listener', room: syncedRoom }) });
+    });
+
+    // Unlock audio on Receiver
+    const unlockLabel = tree!.root.findAll(
+      (n) => typeof n.props?.children === 'string' && n.props.children.includes('Tap to Start Synced Audio'),
+    )[0];
+    let cur: any = unlockLabel;
+    while (cur && typeof cur.props?.onPress !== 'function') cur = cur.parent;
+    await ReactTestRenderer.act(async () => {
+      cur.props.onPress();
+    });
+
+    // Beat Alignment meter shows In Lock when telemetry is within ±4.5ms and hides raw Pro Metrics until expanded
+    await ReactTestRenderer.act(async () => {
+      emit('wj:telemetry', { status: 'synced', syncErrorMs: 1.2, bufferMs: 14, engine: 'AAudio', resyncCount: 2, autoSync: true, rttMs: 5 });
+    });
+    expect(tree!.root.findByProps({ testID: 'beat-alignment-meter' })).toBeTruthy();
+    expect(tree!.root.findByProps({ testID: 'eq-curve-canvas' })).toBeTruthy();
+    const lockedDump = JSON.stringify(tree!.toJSON());
+    expect(lockedDump).toContain('In Lock');
+    expect(lockedDump).toContain('0ms BEAT');
+    expect(() => tree!.root.findByProps({ testID: 'pro-metrics-panel' })).toThrow();
+
+    // Tapping Pro Metrics reveals Sync Offset / Buffer / Ping / Engine
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'pro-metrics-toggle' }).props.onPress();
+    });
+    expect(tree!.root.findByProps({ testID: 'pro-metrics-panel' })).toBeTruthy();
+    const proDump = JSON.stringify(tree!.toJSON());
+    expect(proDump).toContain('Sync Offset');
+    expect(proDump).toContain('Engine • Fixes');
+    expect(proDump).toContain('AAudio');
+
+    // Drifting telemetry switches badge to Catching Up with inline Align trigger
+    await ReactTestRenderer.act(async () => {
+      emit('wj:telemetry', { status: 'syncing', syncErrorMs: 11.4, bufferMs: 18, engine: 'AAudio', resyncCount: 3, autoSync: true });
+    });
+    expect(JSON.stringify(tree!.toJSON())).toContain('Catching Up');
+
+    // Selecting EQ Bass preset and dragging SVG curve switches preset cleanly & pushes native EQ
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'eq-preset-bass' }).props.onPress();
+    });
+    expect(WaveJamNative.setEq).toHaveBeenCalledWith(6.5, -1, 1.5);
+
+    const eqCanvas = tree!.root.findByProps({ testID: 'eq-curve-canvas' });
+    const eqGrantEvt = {
+      touchHistory: {
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: 1000,
+        numberActiveTouches: 1,
+        touchBank: [{ touchActive: true, startPageX: 140, startPageY: 20, currentPageX: 140, currentPageY: 20, previousPageX: 140, previousPageY: 20, startTimeStamp: 1000, currentTimeStamp: 1000, previousTimeStamp: 1000 }],
+      },
+      nativeEvent: { locationX: 140, locationY: 20, touches: [{ identifier: 1, pageX: 140, pageY: 20 }], changedTouches: [{ identifier: 1, pageX: 140, pageY: 20 }] },
+    };
+    const eqReleaseEvt = {
+      touchHistory: {
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: 1030,
+        numberActiveTouches: 0,
+        touchBank: [{ touchActive: false, startPageX: 140, startPageY: 20, currentPageX: 140, currentPageY: 20, previousPageX: 140, previousPageY: 20, startTimeStamp: 1000, currentTimeStamp: 1030, previousTimeStamp: 1000 }],
+      },
+      nativeEvent: { locationX: 140, locationY: 20, touches: [], changedTouches: [{ identifier: 1, pageX: 140, pageY: 20 }] },
+    };
+    await ReactTestRenderer.act(async () => {
+      eqCanvas.props.onResponderGrant(eqGrantEvt);
+      eqCanvas.props.onResponderRelease(eqReleaseEvt);
+    });
+    expect(JSON.stringify(tree!.toJSON())).toContain('Custom');
+
+    // Squad tab shows "All In Lock" vs "1 adjusting" summary pill
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'room-tab-squad' }).props.onPress();
+    });
+    expect(JSON.stringify(tree!.toJSON())).toContain('All In Lock');
+
+    await ReactTestRenderer.act(async () => {
+      emit('wj:room', {
+        json: JSON.stringify({
+          type: 'room:state',
+          room: {
+            ...syncedRoom,
+            members: [
+              syncedRoom.members[0],
+              { id: 'u2', name: 'Riya', role: 'listener', deviceType: 'mobile', stats: { status: 'syncing', syncErrorMs: 9.8 } },
+            ],
+          },
+        }),
+      });
+    });
+    expect(JSON.stringify(tree!.toJSON())).toContain('1 adjusting');
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.setPref = origSetPref;
+    WaveJamNative.enableReceiverAudio = origEnableRecv;
+    WaveJamNative.setEq = origSetEq;
+    WaveJamNative.resyncNow = origResync;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});
