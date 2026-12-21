@@ -27,6 +27,7 @@ import {
 import { QrCodeSvg } from '../src/components/QrCodeSvg';
 import { TouchSlider } from '../src/components/TouchSlider';
 import { normalizeServerUrl, parseScannedQrPayload, WaveJamNative } from '../src/native/WaveJamNative';
+import { STATUS_EVENTS } from '../src/types/jam';
 
 jest.setTimeout(15000);
 
@@ -217,7 +218,8 @@ test('App surfaces available update in header and prominently at top of Home wit
       updatePillPopup.props.onPress();
     });
     expect(tree!.root.findByProps({ testID: 'detailed-notif-popup' })).toBeTruthy();
-    expect(JSON.stringify(tree!.toJSON())).toContain('WaveJam Update');
+    expect(JSON.stringify(tree!.toJSON())).toContain('WaveJam v1.0.21 Ready');
+    expect(JSON.stringify(tree!.toJSON())).toContain('MOBILE');
     expect(JSON.stringify(tree!.toJSON())).toContain('Dismiss');
 
     // Tapping Open Menu inside the Detailed Card opens the classic centered Update Menu
@@ -1583,6 +1585,111 @@ test('Rich Offline Playlist Drawer supports duration hydration, Playing Bars, se
     WaveJamNative.getOfflineTrackDurations = origGetDurations;
     WaveJamNative.startOfflineFileStream = origStartFile;
     WaveJamNative.stopCapture = origStopCapture;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});
+
+test('Notification pills & expandable cards match Light and Dark palettes across all status events and swipe-up close', async () => {
+  const keys = Object.keys(STATUS_EVENTS) as Array<keyof typeof STATUS_EVENTS>;
+  expect(keys.length).toBe(31);
+  keys.forEach((k) => {
+    const ev = STATUS_EVENTS[k];
+    expect(['good', 'warn', 'bad', 'neutral']).toContain(ev.tone);
+    expect(ev.pill.length).toBeGreaterThan(0);
+    expect(ev.msg.length).toBeGreaterThan(0);
+    expect(ev.sub.length).toBeGreaterThan(0);
+  });
+
+  const prevAvailable = WaveJamNative.isAvailable;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const origConnect = WaveJamNative.connect;
+  const origGetPref = WaveJamNative.getPref;
+  const origSetPref = WaveJamNative.setPref;
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 68,
+    versionName: '1.0.68',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
+  WaveJamNative.setPref = jest.fn();
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+
+    const pressByText = (text: string) => {
+      const labelNode = tree!.root.findAll((n) => n.props?.children === text)[0];
+      let cur: any = labelNode;
+      while (cur && typeof cur.props?.onPress !== 'function') cur = cur.parent;
+      return cur;
+    };
+
+    // Light theme: validation triggers 'bad' tone pill (#f3dcd8) -> card (#f9f8f5) + swipe handle
+    await ReactTestRenderer.act(async () => {
+      pressByText('Join Room').props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      pressByText('Join & Sync Audio').props.onPress();
+    });
+    const lightPillStyle = JSON.stringify(tree!.root.findByProps({ testID: 'toast-pill-popup' }).props.style);
+    expect(lightPillStyle).toContain('#f3dcd8');
+
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'toast-pill-popup' }).props.onPress();
+    });
+    const lightCardDump = JSON.stringify(tree!.toJSON());
+    expect(lightCardDump).toContain('#f9f8f5');
+    expect(lightCardDump).toContain('↑ Swipe up to close');
+
+    // Tapping swipe-close handle animates out smoothly & dismisses
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'swipe-close-handle' }).props.onPress();
+      await new Promise<void>((r) => setTimeout(() => r(), 240));
+    });
+    expect(() => tree!.root.findByProps({ testID: 'detailed-notif-popup' })).toThrow();
+
+    // Switch to OLED Dark theme and trigger Offline Hotspot mode ('warn' tone) + Online mode ('good' tone)
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'topbar-theme-toggle' }).props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      pressByText('Offline Hotspot / Wi-Fi').props.onPress();
+    });
+    const darkWarnPill = JSON.stringify(tree!.root.findByProps({ testID: 'toast-pill-popup' }).props.style);
+    expect(darkWarnPill).toContain('rgba(255,184,77,0.13)');
+
+    await ReactTestRenderer.act(async () => {
+      pressByText('Online Anywhere').props.onPress();
+    });
+    const darkGoodPill = JSON.stringify(tree!.root.findByProps({ testID: 'toast-pill-popup' }).props.style);
+    expect(darkGoodPill).toContain('rgba(200,243,60,0.13)');
+
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'toast-pill-popup' }).props.onPress();
+    });
+    const darkCardDump = JSON.stringify(tree!.toJSON());
+    expect(darkCardDump).toContain('#1c1c1c');
+    expect(darkCardDump).toContain('#c8f33c');
+    expect(darkCardDump).toContain('MOBILE');
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.setPref = origSetPref;
     await ReactTestRenderer.act(async () => {
       tree?.unmount();
     });

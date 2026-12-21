@@ -1,35 +1,35 @@
 export const EVENTS = {
-  started: { pill: 'Broadcast live', icon: '▶', msg: 'Broadcast started', sub: 'Streaming live audio to room' },
-  stopped: { pill: 'Broadcast off', icon: '■', msg: 'Broadcast stopped', sub: 'Audio sharing has ended' },
-  exited: { pill: 'Room closed', icon: '⏏', msg: 'Room has been disbanded', sub: 'The host closed the jam' },
-  created: { pill: 'Room live', icon: '✚', msg: 'Jam room created', sub: 'Share the code to invite friends' },
-  joined: { pill: 'Joined', icon: '👤', msg: 'Joined the broadcast', sub: 'Syncing audio now' },
-  left: { pill: 'Left', icon: '↪', msg: 'Left the broadcast', sub: 'Playback continues for others' },
-  connected: { pill: 'In room', icon: '🔗', msg: 'Connected to the room', sub: 'Synced and ready to listen' },
-  reconnecting: { pill: 'Reconnecting', icon: '⟳', msg: 'Connection lost, reconnecting', sub: 'Hang tight, retrying now' },
-  reconnected: { pill: 'Back online', icon: '⚡', msg: 'Connection restored', sub: 'Session & clock sync resumed' },
-  disconnected: { pill: 'Offline', icon: '📡', msg: 'Server disconnected', sub: 'Check your network connection' },
-  synced: { pill: 'Synced', icon: '⏱', msg: 'All devices in sync', sub: 'Playing tightly together' },
-  resyncing: { pill: 'Resyncing', icon: '↻', msg: 'Aligning playback clock', sub: 'Locking audio beat with host' },
-  autoSyncOn: { pill: 'Auto-Sync On', icon: '⚡', msg: 'Auto-Sync enabled', sub: 'Correcting drift every second' },
-  autoSyncOff: { pill: 'Auto-Sync Off', icon: '❚❚', msg: 'Auto-Sync paused', sub: 'Manual resync stays available' },
-  micOn: { pill: 'Mic live', icon: '🎙', msg: 'Live mic is broadcasting', sub: 'Your microphone audio is live' },
-  micOff: { pill: 'Mic muted', icon: '🔇', msg: 'Broadcast audio muted', sub: 'Room stays connected while muted' },
-  micUnmuted: { pill: 'Audio live', icon: '🔊', msg: 'Broadcast audio resumed', sub: 'Listeners can hear you again' },
-  trackChanged: { pill: 'Now playing', icon: '🎵', msg: 'Track switched', sub: 'Streaming audio to room' },
-  hostMuted: { pill: 'Host muted', icon: '🔇', msg: 'Master volume muted', sub: 'Host set room volume to 0%' },
-  speakerMuted: { pill: 'Speaker muted', icon: '🔕', msg: 'Local speaker muted', sub: 'Tap Play or Unmute to listen' },
-  speakerUnmuted: { pill: 'Sound on', icon: '🔊', msg: 'Local speaker unmuted', sub: 'Playing room audio stream' },
-  offlineMode: { pill: 'Hotspot mode', icon: '📶', msg: 'Offline Wi-Fi / Hotspot active', sub: 'Zero-internet LAN sharing ready' },
-  onlineMode: { pill: 'Online mode', icon: '🌐', msg: 'Online Anywhere active', sub: 'Global relay & room codes ready' },
-  qualityAdapted: { pill: 'Quality tuned', icon: '📶', msg: 'Stream quality adapted', sub: 'Adjusted bitrate for smooth audio' },
-  latency: { pill: 'High latency', icon: '⚠', msg: 'Latency is higher than usual', sub: 'Move closer to your Wi-Fi router' },
-  paused: { pill: 'Paused', icon: '❚❚', msg: 'Broadcast has been paused', sub: 'The host paused the audio' },
-  resumed: { pill: 'Resumed', icon: '▶', msg: 'Broadcast has resumed', sub: 'Audio is live again' },
-  muted: { pill: 'Muted', icon: '🔇', msg: 'You have been muted', sub: 'The host muted your device' },
-  kicked: { pill: 'Removed', icon: '⛔', msg: 'You were removed from the room', sub: 'The host removed your device' },
-  hostchanged: { pill: 'New host', icon: '👑', msg: 'The host has changed', sub: 'A new host took over the room' },
-  copied: { pill: 'Copied', icon: '⧉', msg: 'Room invite copied', sub: 'Paste it anywhere to invite friends' },
+  created: { pill: 'Room live', icon: '✚', msg: 'Room live', sub: 'Host created a jam room', tone: 'good', platform: '' },
+  connected: { pill: 'In room', icon: '🔗', msg: 'In room', sub: 'Receiver connected and joined the room', tone: 'good', platform: '' },
+  joined: { pill: 'Joined', icon: '👤', msg: 'Joined the broadcast', sub: 'A member joined the broadcast', tone: 'good', platform: '' },
+  left: { pill: 'Left', icon: '↪', msg: 'Left the broadcast', sub: 'A member left the broadcast', tone: 'neutral', platform: '' },
+  hostchanged: { pill: 'New host', icon: '👑', msg: 'New host', sub: 'Host role transferred to another member', tone: 'warn', platform: '' },
+  exited: { pill: 'Room closed', icon: '⏏', msg: 'Room closed', sub: 'Host disbanded the room', tone: 'bad', platform: '' },
+  started: { pill: 'Broadcast live', icon: '▶', msg: 'Broadcast live', sub: 'Host started audio broadcast', tone: 'good', platform: '' },
+  stopped: { pill: 'Broadcast off', icon: '■', msg: 'Broadcast off', sub: 'Host stopped audio broadcast', tone: 'neutral', platform: '' },
+  micOn: { pill: 'Mic live', icon: '🎙', msg: 'Mic live', sub: 'Host started live microphone sharing', tone: 'good', platform: '' },
+  micOff: { pill: 'Mic muted', icon: '🔇', msg: 'Mic muted', sub: 'Host muted broadcast audio', tone: 'warn', platform: 'Web' },
+  micUnmuted: { pill: 'Audio live', icon: '🔊', msg: 'Audio live', sub: 'Host unmuted broadcast audio', tone: 'good', platform: 'Web' },
+  trackChanged: { pill: 'Now playing', icon: '♫', msg: 'Now playing', sub: 'Host started or switched a local song', tone: 'good', platform: '' },
+  hostMuted: { pill: 'Host muted', icon: '🔇', msg: 'Host muted', sub: 'Host set master room volume to 0%', tone: 'warn', platform: '' },
+  speakerMuted: { pill: 'Speaker muted', icon: '🔇', msg: 'Speaker muted', sub: 'Receiver muted local playback speaker', tone: 'warn', platform: '' },
+  speakerUnmuted: { pill: 'Sound on', icon: '🔊', msg: 'Sound on', sub: 'Receiver unmuted local playback speaker', tone: 'good', platform: '' },
+  synced: { pill: 'Synced', icon: '⏱', msg: 'Synced', sub: 'Playback locked in sync with host', tone: 'good', platform: '' },
+  resyncing: { pill: 'Resyncing', icon: '⟳', msg: 'Resyncing', sub: 'Manual resync aligning clock offset', tone: 'warn', platform: '' },
+  autoSyncOn: { pill: 'Auto-Sync On', icon: '⟳', msg: 'Auto-Sync On', sub: '1-second Auto-Sync enabled', tone: 'good', platform: '' },
+  autoSyncOff: { pill: 'Auto-Sync Off', icon: '⏸', msg: 'Auto-Sync Off', sub: '1-second Auto-Sync paused', tone: 'neutral', platform: '' },
+  reconnecting: { pill: 'Reconnecting', icon: '⟳', msg: 'Reconnecting', sub: 'Connection lost, retrying automatically', tone: 'warn', platform: '' },
+  reconnected: { pill: 'Back online', icon: '✓', msg: 'Back online', sub: 'Connection and session restored', tone: 'good', platform: '' },
+  qualityAdapted: { pill: 'Quality tuned', icon: '⚙', msg: 'Quality tuned', sub: 'Smart Auto adjusted stream bitrate', tone: 'good', platform: 'Web' },
+  offlineMode: { pill: 'Hotspot mode', icon: '📶', msg: 'Hotspot mode', sub: 'Switched to Offline Hotspot / Wi-Fi mode', tone: 'warn', platform: 'Mobile' },
+  onlineMode: { pill: 'Online mode', icon: '🌐', msg: 'Online mode', sub: 'Switched to Online Anywhere mode', tone: 'good', platform: 'Mobile' },
+  copied: { pill: 'Copied', icon: '⧉', msg: 'Copied', sub: 'Room invite / QR link copied', tone: 'neutral', platform: '' },
+  disconnected: { pill: 'Offline', icon: '✕', msg: 'Offline', sub: 'Server disconnected', tone: 'bad', platform: '' },
+  latency: { pill: 'High latency', icon: '⚠', msg: 'High latency', sub: 'High network latency warning', tone: 'bad', platform: '' },
+  paused: { pill: 'Paused', icon: '❚❚', msg: 'Paused', sub: 'Host paused broadcast', tone: 'neutral', platform: '' },
+  resumed: { pill: 'Resumed', icon: '▶', msg: 'Resumed', sub: 'Host resumed broadcast', tone: 'good', platform: '' },
+  muted: { pill: 'Muted', icon: '🔇', msg: 'Muted', sub: 'Receiver muted by host', tone: 'warn', platform: '' },
+  kicked: { pill: 'Removed', icon: '⛔', msg: 'Removed', sub: 'Receiver removed by host', tone: 'bad', platform: '' },
 };
 
 let autoHideTimer = null;
@@ -99,25 +99,13 @@ function attachSwipeUpToClose(el, onImmediateDismiss) {
   let dragging = false;
 
   const currentMetrics = (dy) => {
-    if (dy < 0) {
-      const y = dy < -54 ? -54 + (dy + 54) * 0.35 : dy;
-      const absY = Math.abs(y);
-      const scale = Math.max(0.84, 1 - absY / 320);
-      const rotX = Math.min(16, absY * 0.22);
-      const opacity = Math.max(0.22, 1 - absY / 110);
-      return {
-        y,
-        transform: `translateY(${y.toFixed(1)}px) scale(${scale.toFixed(3)}) perspective(640px) rotateX(${rotX.toFixed(1)}deg)`,
-        opacity,
-      };
-    }
-    // Subtle downward rubber-band resistance
-    const pull = Math.min(14, dy * 0.2);
-    const scale = 1 + pull * 0.0014;
+    const clamped = Math.min(0, dy);
+    const scale = Math.max(0.92, 1 + clamped / 1400);
+    const opacity = Math.max(0.2, 1 + clamped / 200);
     return {
-      y: pull,
-      transform: `translateY(${pull.toFixed(1)}px) scale(${scale.toFixed(3)})`,
-      opacity: 1,
+      y: clamped,
+      transform: `translateY(${clamped.toFixed(1)}px) scale(${scale.toFixed(3)})`,
+      opacity,
     };
   };
 
@@ -139,52 +127,57 @@ function attachSwipeUpToClose(el, onImmediateDismiss) {
     lastTs = now;
 
     const dy = y - startY;
-    if (Math.abs(dy) > 5) {
+    if (dy < -4) {
       dragging = true;
     }
     if (!dragging) return;
 
-    deltaY = dy;
-    const m = currentMetrics(dy);
+    deltaY = Math.min(0, dy);
+    const m = currentMetrics(deltaY);
     el.style.animation = 'none';
     el.style.transition = 'none';
     el.style.transform = m.transform;
     el.style.opacity = String(m.opacity);
-    if (dy < -4 && preventFn) preventFn();
+    if (deltaY < -4 && preventFn) preventFn();
+  };
+
+  const flingUpAndDismiss = () => {
+    el.dataset.wjSwiped = '1';
+    el.style.pointerEvents = 'none';
+    const from = currentMetrics(deltaY);
+    const speedFactor = Math.min(1.5, Math.max(0.85, Math.abs(velocityY)));
+    const flingDuration = Math.round(190 / speedFactor);
+    clearTimers();
+    if (typeof el.animate === 'function') {
+      const anim = el.animate(
+        [
+          { transform: from.transform, opacity: from.opacity },
+          { transform: 'translateY(-120px) scale(0.92)', opacity: 0 },
+        ],
+        {
+          duration: flingDuration,
+          easing: 'cubic-bezier(0.22, 0.85, 0.36, 1)',
+          fill: 'forwards',
+        },
+      );
+      anim.onfinish = () => onImmediateDismiss();
+    } else {
+      el.style.transition = 'transform 0.2s cubic-bezier(0.22, 0.85, 0.36, 1), opacity 0.2s ease';
+      el.style.transform = 'translateY(-120px) scale(0.92)';
+      el.style.opacity = '0';
+      setTimeout(() => onImmediateDismiss(), 190);
+    }
   };
 
   const end = () => {
     if (startY === null) return;
     startY = null;
-    if (dragging && (deltaY <= -24 || velocityY <= -0.32)) {
-      el.dataset.wjSwiped = '1';
-      el.style.pointerEvents = 'none';
-      const from = currentMetrics(deltaY);
-      const speedFactor = Math.min(1.6, Math.max(0.8, Math.abs(velocityY)));
-      const flingDuration = Math.round(210 / speedFactor);
-      const endTransform = 'translateY(-96px) scale(0.76) perspective(640px) rotateX(18deg)';
-
-      clearTimers();
-      if (typeof el.animate === 'function') {
-        const anim = el.animate(
-          [
-            { transform: from.transform, opacity: from.opacity },
-            { transform: endTransform, opacity: 0 },
-          ],
-          {
-            duration: flingDuration,
-            easing: 'cubic-bezier(0.22, 0.85, 0.36, 1)',
-            fill: 'forwards',
-          },
-        );
-        anim.onfinish = () => onImmediateDismiss();
-      } else {
-        onImmediateDismiss();
-      }
+    if (dragging && (deltaY <= -45 || velocityY <= -0.28)) {
+      flingUpAndDismiss();
       return;
     }
 
-    el.style.transition = 'transform 0.32s cubic-bezier(0.22, 1.32, 0.36, 1), opacity 0.24s ease';
+    el.style.transition = 'transform 0.24s cubic-bezier(0.22, 1.24, 0.36, 1), opacity 0.2s ease';
     el.style.transform = '';
     el.style.opacity = '';
     if (dragging) {
@@ -236,12 +229,11 @@ function renderPill() {
   currentState.expanded = false;
   setTopbarPillClass(true);
   const e = currentState;
-  const dangerCls = e.kind === 'error' ? ' wj-danger' : '';
+  const toneCls = ` wj-tone-${e.tone || 'neutral'}`;
   slot.innerHTML =
-    `<button class="wj-island-pill${dangerCls}" type="button" aria-label="Open status details: ${esc(e.pill)}">` +
-    `<span class="wj-island-i" aria-hidden="true">${e.icon}</span>` +
-    `<span class="wj-island-label">${esc(e.pill)}</span>` +
+    `<button class="wj-island-pill${toneCls}" type="button" aria-label="Open details: ${esc(e.pill)}">` +
     `<span class="wj-island-pill-dot" aria-hidden="true"></span>` +
+    `<span class="wj-island-label">${esc(e.pill)}</span>` +
     `</button>`;
   const pillBtn = slot.firstElementChild;
   pillBtn.addEventListener('click', (ev) => {
@@ -262,27 +254,53 @@ function renderCard() {
   if (slot) slot.innerHTML = '';
   setTopbarPillClass(false);
   const e = currentState;
-  const dangerCls = e.kind === 'error' ? ' wj-danger' : '';
+  const toneCls = ` wj-tone-${e.tone || 'neutral'}`;
+  const tagHtml = e.platform ? `<span class="wj-island-tag">${esc(e.platform)}</span>` : '';
   portal.innerHTML =
-    `<div class="wj-island-wrap${dangerCls}">` +
-    `<div class="wj-island-card">` +
-    `<div class="wj-island-row"><span>WaveJam</span><span>now</span></div>` +
+    `<div class="wj-island-wrap${toneCls}">` +
+    `<div class="wj-island-card" role="status" aria-live="polite">` +
+    `<div class="wj-island-top">` +
+    `<div class="wj-island-brand"><span class="wj-island-logo" aria-hidden="true">▲</span><span>wave<b>Jam</b></span></div>` +
+    tagHtml +
+    `</div>` +
     `<div class="wj-island-who">` +
-    `<div class="wj-island-ic">${e.icon}</div>` +
+    `<div class="wj-island-ic" aria-hidden="true">${e.icon}</div>` +
     `<div class="wj-island-text">` +
     `<p class="wj-island-msg">${esc(e.msg)}</p>` +
-    `<div class="wj-island-sub"><span class="wj-island-dot"></span><span>${esc(e.sub)}</span></div>` +
+    `<p class="wj-island-sub">${esc(e.sub)}</p>` +
     `</div>` +
     `</div>` +
     `<button class="wj-island-btn" type="button">Dismiss</button>` +
     `</div>` +
-    `<div class="wj-island-status">Swipe up to close</div>` +
+    `<div class="wj-swipe" role="button" tabindex="0" aria-label="Swipe up to close">` +
+    `<span class="wj-swipe-bar" aria-hidden="true"></span>` +
+    `<span>↑ Swipe up to close</span>` +
+    `</div>` +
     `</div>`;
   const wrap = portal.firstElementChild;
   const btn = portal.querySelector('.wj-island-btn');
+  const swipeEl = portal.querySelector('.wj-swipe');
   if (wrap) {
     wrap.addEventListener('click', (ev) => ev.stopPropagation());
     attachSwipeUpToClose(wrap, hideStatus);
+  }
+  if (swipeEl && wrap) {
+    swipeEl.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (wrap.dataset.wjSwiped === '1') return;
+      if (typeof wrap.animate === 'function') {
+        const anim = wrap.animate(
+          [
+            { transform: 'translateY(0) scale(1)', opacity: 1 },
+            { transform: 'translateY(-120px) scale(0.92)', opacity: 0 },
+          ],
+          { duration: 190, easing: 'cubic-bezier(0.22, 0.85, 0.36, 1)', fill: 'forwards' },
+        );
+        anim.onfinish = () => hideStatus();
+      } else {
+        hideStatus();
+      }
+    });
   }
   if (btn) {
     btn.addEventListener('click', (ev) => {
@@ -300,19 +318,22 @@ export function showStatus(key, override = null) {
     icon: override?.icon ?? base.icon,
     msg: override?.msg ?? base.msg,
     sub: override?.sub ?? base.sub,
-    kind: override?.kind ?? (key === 'latency' || key === 'kicked' ? 'error' : 'info'),
+    tone: override?.tone ?? base.tone ?? 'neutral',
+    platform: override?.platform ?? base.platform ?? 'Web',
     expanded: false,
   };
   renderPill();
 }
 
-export function showCustomStatus({ pill, icon, msg, sub, kind = 'info' }) {
+export function showCustomStatus({ pill, icon, msg, sub, kind = 'info', tone, platform = 'Web' }) {
+  const resolvedTone = tone || (kind === 'error' ? 'bad' : 'good');
   currentState = {
-    pill: pill || (kind === 'error' ? 'Alert' : 'Notice'),
-    icon: icon || (kind === 'error' ? '⚠' : '●'),
+    pill: pill || (resolvedTone === 'bad' ? 'Alert' : resolvedTone === 'warn' ? 'Notice' : 'Status'),
+    icon: icon || (resolvedTone === 'bad' ? '⚠' : resolvedTone === 'warn' ? '⏳' : '✓'),
     msg: msg || '',
-    sub: sub || (kind === 'error' ? 'Check room details' : 'WaveJam status'),
-    kind,
+    sub: sub || (resolvedTone === 'bad' ? 'Check room details' : 'WaveJam Web'),
+    tone: resolvedTone,
+    platform,
     expanded: false,
   };
   renderPill();

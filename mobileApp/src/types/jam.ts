@@ -142,38 +142,83 @@ export const EQ_PRESETS = {
 
 export const QUICK_EMOJIS = ['🔥', '🎵', '🎧', '💃', '🔊', '⚡', '❤️', '🙌', '😎', '🥳'];
 
-export const STATUS_EVENTS = {
-  started: { pill: 'Broadcast live', icon: '▶', msg: 'Broadcast started', sub: 'Streaming live audio to room' },
-  stopped: { pill: 'Broadcast off', icon: '■', msg: 'Broadcast stopped', sub: 'Audio sharing has ended' },
-  exited: { pill: 'Room closed', icon: '⏏', msg: 'Room has been disbanded', sub: 'The host closed the jam' },
-  created: { pill: 'Room live', icon: '✚', msg: 'Jam room created', sub: 'Share the code to invite friends' },
-  joined: { pill: 'Joined', icon: '👤', msg: 'Joined the broadcast', sub: 'Syncing audio now' },
-  left: { pill: 'Left', icon: '↪', msg: 'Left the broadcast', sub: 'Playback continues for others' },
-  connected: { pill: 'In room', icon: '🔗', msg: 'Connected to the room', sub: 'Synced and ready to listen' },
-  reconnecting: { pill: 'Reconnecting', icon: '⟳', msg: 'Connection lost, reconnecting', sub: 'Hang tight, retrying now' },
-  reconnected: { pill: 'Back online', icon: '⚡', msg: 'Connection restored', sub: 'Session & clock sync resumed' },
-  disconnected: { pill: 'Offline', icon: '📡', msg: 'Server disconnected', sub: 'Check your network connection' },
-  synced: { pill: 'Synced', icon: '⏱', msg: 'All devices in sync', sub: 'Playing tightly together' },
-  resyncing: { pill: 'Resyncing', icon: '↻', msg: 'Aligning playback clock', sub: 'Locking audio beat with host' },
-  autoSyncOn: { pill: 'Auto-Sync On', icon: '⚡', msg: 'Auto-Sync enabled', sub: 'Correcting drift every second' },
-  autoSyncOff: { pill: 'Auto-Sync Off', icon: '❚❚', msg: 'Auto-Sync paused', sub: 'Manual resync stays available' },
-  micOn: { pill: 'Mic live', icon: '🎙', msg: 'Live mic is broadcasting', sub: 'Your microphone audio is live' },
-  micOff: { pill: 'Mic muted', icon: '🔇', msg: 'Broadcast audio muted', sub: 'Room stays connected while muted' },
-  micUnmuted: { pill: 'Audio live', icon: '🔊', msg: 'Broadcast audio resumed', sub: 'Listeners can hear you again' },
-  trackChanged: { pill: 'Now playing', icon: '🎵', msg: 'Track switched', sub: 'Streaming audio to room' },
-  hostMuted: { pill: 'Host muted', icon: '🔇', msg: 'Master volume muted', sub: 'Host set room volume to 0%' },
-  speakerMuted: { pill: 'Speaker muted', icon: '🔕', msg: 'Local speaker muted', sub: 'Tap Unmute to listen' },
-  speakerUnmuted: { pill: 'Sound on', icon: '🔊', msg: 'Local speaker unmuted', sub: 'Playing room audio stream' },
-  offlineMode: { pill: 'Hotspot mode', icon: '📶', msg: 'Offline Wi-Fi / Hotspot active', sub: 'Zero-internet LAN sharing ready' },
-  onlineMode: { pill: 'Online mode', icon: '🌐', msg: 'Online Anywhere active', sub: 'Global relay & room codes ready' },
-  latency: { pill: 'High latency', icon: '⚠', msg: 'Latency is higher than usual', sub: 'Move closer to your Wi-Fi router' },
-  paused: { pill: 'Paused', icon: '❚❚', msg: 'Broadcast has been paused', sub: 'The host paused the audio' },
-  resumed: { pill: 'Resumed', icon: '▶', msg: 'Broadcast has resumed', sub: 'Audio is live again' },
-  muted: { pill: 'Muted', icon: '🔇', msg: 'You have been muted', sub: 'The host muted your device' },
-  kicked: { pill: 'Removed', icon: '⛔', msg: 'You were removed from the room', sub: 'The host removed your device' },
-  hostchanged: { pill: 'New host', icon: '👑', msg: 'The host has changed', sub: 'A new host took over the room' },
-  copied: { pill: 'Copied', icon: '⧉', msg: 'Room invite copied', sub: 'Paste it anywhere to invite friends' },
-} as const;
+export type NotificationTone = 'good' | 'warn' | 'bad' | 'neutral';
+
+export interface StatusEventDef {
+  pill: string;
+  icon: string;
+  msg: string;
+  sub: string;
+  tone: NotificationTone;
+  platform?: 'Mobile' | 'Web';
+}
+
+export const STATUS_EVENTS: Record<
+  | 'started'
+  | 'stopped'
+  | 'exited'
+  | 'created'
+  | 'joined'
+  | 'left'
+  | 'connected'
+  | 'reconnecting'
+  | 'reconnected'
+  | 'disconnected'
+  | 'synced'
+  | 'resyncing'
+  | 'autoSyncOn'
+  | 'autoSyncOff'
+  | 'micOn'
+  | 'micOff'
+  | 'micUnmuted'
+  | 'trackChanged'
+  | 'hostMuted'
+  | 'speakerMuted'
+  | 'speakerUnmuted'
+  | 'offlineMode'
+  | 'onlineMode'
+  | 'qualityAdapted'
+  | 'latency'
+  | 'paused'
+  | 'resumed'
+  | 'muted'
+  | 'kicked'
+  | 'hostchanged'
+  | 'copied',
+  StatusEventDef
+> = {
+  created: { pill: 'Room live', icon: '✚', msg: 'Room live', sub: 'Host created a jam room', tone: 'good' },
+  connected: { pill: 'In room', icon: '🔗', msg: 'In room', sub: 'Receiver connected and joined the room', tone: 'good' },
+  joined: { pill: 'Joined', icon: '👤', msg: 'Joined the broadcast', sub: 'A member joined the broadcast', tone: 'good' },
+  left: { pill: 'Left', icon: '↪', msg: 'Left the broadcast', sub: 'A member left the broadcast', tone: 'neutral' },
+  hostchanged: { pill: 'New host', icon: '👑', msg: 'New host', sub: 'Host role transferred to another member', tone: 'warn' },
+  exited: { pill: 'Room closed', icon: '⏏', msg: 'Room closed', sub: 'Host disbanded the room', tone: 'bad' },
+  started: { pill: 'Broadcast live', icon: '▶', msg: 'Broadcast live', sub: 'Host started audio broadcast', tone: 'good' },
+  stopped: { pill: 'Broadcast off', icon: '■', msg: 'Broadcast off', sub: 'Host stopped audio broadcast', tone: 'neutral' },
+  micOn: { pill: 'Mic live', icon: '🎙', msg: 'Mic live', sub: 'Host started live microphone sharing', tone: 'good' },
+  micOff: { pill: 'Mic muted', icon: '🔇', msg: 'Mic muted', sub: 'Host muted broadcast audio', tone: 'warn', platform: 'Web' },
+  micUnmuted: { pill: 'Audio live', icon: '🔊', msg: 'Audio live', sub: 'Host unmuted broadcast audio', tone: 'good', platform: 'Web' },
+  trackChanged: { pill: 'Now playing', icon: '♫', msg: 'Now playing', sub: 'Host started or switched a local song', tone: 'good' },
+  hostMuted: { pill: 'Host muted', icon: '🔇', msg: 'Host muted', sub: 'Host set master room volume to 0%', tone: 'warn' },
+  speakerMuted: { pill: 'Speaker muted', icon: '🔇', msg: 'Speaker muted', sub: 'Receiver muted local playback speaker', tone: 'warn' },
+  speakerUnmuted: { pill: 'Sound on', icon: '🔊', msg: 'Sound on', sub: 'Receiver unmuted local playback speaker', tone: 'good' },
+  synced: { pill: 'Synced', icon: '⏱', msg: 'Synced', sub: 'Playback locked in sync with host', tone: 'good' },
+  resyncing: { pill: 'Resyncing', icon: '⟳', msg: 'Resyncing', sub: 'Manual resync aligning clock offset', tone: 'warn' },
+  autoSyncOn: { pill: 'Auto-Sync On', icon: '⟳', msg: 'Auto-Sync On', sub: '1-second Auto-Sync enabled', tone: 'good' },
+  autoSyncOff: { pill: 'Auto-Sync Off', icon: '⏸', msg: 'Auto-Sync Off', sub: '1-second Auto-Sync paused', tone: 'neutral' },
+  reconnecting: { pill: 'Reconnecting', icon: '⟳', msg: 'Reconnecting', sub: 'Connection lost, retrying automatically', tone: 'warn' },
+  reconnected: { pill: 'Back online', icon: '✓', msg: 'Back online', sub: 'Connection and session restored', tone: 'good' },
+  qualityAdapted: { pill: 'Quality tuned', icon: '⚙', msg: 'Quality tuned', sub: 'Smart Auto adjusted stream bitrate', tone: 'good', platform: 'Web' },
+  offlineMode: { pill: 'Hotspot mode', icon: '📶', msg: 'Hotspot mode', sub: 'Switched to Offline Hotspot / Wi-Fi mode', tone: 'warn', platform: 'Mobile' },
+  onlineMode: { pill: 'Online mode', icon: '🌐', msg: 'Online mode', sub: 'Switched to Online Anywhere mode', tone: 'good', platform: 'Mobile' },
+  copied: { pill: 'Copied', icon: '⧉', msg: 'Copied', sub: 'Room invite / QR link copied', tone: 'neutral' },
+  disconnected: { pill: 'Offline', icon: '✕', msg: 'Offline', sub: 'Server disconnected', tone: 'bad' },
+  latency: { pill: 'High latency', icon: '⚠', msg: 'High latency', sub: 'High network latency warning', tone: 'bad' },
+  paused: { pill: 'Paused', icon: '❚❚', msg: 'Paused', sub: 'Host paused broadcast', tone: 'neutral' },
+  resumed: { pill: 'Resumed', icon: '▶', msg: 'Resumed', sub: 'Host resumed broadcast', tone: 'good' },
+  muted: { pill: 'Muted', icon: '🔇', msg: 'Muted', sub: 'Receiver muted by host', tone: 'warn' },
+  kicked: { pill: 'Removed', icon: '⛔', msg: 'Removed', sub: 'Receiver removed by host', tone: 'bad' },
+};
 
 export type StatusEventKey = keyof typeof STATUS_EVENTS;
 

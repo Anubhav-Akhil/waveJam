@@ -583,11 +583,44 @@ function updateClockPill() {
   if (rttEl) rttEl.textContent = usingP2pRtt ? `${Math.round(rtt)}ms P2P` : `${Math.round(rtt)}ms`;
 }
 
-function showBanner(message, kind = 'error') {
-  const pill = kind === 'info' ? 'Notice' : 'Alert';
-  const icon = kind === 'info' ? '●' : '⚠';
-  const sub = state.room ? `Room ${state.room.code}` : 'WaveJam notification';
-  showCustomStatus({ pill, icon, msg: message, sub, kind });
+function showBanner(message, kind = 'error', opts = null) {
+  const low = String(message || '').toLowerCase();
+  let tone = opts?.tone || (kind === 'info' ? 'good' : 'bad');
+  if (kind === 'info' && (low.includes('connecting') || low.includes('scanned room') || low.includes('cancelled'))) {
+    tone = 'warn';
+  }
+  const pill =
+    opts?.pill ||
+    (low.includes('your name')
+      ? 'Enter name'
+      : low.includes('room code')
+        ? 'Enter code'
+        : low.includes('connecting')
+          ? 'Connecting…'
+          : low.includes('scanned')
+            ? 'QR scanned'
+            : low.includes('online link')
+              ? 'Link ready'
+              : tone === 'bad'
+                ? 'Alert'
+                : tone === 'warn'
+                  ? 'Notice'
+                  : 'Status');
+  const icon =
+    opts?.icon ||
+    (low.includes('scanned')
+      ? '📷'
+      : low.includes('online link')
+        ? '🔗'
+        : low.includes('connecting')
+          ? '⏳'
+          : tone === 'bad'
+            ? '⚠'
+            : tone === 'warn'
+              ? 'ℹ'
+              : '✓');
+  const sub = opts?.sub || (state.room ? `Room ${state.room.code}` : 'WaveJam Web');
+  showCustomStatus({ pill, icon, msg: message, sub, kind, tone, platform: 'Web' });
 }
 
 function hideBanner() {
@@ -1222,8 +1255,8 @@ async function startHostCapture(kind, extraArg = null) {
       const trackLabel = info?.nowPlaying || meta.nowPlaying || 'Audio Track';
       showStatus('trackChanged', {
         pill: trackLabel,
-        msg: `Now playing: ${trackLabel}`,
-        sub: 'Streaming local audio track to room',
+        msg: trackLabel,
+        sub: 'Now playing',
       });
     } else {
       showStatus('started');

@@ -297,33 +297,98 @@ body.theme-receiver .app-shell {
   pointer-events: auto;
 }
 
+.wj-island-pill,
+.wj-island-wrap {
+  --wj-card: #1c1c1c;
+  --wj-card-2: #2c2c2c;
+  --wj-border: rgba(255, 255, 255, 0.1);
+  --wj-ink: #f2f2f2;
+  --wj-muted: #9a9a9a;
+  --wj-solid-bg: #c8f33c;
+  --wj-solid-ink: #1c1c1c;
+  --wj-good-bg: rgba(200, 243, 60, 0.13);
+  --wj-good-bd: rgba(200, 243, 60, 0.4);
+  --wj-good: #c8f33c;
+  --wj-warn-bg: rgba(255, 184, 77, 0.13);
+  --wj-warn-bd: rgba(255, 184, 77, 0.4);
+  --wj-warn: #ffb84d;
+  --wj-bad-bg: rgba(255, 107, 91, 0.14);
+  --wj-bad-bd: rgba(255, 107, 91, 0.42);
+  --wj-bad: #ff6b5b;
+}
+
+body.theme-receiver .wj-island-pill,
+body.theme-receiver .wj-island-wrap {
+  --wj-card: #f9f8f5;
+  --wj-card-2: #efede8;
+  --wj-border: #d9d6cf;
+  --wj-ink: #18181a;
+  --wj-muted: #6f6e6a;
+  --wj-solid-bg: #18181a;
+  --wj-solid-ink: #ffffff;
+  --wj-good-bg: #d6e9db;
+  --wj-good-bd: #a8cdb3;
+  --wj-good: #1e8a4c;
+  --wj-warn-bg: #f1e7d3;
+  --wj-warn-bd: #e0cfae;
+  --wj-warn: #a8741a;
+  --wj-bad-bg: #f3dcd8;
+  --wj-bad-bd: #e2b4ad;
+  --wj-bad: #b3402f;
+}
+
 .wj-island-pill {
-  --wj-accent: #c8f33c;
-  --wj-accent-glow: rgba(200, 243, 60, 0.4);
-  --wj-accent-soft: rgba(200, 243, 60, 0.16);
+  --wj-tone-bg: var(--wj-card);
+  --wj-tone-bd: var(--wj-border);
+  --wj-tone-dot: var(--wj-ink);
   position: relative;
   overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-width: 142px;
+  min-width: 124px;
   max-width: min(300px, 100%);
-  padding: 8px 15px;
-  border-radius: 15px;
-  color: #f2f2f2;
+  padding: 8px 16px;
+  border-radius: 999px;
+  color: var(--wj-ink);
   font: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
   cursor: pointer;
   touch-action: pan-x;
   user-select: none;
   will-change: transform, opacity;
   transform-origin: left center;
-  background: radial-gradient(120% 160% at 50% 130%, var(--wj-accent-glow), transparent 60%), #171717;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow: 0 0 20px var(--wj-accent-soft), 0 10px 22px rgba(0, 0, 0, 0.3);
-  animation: wjIslandEnter 0.46s cubic-bezier(0.22, 1.24, 0.36, 1) forwards;
+  background: var(--wj-tone-bg);
+  border: 1.5px solid var(--wj-tone-bd);
+  box-shadow: 0 0 22px rgba(200, 243, 60, 0.12), 0 8px 20px rgba(0, 0, 0, 0.25);
+  animation: wjIslandEnter 0.42s cubic-bezier(0.22, 1.24, 0.36, 1) forwards;
+}
+
+body.theme-receiver .wj-island-pill {
+  box-shadow: 0 6px 16px rgba(24, 24, 26, 0.08);
+}
+
+.wj-island-pill.wj-tone-good,
+.wj-island-wrap.wj-tone-good {
+  --wj-tone-bg: var(--wj-good-bg);
+  --wj-tone-bd: var(--wj-good-bd);
+  --wj-tone-dot: var(--wj-good);
+}
+
+.wj-island-pill.wj-tone-warn,
+.wj-island-wrap.wj-tone-warn {
+  --wj-tone-bg: var(--wj-warn-bg);
+  --wj-tone-bd: var(--wj-warn-bd);
+  --wj-tone-dot: var(--wj-warn);
+}
+
+.wj-island-pill.wj-tone-bad,
+.wj-island-wrap.wj-tone-bad {
+  --wj-tone-bg: var(--wj-bad-bg);
+  --wj-tone-bd: var(--wj-bad-bd);
+  --wj-tone-dot: var(--wj-bad);
 }
 
 .wj-island-pill::before {
@@ -360,27 +425,12 @@ body.theme-receiver .app-shell {
     display: none;
   }
   .wj-island-pill {
-    min-width: min(132px, 100%);
+    min-width: min(114px, 100%);
     max-width: min(230px, 100%);
     padding: 6.5px 12px;
     font-size: 12.2px;
     gap: 6px;
-    border-radius: 13px;
   }
-}
-
-.wj-island-pill.wj-danger {
-  --wj-accent: #ff6b6b;
-  --wj-accent-glow: rgba(255, 107, 107, 0.4);
-  --wj-accent-soft: rgba(255, 107, 107, 0.18);
-}
-
-.wj-island-i {
-  color: var(--wj-accent);
-  line-height: 1;
-  flex-shrink: 0;
-  display: inline-block;
-  animation: wjIconPop 0.45s cubic-bezier(0.22, 1.32, 0.36, 1) both;
 }
 
 .wj-island-label {
@@ -388,90 +438,118 @@ body.theme-receiver .app-shell {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+  animation: wjTextIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .wj-island-pill-dot {
-  width: 6px;
-  height: 6px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: var(--wj-accent);
-  box-shadow: 0 0 8px var(--wj-accent);
+  background: var(--wj-tone-dot);
+  box-shadow: 0 0 8px var(--wj-tone-dot);
   animation: wjDotPulse 2.1s ease-in-out infinite;
 }
 
+body.theme-receiver .wj-island-pill-dot {
+  box-shadow: none;
+}
+
 .wj-island-wrap {
-  --wj-accent: #c8f33c;
+  --wj-tone-bg: var(--wj-card);
+  --wj-tone-bd: var(--wj-border);
+  --wj-tone-dot: var(--wj-ink);
   position: relative;
   width: 100%;
-  margin-bottom: 26px;
-  touch-action: pan-x;
+  touch-action: none;
   user-select: none;
+  -webkit-user-select: none;
   will-change: transform, opacity;
-  animation: wjCardEnter 0.42s cubic-bezier(0.2, 1.2, 0.32, 1) forwards;
-}
-
-.wj-island-wrap.wj-danger {
-  --wj-accent: #ff6b6b;
-}
-
-.wj-island-wrap::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 -26px 0;
-  height: 70px;
-  border-radius: 0 0 28px 28px;
-  background: var(--wj-accent);
-}
-
-.wj-island-status {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -20px;
-  text-align: center;
-  font-size: 13px;
-  color: #1c1c1c;
-  z-index: 1;
-  font-weight: 500;
+  animation: wjCardEnter 0.32s cubic-bezier(0.2, 1.18, 0.32, 1) forwards;
 }
 
 .wj-island-card {
   position: relative;
-  z-index: 2;
   background: linear-gradient(160deg, #242424, #171717);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 28px;
-  padding: 20px;
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.42);
-  color: #f2f2f2;
+  border: 1.5px solid var(--wj-border);
+  border-radius: 32px;
+  padding: 22px;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.45), 0 0 26px rgba(200, 243, 60, 0.08);
+  color: var(--wj-ink);
 }
 
-.wj-island-row {
+body.theme-receiver .wj-island-card {
+  background: var(--wj-card);
+  box-shadow: 0 8px 24px rgba(24, 24, 26, 0.08);
+}
+
+.wj-island-top {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.wj-island-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 20px;
+  font-weight: 300;
+  color: var(--wj-ink);
+}
+
+.wj-island-brand b {
+  font-weight: 700;
+}
+
+.wj-island-logo {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--wj-solid-bg);
+  color: var(--wj-solid-ink);
+  display: grid;
+  place-items: center;
   font-size: 13px;
-  color: #9a9a9a;
+  font-weight: 700;
+  flex: none;
+}
+
+.wj-island-tag {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1.5px solid var(--wj-border);
+  background: var(--wj-card-2);
+  color: var(--wj-muted);
+  text-transform: uppercase;
 }
 
 .wj-island-who {
   display: flex;
-  gap: 14px;
+  gap: 16px;
   align-items: center;
-  margin: 20px 0;
-  animation: wjFadeSlideUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) 0.05s both;
+  margin: 22px 0;
 }
 
 .wj-island-ic {
-  width: 46px;
-  height: 46px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
-  background: #2c2c2c;
+  background: var(--wj-solid-bg);
+  color: var(--wj-solid-ink);
   display: grid;
   place-items: center;
-  font-size: 21px;
-  color: var(--wj-accent);
-  flex-shrink: 0;
+  font-size: 22px;
+  flex: none;
+  animation: wjIconPop 0.36s cubic-bezier(0.22, 1.24, 0.36, 1) both;
+}
+
+.wj-island-wrap.wj-tone-bad .wj-island-ic {
+  background: var(--wj-bad);
+  color: #ffffff;
 }
 
 .wj-island-text {
@@ -480,69 +558,72 @@ body.theme-receiver .app-shell {
 }
 
 .wj-island-msg {
-  font-size: 19px;
+  font-size: 20px;
+  font-weight: 700;
   margin: 0;
-  line-height: 1.28;
-  color: #f2f2f2;
+  line-height: 1.25;
+  color: var(--wj-ink);
+  word-break: break-word;
+  animation: wjTextIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.05s both;
 }
 
 .wj-island-sub {
+  font-family: var(--font-mono);
   font-size: 13px;
-  color: #9a9a9a;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 3px;
-}
-
-.wj-island-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: var(--wj-accent);
-  box-shadow: 0 0 8px var(--wj-accent);
+  color: var(--wj-muted);
+  text-transform: uppercase;
+  margin: 4px 0 0;
+  animation: wjTextIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
 }
 
 .wj-island-btn {
   width: 100%;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: #2c2c2c;
-  color: #f2f2f2;
-  border-radius: 14px;
-  padding: 12px;
+  border: 0;
+  border-radius: 999px;
+  padding: 14px;
+  background: var(--wj-solid-bg);
+  color: var(--wj-solid-ink);
   font: inherit;
-  font-size: 14px;
+  font-size: 16px;
+  font-weight: 600;
   cursor: pointer;
 }
 
-.wj-island-btn:hover {
-  border-color: var(--wj-accent);
-  color: var(--wj-accent);
+.wj-swipe {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  color: var(--wj-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wj-swipe-bar {
+  width: 44px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--wj-border);
+}
+
+.wj-swipe span:last-child {
+  animation: wjSwipeNudge 1.8s ease-in-out infinite;
 }
 
 .wj-leaving {
-  animation: wjIslandLeave 0.24s cubic-bezier(0.4, 0, 0.85, 0.5) forwards;
+  animation: wjIslandLeave 0.22s cubic-bezier(0.4, 0, 0.85, 0.5) forwards;
   pointer-events: none;
 }
 
 @keyframes wjIslandEnter {
   0% {
     opacity: 0;
-    filter: blur(4px);
-    transform: translateX(-14px) translateY(-3px) scale(0.7);
-  }
-  60% {
-    opacity: 1;
-    filter: blur(0);
-    transform: translateX(2px) translateY(0) scale(1.045);
-  }
-  82% {
-    transform: translateX(-1px) scale(0.985);
+    transform: translateX(-10px) translateY(-4px) scale(0.86);
   }
   100% {
     opacity: 1;
-    filter: blur(0);
     transform: translateX(0) translateY(0) scale(1);
   }
 }
@@ -550,27 +631,27 @@ body.theme-receiver .app-shell {
 @keyframes wjCardEnter {
   0% {
     opacity: 0;
-    transform: translateY(-16px) scale(0.84) perspective(640px) rotateX(10deg);
-  }
-  65% {
-    opacity: 1;
-    transform: translateY(2px) scale(1.015) perspective(640px) rotateX(-1deg);
+    transform: translateY(-8px) scale(0.9);
   }
   100% {
     opacity: 1;
-    transform: translateY(0) scale(1) perspective(640px) rotateX(0deg);
+    transform: translateY(0) scale(1);
   }
 }
 
-@keyframes wjFadeSlideUp {
-  from { opacity: 0; transform: translateY(8px); }
+@keyframes wjTextIn {
+  from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes wjSwipeNudge {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
 @keyframes wjIconPop {
-  0% { transform: scale(0.4) rotate(-18deg); opacity: 0; }
-  70% { transform: scale(1.16) rotate(4deg); opacity: 1; }
-  100% { transform: scale(1) rotate(0deg); opacity: 1; }
+  0% { transform: scale(0.65); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
 }
 
 @keyframes wjShimmerSweep {
@@ -580,21 +661,24 @@ body.theme-receiver .app-shell {
 
 @keyframes wjDotPulse {
   0%, 100% { transform: scale(1); opacity: 0.92; }
-  50% { transform: scale(1.38); opacity: 0.55; }
+  50% { transform: scale(1.32); opacity: 0.55; }
 }
 
 @keyframes wjIslandLeave {
   from { opacity: 1; transform: translateY(0) scale(1); }
-  to { opacity: 0; filter: blur(2px); transform: translateY(-16px) scale(0.8); }
+  to { opacity: 0; transform: translateY(-16px) scale(0.9); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .wj-island-pill,
   .wj-island-pill::before,
-  .wj-island-i,
+  .wj-island-label,
+  .wj-island-ic,
+  .wj-island-msg,
+  .wj-island-sub,
   .wj-island-pill-dot,
   .wj-island-wrap,
-  .wj-island-who,
+  .wj-swipe span:last-child,
   .wj-leaving {
     animation: none;
   }
