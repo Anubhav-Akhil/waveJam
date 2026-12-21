@@ -4,13 +4,16 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -24,20 +27,23 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Frosted glass-style floating window for the WaveJam Host app matching both Light & Dark themes:
- * - Top bar: Open App (left), uppercase track title + codec & participant pill (center), Close X (right)
- * - Middle row: Mute speaker toggle + 0..140% volume slider + percentage output
- * - Bottom bar: Centered 62dp Play/Pause control
+ * Compact glass-style floating window for the WaveJam Host app:
+ * - Minimized Bubble Mode: circular song artwork (when unmuted/playing) or WaveJam logo + participant count pill
+ * - Expanded Mode:
+ *   Top row: [Minimize −] [Track Title + Codec & Participants Pill] [Close ✕]
+ *   Middle row: [Volume SeekBar 0..140%] [%]
+ *   Bottom row: [Speaker Mute] [Play / Pause] [Open App]
  */
 class WaveJamFloatingOverlay(private val appContext: Context) {
   companion object {
@@ -73,10 +79,21 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private var windowMgr: WindowManager? = null
-  private var rootView: LinearLayout? = null
+  private var rootContainer: LinearLayout? = null
+  private var bubbleView: LinearLayout? = null
+  private var expandedCard: LinearLayout? = null
   private var params: WindowManager.LayoutParams? = null
 
-  private var openBtn: ImageView? = null
+  private var collapsed: Boolean = false
+
+  // Minimized bubble views
+  private var bubbleArtView: ImageView? = null
+  private var bubblePeopleView: ImageView? = null
+  private var bubbleCountView: TextView? = null
+  private var bubbleDotView: View? = null
+
+  // Expanded window views
+  private var minBtn: ImageView? = null
   private var closeBtn: ImageView? = null
   private var titleView: TextView? = null
   private var codecView: TextView? = null
@@ -84,13 +101,13 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
   private var peopleIconView: ImageView? = null
   private var countView: TextView? = null
   private var liveDotView: View? = null
-  private var speakerBtn: ImageView? = null
   private var volSlider: VolumeSeekView? = null
   private var volOutputView: TextView? = null
+  private var speakerBtn: ImageView? = null
   private var playPauseBtn: ImageView? = null
+  private var openBtn: ImageView? = null
 
   private var curDark: Boolean = false
-  private var curPlaying: Boolean = true
   private var curVolPct: Int = 100
   private var prevVolPct: Int = 105
   private var lastState = OverlayState(
@@ -100,7 +117,12 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     isPlaying = true,
     volumePct = 100,
     isDark = false,
+    artwork = null,
   )
+
+  private val appLogoBitmap: Bitmap? by lazy {
+    resolveAppLogoBitmap()
+  }
 
   private data class OverlayState(
     val title: String,
@@ -109,6 +131,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     val isPlaying: Boolean,
     val volumePct: Int,
     val isDark: Boolean,
+    val artwork: Bitmap?,
   )
 
   private data class Palette(
@@ -173,6 +196,25 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     }
   }
 
+  private fun resolveAppLogoBitmap(): Bitmap? {
+    return try {
+      val drawable = ContextCompat.getDrawable(appContext, R.mipmap.ic_launcher)
+        ?: appContext.packageManager.getApplicationIcon(appContext.packageName)
+      if (drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled) {
+        drawable.bitmap
+      } else {
+        val size = dp(36f).coerceAtLeast(64)
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(canvas)
+        bmp
+      }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
   fun showOrUpdate(
     title: String,
     codecLabel: String,
@@ -180,6 +222,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     isPlaying: Boolean,
     volumePct: Int,
     isDark: Boolean,
+    artwork: Bitmap? = null,
   ) {
     if (!canDrawOverlays(appContext)) {
       hide()
@@ -192,6 +235,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       isPlaying = isPlaying,
       volumePct = volumePct.coerceIn(0, 140),
       isDark = isDark,
+      artwork = artwork,
     )
     mainHandler.post {
       if (!canDrawOverlays(appContext)) return@post
@@ -209,41 +253,84 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
 
   @SuppressLint("ClickableViewAccessibility")
   private fun ensureAttached() {
-    if (rootView != null) return
+    if (rootContainer != null) return
     val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
     windowMgr = wm
 
     val pal = paletteFor(lastState.isDark)
     val screenW = appContext.resources.displayMetrics.widthPixels
-    val winWidth = min(dp(336f), screenW - dp(20f))
+    val winWidth = min(dp(266f), screenW - dp(24f))
 
-    val card = LinearLayout(appContext).apply {
+    val container = LinearLayout(appContext).apply {
       orientation = LinearLayout.VERTICAL
-      background = pillDrawable(pal.glassBg, 30f, pal.glassBorder, 1.5f)
-      setPadding(dp(16f), dp(14f), dp(16f), dp(16f))
-      elevation = dpf(14f)
+      gravity = Gravity.CENTER_HORIZONTAL
     }
 
-    // 1. Top Bar: [36dp Open App]  [Center Title + Codec & Participants Pill]  [36dp Close]
+    // 1. Minimized Bubble Pill: Circular Art/Logo + Participant Count + Live Dot
+    val bubble = LinearLayout(appContext).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      background = pillDrawable(pal.glassBg, 24f, pal.glassBorder, 1.4f)
+      setPadding(dp(6f), dp(5f), dp(10f), dp(5f))
+      elevation = dpf(10f)
+      isClickable = true
+      visibility = View.GONE
+    }
+    val bArt = ImageView(appContext).apply {
+      layoutParams = LinearLayout.LayoutParams(dp(28f), dp(28f)).apply { rightMargin = dp(7f) }
+      scaleType = ImageView.ScaleType.CENTER_CROP
+      background = pillDrawable(pal.softBg, 14f)
+      outlineProvider = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+          outline.setOval(0, 0, view.width, view.height)
+        }
+      }
+      clipToOutline = true
+      setImageBitmap(appLogoBitmap)
+    }
+    val bPeople = ImageView(appContext).apply {
+      layoutParams = LinearLayout.LayoutParams(dp(13f), dp(13f)).apply { rightMargin = dp(4f) }
+      scaleType = ImageView.ScaleType.FIT_CENTER
+    }
+    val bCount = TextView(appContext).apply {
+      setTextColor(pal.ink)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+      text = "1"
+    }
+    val bDot = View(appContext).apply {
+      layoutParams = LinearLayout.LayoutParams(dp(6f), dp(6f)).apply { leftMargin = dp(5f) }
+      background = pillDrawable(pal.good, 3f)
+    }
+    bubble.addView(bArt)
+    bubble.addView(bPeople)
+    bubble.addView(bCount)
+    bubble.addView(bDot)
+
+    // 2. Compact Expanded Glass Window
+    val card = LinearLayout(appContext).apply {
+      orientation = LinearLayout.VERTICAL
+      background = pillDrawable(pal.glassBg, 24f, pal.glassBorder, 1.4f)
+      setPadding(dp(13f), dp(11f), dp(13f), dp(12f))
+      elevation = dpf(12f)
+      layoutParams = LinearLayout.LayoutParams(winWidth, LinearLayout.LayoutParams.WRAP_CONTENT)
+    }
+
+    // Top row: [Minimize −] [Track Title + Codec & Participants Pill] [Close ✕]
     val topRow = LinearLayout(appContext).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
     }
 
-    val openIc = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(36f), dp(36f))
+    val mBtn = ImageView(appContext).apply {
+      layoutParams = LinearLayout.LayoutParams(dp(30f), dp(30f))
       scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(pal.softBg, 18f)
-      contentDescription = "Open WaveJam app"
+      background = pillDrawable(pal.softBg, 15f)
+      contentDescription = "Minimize floating window"
       setOnClickListener {
-        try {
-          val i = Intent(appContext, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-          }
-          appContext.startActivity(i)
-        } catch (_: Exception) {
-        }
+        collapsed = true
+        syncModeVisibility()
       }
     }
 
@@ -251,19 +338,19 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       orientation = LinearLayout.VERTICAL
       gravity = Gravity.CENTER_HORIZONTAL
       layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-        leftMargin = dp(8f)
-        rightMargin = dp(8f)
+        leftMargin = dp(6f)
+        rightMargin = dp(6f)
       }
     }
 
     val titleTv = TextView(appContext).apply {
       setTextColor(pal.ink)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
       typeface = Typeface.DEFAULT_BOLD
       gravity = Gravity.CENTER
       maxLines = 1
       ellipsize = TextUtils.TruncateAt.END
-      letterSpacing = 0.03f
+      letterSpacing = 0.02f
       text = "WAVEJAM LIVE"
     }
 
@@ -271,13 +358,13 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER
       layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(3f)
+        topMargin = dp(2f)
       }
     }
 
     val cdTv = TextView(appContext).apply {
       setTextColor(pal.muted)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
       typeface = Typeface.MONOSPACE
       maxLines = 1
       text = "ADPCM • 398K"
@@ -287,27 +374,27 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       background = pillDrawable(pal.softBg, 999f)
-      setPadding(dp(9f), dp(3f), dp(9f), dp(3f))
+      setPadding(dp(7f), dp(2f), dp(7f), dp(2f))
       layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        leftMargin = dp(8f)
+        leftMargin = dp(6f)
       }
     }
 
     val peopleIv = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(13f), dp(13f)).apply { rightMargin = dp(5f) }
+      layoutParams = LinearLayout.LayoutParams(dp(11f), dp(11f)).apply { rightMargin = dp(4f) }
       scaleType = ImageView.ScaleType.FIT_CENTER
     }
 
     val countTv = TextView(appContext).apply {
       setTextColor(pal.ink)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
       typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
       text = "1"
     }
 
     val dotView = View(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(6f), dp(6f)).apply { leftMargin = dp(5f) }
-      background = pillDrawable(pal.good, 3f)
+      layoutParams = LinearLayout.LayoutParams(dp(5f), dp(5f)).apply { leftMargin = dp(4f) }
+      background = pillDrawable(pal.good, 2.5f)
     }
 
     pcPill.addView(peopleIv)
@@ -318,10 +405,10 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     centerCol.addView(titleTv)
     centerCol.addView(subRow)
 
-    val closeIc = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(36f), dp(36f))
+    val cBtn = ImageView(appContext).apply {
+      layoutParams = LinearLayout.LayoutParams(dp(30f), dp(30f))
       scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(pal.softBg, 18f)
+      background = pillDrawable(pal.softBg, 15f)
       contentDescription = "Close floating window"
       setOnClickListener {
         WaveJamCoordinator.shared?.dismissOverlayForBackground()
@@ -329,23 +416,58 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       }
     }
 
-    topRow.addView(openIc)
+    topRow.addView(mBtn)
     topRow.addView(centerCol)
-    topRow.addView(closeIc)
+    topRow.addView(cBtn)
 
-    // 2. Volume Row: [Speaker Mute Button] [Custom SeekBar 0..140%] [105% Output]
+    // Middle row: [Volume SeekBar 0..140%] [100% Output] (NO mute button here)
     val volRow = LinearLayout(appContext).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(16f)
-        bottomMargin = dp(14f)
+        topMargin = dp(10f)
+        bottomMargin = dp(10f)
       }
     }
 
+    val slider = VolumeSeekView(appContext).apply {
+      layoutParams = LinearLayout.LayoutParams(0, dp(24f), 1f).apply {
+        rightMargin = dp(6f)
+      }
+      onChanged = { pct, finalRelease ->
+        curVolPct = pct
+        if (pct > 0) prevVolPct = pct
+        volOutputView?.text = "${pct}%"
+        refreshSpeakerGlyph()
+        if (finalRelease || abs(pct - lastState.volumePct) >= 2) {
+          WaveJamCoordinator.shared?.setMasterVolumeFromOverlay(pct)
+        }
+      }
+    }
+
+    val outTv = TextView(appContext).apply {
+      layoutParams = LinearLayout.LayoutParams(dp(38f), LinearLayout.LayoutParams.WRAP_CONTENT)
+      gravity = Gravity.END
+      setTextColor(pal.ink)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+      typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+      text = "100%"
+    }
+
+    volRow.addView(slider)
+    volRow.addView(outTv)
+
+    // Bottom row: [Speaker Mute]  [48dp Play/Pause]  [Open App]
+    val botRow = LinearLayout(appContext).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER
+      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+    }
+
     val spkBtn = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(28f), dp(28f))
+      layoutParams = LinearLayout.LayoutParams(dp(36f), dp(36f)).apply { rightMargin = dp(14f) }
       scaleType = ImageView.ScaleType.CENTER
+      background = pillDrawable(pal.softBg, 18f)
       contentDescription = "Mute volume"
       setOnClickListener {
         val nextVol = if (curVolPct > 0) {
@@ -362,55 +484,43 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       }
     }
 
-    val slider = VolumeSeekView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(0, dp(28f), 1f).apply {
-        leftMargin = dp(8f)
-        rightMargin = dp(8f)
-      }
-      onChanged = { pct, finalRelease ->
-        curVolPct = pct
-        if (pct > 0) prevVolPct = pct
-        volOutputView?.text = "${pct}%"
-        refreshSpeakerGlyph()
-        if (finalRelease || abs(pct - lastState.volumePct) >= 2) {
-          WaveJamCoordinator.shared?.setMasterVolumeFromOverlay(pct)
-        }
-      }
-    }
-
-    val outTv = TextView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(44f), LinearLayout.LayoutParams.WRAP_CONTENT)
-      gravity = Gravity.END
-      setTextColor(pal.ink)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-      typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-      text = "100%"
-    }
-
-    volRow.addView(spkBtn)
-    volRow.addView(slider)
-    volRow.addView(outTv)
-
-    // 3. Bottom Bar: Single 62dp Centered Play / Pause Circle
-    val botWrap = FrameLayout(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-    }
-
     val ppBtn = ImageView(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(62f), dp(62f), Gravity.CENTER_HORIZONTAL)
+      layoutParams = LinearLayout.LayoutParams(dp(48f), dp(48f))
       scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(pal.ink, 31f)
-      elevation = dpf(4f)
+      background = pillDrawable(pal.ink, 24f)
+      elevation = dpf(3f)
       contentDescription = "Pause or resume broadcast"
       setOnClickListener {
         WaveJamCoordinator.shared?.handleLockScreenAction(WaveJamCaptureService.ACTION_TOGGLE_PLAY)
       }
     }
-    botWrap.addView(ppBtn)
+
+    val oBtn = ImageView(appContext).apply {
+      layoutParams = LinearLayout.LayoutParams(dp(36f), dp(36f)).apply { leftMargin = dp(14f) }
+      scaleType = ImageView.ScaleType.CENTER
+      background = pillDrawable(pal.softBg, 18f)
+      contentDescription = "Open WaveJam app"
+      setOnClickListener {
+        try {
+          val i = Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+          }
+          appContext.startActivity(i)
+        } catch (_: Exception) {
+        }
+      }
+    }
+
+    botRow.addView(spkBtn)
+    botRow.addView(ppBtn)
+    botRow.addView(oBtn)
 
     card.addView(topRow)
     card.addView(volRow)
-    card.addView(botWrap)
+    card.addView(botRow)
+
+    container.addView(bubble)
+    container.addView(card)
 
     val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -419,7 +529,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       WindowManager.LayoutParams.TYPE_PHONE
     }
     val lp = WindowManager.LayoutParams(
-      winWidth,
+      WindowManager.LayoutParams.WRAP_CONTENT,
       WindowManager.LayoutParams.WRAP_CONTENT,
       typeFlag,
       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -430,24 +540,38 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       y = dp(76f)
     }
 
-    card.setOnTouchListener(makeDragTouchListener(card, wm, lp))
+    card.setOnTouchListener(makeDragTouchListener(container, wm, lp))
+    bubble.setOnTouchListener(makeDragTouchListener(container, wm, lp) {
+      collapsed = false
+      syncModeVisibility()
+    })
 
     try {
-      wm.addView(card, lp)
-      rootView = card
+      wm.addView(container, lp)
+      rootContainer = container
+      bubbleView = bubble
+      expandedCard = card
       params = lp
-      openBtn = openIc
-      closeBtn = closeIc
+
+      bubbleArtView = bArt
+      bubblePeopleView = bPeople
+      bubbleCountView = bCount
+      bubbleDotView = bDot
+
+      minBtn = mBtn
+      closeBtn = cBtn
       titleView = titleTv
       codecView = cdTv
       participantsPill = pcPill
       peopleIconView = peopleIv
       countView = countTv
       liveDotView = dotView
-      speakerBtn = spkBtn
       volSlider = slider
       volOutputView = outTv
+      speakerBtn = spkBtn
       playPauseBtn = ppBtn
+      openBtn = oBtn
+      syncModeVisibility()
     } catch (_: Exception) {
     }
   }
@@ -457,6 +581,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     targetView: View,
     wm: WindowManager,
     lp: WindowManager.LayoutParams,
+    onTap: (() -> Unit)? = null,
   ): View.OnTouchListener {
     var initX = 0
     var initY = 0
@@ -485,7 +610,28 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
           }
           moved
         }
+        MotionEvent.ACTION_UP -> {
+          if (!moved && onTap != null) {
+            onTap()
+            true
+          } else {
+            moved
+          }
+        }
         else -> false
+      }
+    }
+  }
+
+  private fun syncModeVisibility() {
+    bubbleView?.visibility = if (collapsed) View.VISIBLE else View.GONE
+    expandedCard?.visibility = if (collapsed) View.GONE else View.VISIBLE
+    val rv = rootContainer
+    val lp = params
+    if (rv != null && lp != null) {
+      try {
+        windowMgr?.updateViewLayout(rv, lp)
+      } catch (_: Exception) {
       }
     }
   }
@@ -493,18 +639,33 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
   private fun applyState(s: OverlayState) {
     val pal = paletteFor(s.isDark)
     curDark = s.isDark
-    curPlaying = s.isPlaying
     curVolPct = s.volumePct
     if (s.volumePct > 0) prevVolPct = s.volumePct
 
-    rootView?.background = pillDrawable(pal.glassBg, 30f, pal.glassBorder, 1.5f)
-    openBtn?.apply {
-      background = pillDrawable(pal.softBg, 18f)
-      setImageDrawable(OpenAppDrawable(pal.ink, dpf(17f)))
+    // Bubble styling & song art vs app logo
+    bubbleView?.background = pillDrawable(pal.glassBg, 24f, pal.glassBorder, 1.4f)
+    bubblePeopleView?.setImageDrawable(PeopleDrawable(pal.ink, dpf(13f)))
+    bubbleCountView?.apply {
+      setTextColor(pal.ink)
+      text = s.participantCount.toString()
+    }
+    val hasActiveOutput = s.isPlaying && s.volumePct > 0
+    val songArt = s.artwork
+    val bubbleBmp = if (hasActiveOutput && songArt != null && !songArt.isRecycled) songArt else appLogoBitmap
+    if (bubbleBmp != null && !bubbleBmp.isRecycled) {
+      bubbleArtView?.setImageBitmap(bubbleBmp)
+    }
+    bubbleDotView?.background = pillDrawable(if (hasActiveOutput) pal.good else pal.muted, 3f)
+
+    // Expanded card styling
+    expandedCard?.background = pillDrawable(pal.glassBg, 24f, pal.glassBorder, 1.4f)
+    minBtn?.apply {
+      background = pillDrawable(pal.softBg, 15f)
+      setImageDrawable(MinimizeDrawable(pal.ink, dpf(14f)))
     }
     closeBtn?.apply {
-      background = pillDrawable(pal.softBg, 18f)
-      setImageDrawable(CloseDrawable(pal.ink, dpf(17f)))
+      background = pillDrawable(pal.softBg, 15f)
+      setImageDrawable(CloseDrawable(pal.ink, dpf(14f)))
     }
     titleView?.apply {
       setTextColor(pal.ink)
@@ -515,12 +676,12 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       text = if (s.isPlaying) s.codecLabel.uppercase() else "PAUSED • ${s.codecLabel.uppercase()}"
     }
     participantsPill?.background = pillDrawable(pal.softBg, 999f)
-    peopleIconView?.setImageDrawable(PeopleDrawable(pal.ink, dpf(13f)))
+    peopleIconView?.setImageDrawable(PeopleDrawable(pal.ink, dpf(11f)))
     countView?.apply {
       setTextColor(pal.ink)
       text = s.participantCount.toString()
     }
-    liveDotView?.background = pillDrawable(if (s.isPlaying) pal.good else pal.muted, 3f)
+    liveDotView?.background = pillDrawable(if (hasActiveOutput) pal.good else pal.muted, 2.5f)
 
     volSlider?.apply {
       setPalette(pal.ink, pal.trackBg, pal.thumbRing)
@@ -533,9 +694,14 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     refreshSpeakerGlyph()
 
     playPauseBtn?.apply {
-      background = pillDrawable(pal.ink, 31f)
-      setImageDrawable(PlayPauseDrawable(pal.onInk, s.isPlaying, dpf(24f)))
+      background = pillDrawable(pal.ink, 24f)
+      setImageDrawable(PlayPauseDrawable(pal.onInk, s.isPlaying, dpf(20f)))
     }
+    openBtn?.apply {
+      background = pillDrawable(pal.softBg, 18f)
+      setImageDrawable(OpenAppDrawable(pal.ink, dpf(16f)))
+    }
+    syncModeVisibility()
   }
 
   private fun refreshSpeakerGlyph() {
@@ -545,14 +711,23 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       curVolPct < 50 -> 1
       else -> 2
     }
-    speakerBtn?.setImageDrawable(SpeakerDrawable(if (curVolPct <= 0) pal.muted else pal.ink, level, dpf(20f)))
+    speakerBtn?.apply {
+      background = pillDrawable(pal.softBg, 18f)
+      setImageDrawable(SpeakerDrawable(if (curVolPct <= 0) pal.muted else pal.ink, level, dpf(17f)))
+    }
   }
 
   private fun detachInternal() {
-    val rv = rootView ?: return
-    rootView = null
+    val rv = rootContainer ?: return
+    rootContainer = null
+    bubbleView = null
+    expandedCard = null
     params = null
-    openBtn = null
+    bubbleArtView = null
+    bubblePeopleView = null
+    bubbleCountView = null
+    bubbleDotView = null
+    minBtn = null
     closeBtn = null
     titleView = null
     codecView = null
@@ -560,10 +735,11 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     peopleIconView = null
     countView = null
     liveDotView = null
-    speakerBtn = null
     volSlider = null
     volOutputView = null
+    speakerBtn = null
     playPauseBtn = null
+    openBtn = null
     try {
       windowMgr?.removeView(rv)
     } catch (_: Exception) {
@@ -624,7 +800,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     }
 
     private fun updateFromX(rawX: Float, finalRelease: Boolean) {
-      val pad = dpf(9f)
+      val pad = dpf(8f)
       val usable = (width - pad * 2f).coerceAtLeast(1f)
       val norm = ((rawX - pad) / usable).coerceIn(0f, 1f)
       val next = (norm * 140f).roundToInt().coerceIn(0, 140)
@@ -640,9 +816,9 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
 
     override fun onDraw(canvas: Canvas) {
       super.onDraw(canvas)
-      val pad = dpf(9f)
+      val pad = dpf(8f)
       val cy = height / 2f
-      val trackH = dpf(6f)
+      val trackH = dpf(5f)
       val usable = (width - pad * 2f).coerceAtLeast(1f)
       val ratio = valPct / 140f
       val thumbX = pad + usable * ratio
@@ -656,10 +832,10 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       canvas.drawRoundRect(rect, trackH / 2f, trackH / 2f, fillPaint)
 
       ringPaint.color = ringHex
-      canvas.drawCircle(thumbX, cy, dpf(9f), ringPaint)
+      canvas.drawCircle(thumbX, cy, dpf(8f), ringPaint)
 
       thumbPaint.color = fillHex
-      canvas.drawCircle(thumbX, cy, dpf(6.5f), thumbPaint)
+      canvas.drawCircle(thumbX, cy, dpf(5.8f), thumbPaint)
     }
   }
 
@@ -670,6 +846,20 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     override fun setColorFilter(cf: android.graphics.ColorFilter?) {}
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+  }
+
+  private class MinimizeDrawable(color: Int, private val sz: Float) : SvgDrawable(sz) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      this.color = color
+      style = Paint.Style.STROKE
+      strokeWidth = sz * 0.13f
+      strokeCap = Paint.Cap.ROUND
+    }
+
+    override fun draw(canvas: Canvas) {
+      val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
+      canvas.drawLine(6f * s, 12f * s, 18f * s, 12f * s, p)
+    }
   }
 
   private class OpenAppDrawable(color: Int, private val sz: Float) : SvgDrawable(sz) {
@@ -702,7 +892,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       this.color = color
       style = Paint.Style.STROKE
-      strokeWidth = sz * 0.115f
+      strokeWidth = sz * 0.12f
       strokeCap = Paint.Cap.ROUND
     }
 

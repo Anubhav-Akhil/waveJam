@@ -2199,15 +2199,21 @@ test('Party Mode opens settings dropdown when turned ON and configures Beat-Sync
       tree!.root.findByProps({ testID: 'room-tab-vibes' }).props.onPress();
     });
 
-    // Starts OFF with settings dropdown closed
-    expect(tree!.root.findByProps({ testID: 'party-mode-card' })).toBeDefined();
+    // Starts OFF with settings dropdown closed, clean layout without standby/glow clutter
+    const partyCard = tree!.root.findByProps({ testID: 'party-mode-card' });
+    expect(partyCard).toBeDefined();
     expect(tree!.root.findAllByProps({ testID: 'party-mode-dropdown' }).length).toBe(0);
+    const offTreeJson = JSON.stringify(tree!.toJSON());
+    expect(offTreeJson).toContain('"Off"');
+    expect(offTreeJson).not.toContain('STANDBY');
 
     // Turn Party Mode ON -> dropdown automatically opens and updates native bridge
     await ReactTestRenderer.act(async () => {
       tree!.root.findByProps({ testID: 'party-mode-toggle' }).props.onPress();
     });
     expect(tree!.root.findByProps({ testID: 'party-mode-dropdown' })).toBeDefined();
+    expect(tree!.root.findAllByProps({ testID: 'party-glow-toggle' }).length).toBe(0);
+    expect(JSON.stringify(tree!.toJSON())).toContain('"On"');
     expect(WaveJamNative.setPartyConfig).toHaveBeenLastCalledWith(
       expect.objectContaining({
         enabled: true,

@@ -27,7 +27,7 @@ export const DEFAULT_PARTY_CONFIG: PartyConfig = {
   enabled: false,
   torchEnabled: true,
   hapticsEnabled: true,
-  screenGlowEnabled: true,
+  screenGlowEnabled: false,
   pattern: 'beat',
   sensitivity: 65,
   pulseDurationMs: 65,

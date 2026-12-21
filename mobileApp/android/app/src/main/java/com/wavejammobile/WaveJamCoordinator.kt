@@ -658,6 +658,7 @@ class WaveJamCoordinator(
     val codecText = codecProfile.label.uppercase().replaceFirst(" ", " • ")
     val volPct = (player.masterVolume * 100f).roundToInt().coerceIn(0, 140)
     val participants = onlineListenerIds.size + 1
+    val artBmp = captureArtworkBitmap ?: if (captureSourceType == "system") snap?.artwork else null
     floatingOverlay.showOrUpdate(
       title = captureNowPlaying.ifBlank { fallbackTitle },
       codecLabel = codecText,
@@ -665,6 +666,7 @@ class WaveJamCoordinator(
       isPlaying = isPlayingOrUnmuted,
       volumePct = volPct,
       isDark = overlayDarkTheme,
+      artwork = artBmp,
     )
   }
 
@@ -1634,6 +1636,7 @@ class WaveJamCoordinator(
     if (paused) partyController.silence()
     WaveJamCaptureService.activeInstance?.setFilePaused(paused)
     refreshCaptureServiceMedia()
+    syncFloatingOverlay()
   }
 
   fun seekFileSeconds(sec: Double) {
