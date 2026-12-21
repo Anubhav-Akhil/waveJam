@@ -629,6 +629,12 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     val rv = rootContainer
     val lp = params
     if (rv != null && lp != null) {
+      if (!collapsed) {
+        val screenW = appContext.resources.displayMetrics.widthPixels
+        val estCardW = min(dp(266f), screenW - dp(24f))
+        val maxShift = (screenW - estCardW).coerceAtLeast(0) / 2
+        lp.x = lp.x.coerceIn(-maxShift, maxShift)
+      }
       try {
         windowMgr?.updateViewLayout(rv, lp)
       } catch (_: Exception) {
