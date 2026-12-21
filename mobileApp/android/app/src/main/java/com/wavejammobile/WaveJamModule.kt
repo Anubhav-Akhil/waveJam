@@ -426,6 +426,7 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   @ReactMethod
   fun setCaptureMuted(muted: Boolean) {
     coordinator.captureMuted = muted
+    coordinator.refreshCaptureServiceMedia()
     emitToJs("wj:capture", mapOf(
       "active" to coordinator.isCapturing,
       "muted" to muted,
@@ -471,16 +472,51 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   @ReactMethod
   fun enableReceiverAudio() {
     coordinator.player.enable()
+    coordinator.refreshCaptureServiceMedia()
   }
 
   @ReactMethod
   fun disableReceiverAudio() {
     coordinator.player.disable()
+    coordinator.refreshCaptureServiceMedia()
   }
 
   @ReactMethod
   fun setReceiverMuted(muted: Boolean) {
     coordinator.player.muted = muted
+    coordinator.refreshCaptureServiceMedia()
+  }
+
+  @ReactMethod
+  fun isMediaListenerEnabled(promise: Promise) {
+    promise.resolve(WaveJamNotificationListenerService.isNotificationAccessEnabled(reactCtx))
+  }
+
+  @ReactMethod
+  fun openMediaListenerSettings(promise: Promise) {
+    val activity = reactCtx.currentActivity
+    if (activity == null) {
+      promise.resolve(false)
+      return
+    }
+    promise.resolve(WaveJamNotificationListenerService.openNotificationAccessSettings(activity))
+  }
+
+  @ReactMethod
+  fun getDetectedMediaMetadata(promise: Promise) {
+    val enabled = WaveJamNotificationListenerService.isNotificationAccessEnabled(reactCtx)
+    if (enabled) {
+      WaveJamNotificationListenerService.refreshNow(reactCtx)
+    }
+    val snap = coordinator.externalMediaSnapshot ?: WaveJamNotificationListenerService.latestSnapshot
+    val map = Arguments.createMap()
+    map.putBoolean("enabled", enabled)
+    map.putString("title", snap?.title ?: "")
+    map.putString("artist", snap?.artist ?: "")
+    map.putString("sourceApp", snap?.sourceApp ?: "")
+    map.putBoolean("playing", snap?.playing ?: false)
+    map.putString("formatted", snap?.formatNowPlaying() ?: "")
+    promise.resolve(map)
   }
 
   @ReactMethod

@@ -242,6 +242,30 @@ export const WaveJamNative = {
     return NativeBridge.getOfflineTrackDurations(uris);
   },
 
+  async isMediaListenerEnabled(): Promise<boolean> {
+    if (!NativeBridge?.isMediaListenerEnabled) return false;
+    return Boolean(await NativeBridge.isMediaListenerEnabled());
+  },
+
+  async openMediaListenerSettings(): Promise<boolean> {
+    if (!NativeBridge?.openMediaListenerSettings) return false;
+    return Boolean(await NativeBridge.openMediaListenerSettings());
+  },
+
+  async getDetectedMediaMetadata(): Promise<{
+    enabled: boolean;
+    title: string;
+    artist: string;
+    sourceApp: string;
+    playing: boolean;
+    formatted: string;
+  }> {
+    if (!NativeBridge?.getDetectedMediaMetadata) {
+      return { enabled: false, title: '', artist: '', sourceApp: '', playing: false, formatted: '' };
+    }
+    return NativeBridge.getDetectedMediaMetadata();
+  },
+
   async startOfflineFileStream(
     uri: string,
     title: string,

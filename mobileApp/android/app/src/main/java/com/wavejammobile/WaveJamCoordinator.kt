@@ -168,7 +168,11 @@ class WaveJamCoordinator(
   @Volatile var isCapturing: Boolean = false
   @Volatile var captureSourceType: String = "none"
   @Volatile var captureNowPlaying: String = ""
+  @Volatile var remoteNowPlaying: String = ""
   @Volatile var captureMuted: Boolean = false
+  @Volatile var filePausedState: Boolean = false
+  @Volatile private var lastConfigGeneration: Int = -1
+  @Volatile var externalMediaSnapshot: WaveJamNotificationListenerService.MediaSnapshot? = null
   @Volatile var inputGain: Float = 1.4f
   @Volatile var selectedCodec: String = "adpcm"
   @Volatile var effectiveCodec: String = "adpcm"
@@ -979,6 +983,8 @@ class WaveJamCoordinator(
           if (sc != null) {
             player.offlineSourceType = sc.optString("sourceType", "system")
             remoteStreamActive = sc.optBoolean("active", false)
+            remoteNowPlaying = sc.optString("nowPlaying", "")
+            lastConfigGeneration = sc.optInt("generation", -1)
           }
           val roomUdp = room.optInt("udpPort", remoteUdpPort)
           if (offlineFlag && role == "host") {
@@ -1019,6 +1025,11 @@ class WaveJamCoordinator(
           if (sc != null) {
             player.offlineSourceType = sc.optString("sourceType", player.offlineSourceType)
             remoteStreamActive = sc.optBoolean("active", remoteStreamActive)
+            val np = sc.optString("nowPlaying", "")
+            if (np != remoteNowPlaying) {
+              remoteNowPlaying = np
+              refreshCaptureServiceMedia()
+            }
           }
           updateOnlinePeersFromRoom(room)
         }
@@ -1028,6 +1039,8 @@ class WaveJamCoordinator(
         roomCode = null
         role = null
         remoteStreamActive = false
+        remoteNowPlaying = ""
+        lastConfigGeneration = -1
         stopOfflineUdpTransport()
         resetP2pState()
         player.disable()
@@ -1039,6 +1052,8 @@ class WaveJamCoordinator(
         roomCode = null
         role = null
         remoteStreamActive = false
+        remoteNowPlaying = ""
+        lastConfigGeneration = -1
         stopOfflineUdpTransport()
         resetP2pState()
         player.disable()
@@ -1061,14 +1076,25 @@ class WaveJamCoordinator(
         isOnlineMode = !offlineFlag
         player.offlineDirectSync = offlineFlag
         clockSync.lowLatencyLanMode = offlineFlag
+        val wasActive = remoteStreamActive
         remoteStreamActive = true
         lastUdpRxWallMs = System.currentTimeMillis()
         val sc = msg.optJSONObject("streamConfig")
         player.offlineSourceType = sc?.optString("sourceType") ?: msg.optString("sourceType", player.offlineSourceType)
+        val nextGen = sc?.optInt("generation", lastConfigGeneration) ?: msg.optInt("generation", lastConfigGeneration)
+        val nextNp = sc?.optString("nowPlaying") ?: msg.optString("nowPlaying", remoteNowPlaying)
+        val genChanged = !wasActive || nextGen != lastConfigGeneration
+        lastConfigGeneration = nextGen
+        if (nextNp != remoteNowPlaying || genChanged) {
+          remoteNowPlaying = nextNp
+          if (role != "host") refreshCaptureServiceMedia()
+        }
         val cfgUdp = msg.optInt("udpPort", remoteUdpPort)
         if (offlineFlag && role != "host") {
           if (cfgUdp > 0) startOfflineUdpTransport(cfgUdp)
-          clockSync.recalibrateBurst()
+          if (genChanged || !udpVerified) {
+            clockSync.recalibrateBurst()
+          }
         }
         emitEvent("wj:room", mapOf("json" to rawText))
       }
@@ -1093,8 +1119,11 @@ class WaveJamCoordinator(
       }
       "host:stream-stop" -> {
         remoteStreamActive = false
+        remoteNowPlaying = ""
+        lastConfigGeneration = -1
         if (role != "host") {
           player.resetBuffer()
+          refreshCaptureServiceMedia()
         }
         emitEvent("wj:room", mapOf("json" to rawText))
       }
@@ -1244,8 +1273,19 @@ class WaveJamCoordinator(
   fun onCaptureStarted(sourceType: String, title: String, srcSampleRate: Int) {
     isCapturing = true
     captureMuted = false
+    filePausedState = false
     captureSourceType = sourceType
-    captureNowPlaying = title
+    var effectiveTitle = title
+    if (sourceType == "system") {
+      WaveJamNotificationListenerService.refreshNow(appContext)
+      val snap = externalMediaSnapshot ?: WaveJamNotificationListenerService.latestSnapshot
+      if (snap != null) {
+        externalMediaSnapshot = snap
+        val formatted = snap.formatNowPlaying()
+        if (formatted.isNotBlank()) effectiveTitle = formatted
+      }
+    }
+    captureNowPlaying = effectiveTitle
     player.offlineDirectSync = !isOnlineMode
     player.offlineSourceType = sourceType
     if (sourceType == "file") {
@@ -1257,11 +1297,12 @@ class WaveJamCoordinator(
       player.disable()
     }
     broadcastStreamConfig(srcSampleRate)
+    refreshCaptureServiceMedia()
     emitEvent("wj:capture", mapOf(
       "active" to true,
       "muted" to false,
       "sourceType" to sourceType,
-      "nowPlaying" to title,
+      "nowPlaying" to effectiveTitle,
     ))
   }
 
@@ -1269,6 +1310,7 @@ class WaveJamCoordinator(
     val wasFile = captureSourceType == "file"
     isCapturing = false
     captureMuted = false
+    filePausedState = false
     captureSourceType = "none"
     captureNowPlaying = ""
     if (wasFile && role == "host" && player.isEnabled()) {
@@ -1282,6 +1324,100 @@ class WaveJamCoordinator(
       "nowPlaying" to "",
       "reason" to reason,
     ))
+  }
+
+  fun onExternalMediaChanged(snapshot: WaveJamNotificationListenerService.MediaSnapshot) {
+    externalMediaSnapshot = snapshot
+    val formatted = snapshot.formatNowPlaying()
+    emitEvent("wj:media-metadata", mapOf(
+      "title" to snapshot.title,
+      "artist" to snapshot.artist,
+      "sourceApp" to snapshot.sourceApp,
+      "playing" to snapshot.playing,
+      "formatted" to formatted,
+      "enabled" to WaveJamNotificationListenerService.isNotificationAccessEnabled(appContext),
+    ))
+    if (isCapturing && captureSourceType == "system") {
+      val nextNp = formatted.ifBlank { "Phone Device Audio" }
+      if (nextNp != captureNowPlaying) {
+        captureNowPlaying = nextNp
+        broadcastStreamConfig(48000)
+        emitEvent("wj:capture", mapOf(
+          "active" to true,
+          "muted" to captureMuted,
+          "sourceType" to "system",
+          "nowPlaying" to nextNp,
+        ))
+      }
+      refreshCaptureServiceMedia()
+    }
+  }
+
+  fun onExternalMediaCleared() {
+    externalMediaSnapshot = null
+    emitEvent("wj:media-metadata", mapOf(
+      "title" to "",
+      "artist" to "",
+      "sourceApp" to "",
+      "playing" to false,
+      "formatted" to "",
+      "enabled" to WaveJamNotificationListenerService.isNotificationAccessEnabled(appContext),
+    ))
+    if (isCapturing && captureSourceType == "system" && captureNowPlaying != "Phone Device Audio") {
+      captureNowPlaying = "Phone Device Audio"
+      broadcastStreamConfig(48000)
+      emitEvent("wj:capture", mapOf(
+        "active" to true,
+        "muted" to captureMuted,
+        "sourceType" to "system",
+        "nowPlaying" to "Phone Device Audio",
+      ))
+      refreshCaptureServiceMedia()
+    }
+  }
+
+  fun handleLockScreenAction(action: String) {
+    when (action) {
+      WaveJamCaptureService.ACTION_TOGGLE_PLAY -> {
+        if (isCapturing && captureSourceType == "file") {
+          val nextPaused = !filePausedState
+          filePausedState = nextPaused
+          WaveJamCaptureService.activeInstance?.setFilePaused(nextPaused)
+          refreshCaptureServiceMedia()
+          emitEvent("wj:media-action", mapOf("action" to "toggle-file-pause", "paused" to nextPaused))
+        } else if (isCapturing) {
+          val nextMuted = !captureMuted
+          captureMuted = nextMuted
+          refreshCaptureServiceMedia()
+          emitEvent("wj:capture", mapOf(
+            "active" to true,
+            "muted" to nextMuted,
+            "sourceType" to captureSourceType,
+            "nowPlaying" to captureNowPlaying,
+          ))
+          emitEvent("wj:media-action", mapOf("action" to "toggle-capture-mute", "muted" to nextMuted))
+        } else if (role != "host" && roomCode != null) {
+          val nextMuted = !player.muted
+          player.muted = nextMuted
+          refreshCaptureServiceMedia()
+          emitEvent("wj:media-action", mapOf("action" to "toggle-receiver-mute", "muted" to nextMuted))
+        }
+      }
+      WaveJamCaptureService.ACTION_PREV -> {
+        emitEvent("wj:media-action", mapOf("action" to "prev"))
+      }
+      WaveJamCaptureService.ACTION_NEXT -> {
+        emitEvent("wj:media-action", mapOf("action" to "next"))
+      }
+      WaveJamCaptureService.ACTION_RESYNC -> {
+        resyncNow()
+        emitEvent("wj:media-action", mapOf("action" to "resync"))
+      }
+    }
+  }
+
+  fun refreshCaptureServiceMedia() {
+    WaveJamCaptureService.activeInstance?.refreshMediaFromCoordinator()
   }
 
   fun onCaptureError(message: String) {
@@ -1348,7 +1484,9 @@ class WaveJamCoordinator(
   }
 
   fun setFilePaused(paused: Boolean) {
+    filePausedState = paused
     WaveJamCaptureService.activeInstance?.setFilePaused(paused)
+    refreshCaptureServiceMedia()
   }
 
   fun seekFileSeconds(sec: Double) {

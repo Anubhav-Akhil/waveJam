@@ -285,6 +285,16 @@ function WaveJamApp({
   const [capturing, setCapturing] = useState(false);
   const [captureMuted, setCaptureMuted] = useState(false);
   const [captureSource, setCaptureSource] = useState('none');
+  const [mediaListenerEnabled, setMediaListenerEnabled] = useState(false);
+  const [detectedMedia, setDetectedMedia] = useState<{
+    title: string;
+    artist: string;
+    sourceApp: string;
+    playing: boolean;
+    formatted: string;
+  } | null>(null);
+  const prevOfflineHandlerRef = useRef<() => void>(() => {});
+  const nextOfflineHandlerRef = useRef<() => void>(() => {});
   const [inputGain, setInputGain] = useState(1.4);
   const [roomLatency, setRoomLatency] = useState(260);
   const [masterVol, setMasterVol] = useState(1.0);
@@ -1141,17 +1151,23 @@ function WaveJamApp({
               } else if (nextCfg?.sourceType === 'file' && nextTrack) {
                 showStatusEvent('trackChanged', {
                   pill: nextTrack,
-                  text: `Now playing: ${nextTrack}`,
-                  sub: 'Streaming local song in sync',
+                  text: nextTrack,
+                  sub: 'Now playing',
                 });
               } else {
                 showStatusEvent('started');
               }
-            } else if (nextActive && nextCfg?.sourceType === 'file' && nextTrack && nextTrack !== prevTrack) {
+            } else if (
+              nextActive &&
+              (nextCfg?.sourceType === 'file' || nextCfg?.sourceType === 'system') &&
+              nextTrack &&
+              nextTrack !== prevTrack &&
+              nextTrack !== 'Phone Device Audio'
+            ) {
               showStatusEvent('trackChanged', {
                 pill: nextTrack,
-                text: `Now playing: ${nextTrack}`,
-                sub: 'Switched offline song',
+                text: nextTrack,
+                sub: 'Now playing',
               });
             }
             setRoom((prev) =>
@@ -1228,10 +1244,51 @@ function WaveJamApp({
         } else if (source === 'system' || source === 'mic') {
           setOfflineSongsSelected(false);
         }
+        if (active && typeof p.nowPlaying === 'string' && p.nowPlaying) {
+          const np = p.nowPlaying;
+          setRoom((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  streamConfig: { ...prev.streamConfig, active: true, sourceType: source, nowPlaying: np },
+                }
+              : prev,
+          );
+        }
         if (!active || source !== 'file') {
           setFileProgress((prev) => (prev.playing ? { ...prev, playing: false } : prev));
         }
         if (p.reason) showToast(p.reason, 'info');
+      }),
+      WaveJamNative.addListener('wj:media-metadata', (p) => {
+        setMediaListenerEnabled(Boolean(p?.enabled ?? true));
+        if (p?.title) {
+          setDetectedMedia({
+            title: String(p.title),
+            artist: String(p.artist || ''),
+            sourceApp: String(p.sourceApp || ''),
+            playing: Boolean(p.playing),
+            formatted: String(p.formatted || p.title),
+          });
+        } else {
+          setDetectedMedia(null);
+        }
+      }),
+      WaveJamNative.addListener('wj:media-action', (p) => {
+        const act = String(p?.action || '');
+        if (act === 'prev') {
+          prevOfflineHandlerRef.current();
+        } else if (act === 'next') {
+          nextOfflineHandlerRef.current();
+        } else if (act === 'toggle-file-pause') {
+          setFileProgress((prev) => ({ ...prev, playing: !p?.paused }));
+        } else if (act === 'toggle-capture-mute') {
+          setCaptureMuted(Boolean(p?.muted));
+        } else if (act === 'toggle-receiver-mute') {
+          setPlayerMuted(Boolean(p?.muted));
+        } else if (act === 'resync') {
+          showStatusEvent('resyncing');
+        }
       }),
       WaveJamNative.addListener('wj:telemetry', (p) => {
         const nextStatus = p.status || 'waiting';
@@ -1427,6 +1484,12 @@ function WaveJamApp({
     appActiveRef.current = initialActive;
     setAppActive(initialActive);
     WaveJamNative.setUiForeground?.(initialActive);
+    WaveJamNative.getDetectedMediaMetadata()
+      .then((m) => {
+        setMediaListenerEnabled(Boolean(m?.enabled));
+        setDetectedMedia(m?.title ? m : null);
+      })
+      .catch(() => {});
     if (!WaveJamNative.isAvailable || !AppState?.addEventListener) return;
     const sub = AppState.addEventListener('change', (nextState) => {
       const activeNow = nextState === 'active';
@@ -1434,6 +1497,12 @@ function WaveJamApp({
       setAppActive(activeNow);
       WaveJamNative.setUiForeground?.(activeNow);
       if (!activeNow) return;
+      WaveJamNative.getDetectedMediaMetadata()
+        .then((m) => {
+          setMediaListenerEnabled(Boolean(m?.enabled));
+          setDetectedMedia(m?.title ? m : null);
+        })
+        .catch(() => {});
       if (!updateInfoRef.current || Date.now() - lastUpdateAttemptRef.current > 5 * 60_000) {
         runSilentUpdateCheck(serverUrlRef.current, false);
       }
@@ -1946,6 +2015,9 @@ function WaveJamApp({
     }
     playOfflineTrackAt((curIdx - 1 + list.length) % list.length, list);
   };
+
+  prevOfflineHandlerRef.current = handlePrevOfflineTrack;
+  nextOfflineHandlerRef.current = handleNextOfflineTrack;
 
   const handleCycleRepeatMode = () => {
     setRepeatMode((cur) => {
@@ -3491,6 +3563,40 @@ function WaveJamApp({
                       <Text style={styles.tileTitle}>Whole Device Audio</Text>
                       <Text style={styles.tileSub}>Spotify • YT Music • System</Text>
                     </Pressable>
+                  </View>
+                )}
+
+                {!showOfflineSongPlayer && (
+                  <View testID="media-listener-card" style={styles.mediaListenerStrip}>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.mediaListenerTitle} numberOfLines={1}>
+                        {mediaListenerEnabled
+                          ? detectedMedia?.title
+                            ? `♫ ${detectedMedia.title}${detectedMedia.artist ? ` — ${detectedMedia.artist}` : ''}`
+                            : 'Song & Artist Detection Active'
+                          : 'Show Real Song & Artist'}
+                      </Text>
+                      <Text style={styles.mutedXs} numberOfLines={1}>
+                        {mediaListenerEnabled
+                          ? detectedMedia?.sourceApp
+                            ? `Live from ${detectedMedia.sourceApp} • Lock Screen Player Active`
+                            : 'Play Spotify / YT Music — auto-syncs title to all listeners'
+                          : 'Enable Notification Access to read live Spotify / YT Music song & artist'}
+                      </Text>
+                    </View>
+                    {!mediaListenerEnabled ? (
+                      <Pressable
+                        testID="enable-media-listener-btn"
+                        style={[styles.chipBtn, styles.chipBtnActive, { marginRight: 0, flexShrink: 0 }]}
+                        onPress={() => WaveJamNative.openMediaListenerSettings()}
+                      >
+                        <Text style={[styles.chipText, styles.chipTextActive]}>Enable</Text>
+                      </Pressable>
+                    ) : (
+                      <View style={[styles.badgeOutline, { borderColor: theme.green, flexShrink: 0 }]}>
+                        <Text style={[styles.badgeOutlineText, { color: theme.green }]}>LIVE</Text>
+                      </View>
+                    )}
                   </View>
                 )}
 
@@ -5764,6 +5870,23 @@ function createStyles(C: ThemePalette) {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
+  },
+  mediaListenerStrip: {
+    marginTop: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: C.surfaceMuted,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: C.border,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  mediaListenerTitle: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: C.ink,
   },
   fileTransportRow: {
     flexDirection: 'row',

@@ -467,12 +467,29 @@ function handleServerMessage(msg) {
 
     case 'host:stream-config': {
       const wasActive = Boolean(state.room?.streamConfig?.active);
+      const prevNp = state.room?.streamConfig?.nowPlaying || '';
       if (state.room) {
         state.room.streamConfig = msg.streamConfig;
         state.room.targetLatencyMs = msg.targetLatencyMs;
       }
+      const nextNp = msg.streamConfig?.nowPlaying || '';
       if (!wasActive && msg.streamConfig?.active) {
-        showStatus('started');
+        if (msg.streamConfig?.sourceType === 'mic') {
+          showStatus('micOn');
+        } else if (nextNp && nextNp !== 'Phone Device Audio' && nextNp !== 'Live Device Audio') {
+          showStatus('trackChanged', { pill: nextNp, msg: nextNp, sub: 'Now playing' });
+        } else {
+          showStatus('started');
+        }
+      } else if (
+        wasActive &&
+        msg.streamConfig?.active &&
+        nextNp &&
+        nextNp !== prevNp &&
+        nextNp !== 'Phone Device Audio' &&
+        nextNp !== 'Live Device Audio'
+      ) {
+        showStatus('trackChanged', { pill: nextNp, msg: nextNp, sub: 'Now playing' });
       }
       playerEngine.setTargetLatency(msg.targetLatencyMs);
       playerEngine.updateMediaSession(msg.streamConfig?.nowPlaying, state.room?.title);

@@ -1695,3 +1695,181 @@ test('Notification pills & expandable cards match Light and Dark palettes across
     });
   }
 });
+
+test('Whole-device media listener detection and Lock-Screen media actions sync Host and Receiver cleanly', async () => {
+  const prevAvailable = WaveJamNative.isAvailable;
+  const listeners: Record<string, (p: any) => void> = {};
+  const origAddListener = WaveJamNative.addListener;
+  const origConnect = WaveJamNative.connect;
+  const origGetPref = WaveJamNative.getPref;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const origGetMeta = WaveJamNative.getDetectedMediaMetadata;
+  const origOpenMeta = WaveJamNative.openMediaListenerSettings;
+  const origStartServer = WaveJamNative.startOfflineServer;
+  const origLoadFolder = WaveJamNative.loadSavedOfflineFolder;
+  const origStartFile = WaveJamNative.startOfflineFileStream;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.addListener = jest.fn((ev, cb) => {
+    listeners[ev] = cb;
+    return { remove: () => {} };
+  });
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 69,
+    versionName: '1.0.69',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.getDetectedMediaMetadata = jest.fn().mockResolvedValue({
+    enabled: false,
+    title: '',
+    artist: '',
+    sourceApp: '',
+    playing: false,
+    formatted: '',
+  });
+  WaveJamNative.openMediaListenerSettings = jest.fn().mockResolvedValue(true);
+  WaveJamNative.startOfflineServer = jest.fn().mockResolvedValue({
+    port: 3000,
+    ips: [{ name: 'wlan0', address: '192.168.43.1' }],
+  });
+  WaveJamNative.loadSavedOfflineFolder = jest.fn().mockResolvedValue({
+    folderUri: 'content://folder/music',
+    tracks: [
+      { uri: 'content://song/1', name: 'Midnight Drive.mp3' },
+      { uri: 'content://song/2', name: 'Solar Echo.mp3' },
+    ],
+  });
+  WaveJamNative.startOfflineFileStream = jest.fn().mockResolvedValue(true);
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+
+    const pressByText = (text: string) => {
+      const labelNode = tree!.root.findAll((n) => n.props?.children === text)[0];
+      let cur: any = labelNode;
+      while (cur && typeof cur.props?.onPress !== 'function') cur = cur.parent;
+      return cur;
+    };
+
+    await ReactTestRenderer.act(async () => {
+      pressByText('Broadcast').props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      await pressByText('Offline Hotspot / Wi-Fi').props.onPress();
+    });
+    const nameInput = tree!.root.findAll((n) => n.props?.placeholder === 'Enter your name (e.g. Anubhav)')[0];
+    await ReactTestRenderer.act(async () => {
+      nameInput.props.onChangeText('Anubhav');
+    });
+    await ReactTestRenderer.act(async () => {
+      await pressByText('Start Offline Broadcast').props.onPress();
+    });
+
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:hello']?.({ clientId: 'h1' });
+      listeners['wj:room']?.({
+        json: JSON.stringify({
+          type: 'room:joined',
+          role: 'host',
+          room: {
+            code: 'LOCK1',
+            title: "Anubhav's Jam",
+            hostName: 'Anubhav',
+            hostId: 'h1',
+            offline: true,
+            targetLatencyMs: 0,
+            masterVolume: 1.0,
+            streamConfig: { active: false, generation: 1, codec: 'adpcm', sampleRate: 48000, channels: 2, sourceType: 'none', nowPlaying: '' },
+            members: [{ id: 'h1', name: 'Anubhav', role: 'host', deviceType: 'mobile' }],
+          },
+        }),
+      });
+      await Promise.resolve();
+    });
+
+    // Shows Notification Access prompt button before enabled
+    const enableBtn = tree!.root.findByProps({ testID: 'enable-media-listener-btn' });
+    await ReactTestRenderer.act(async () => {
+      enableBtn.props.onPress();
+    });
+    expect(WaveJamNative.openMediaListenerSettings).toHaveBeenCalled();
+
+    // Emitting detected Spotify song + artist updates Studio strip and active stream title
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:media-metadata']?.({
+        enabled: true,
+        title: 'Kesariya',
+        artist: 'Arijit Singh',
+        sourceApp: 'Spotify',
+        playing: true,
+        formatted: 'Kesariya — Arijit Singh',
+      });
+      listeners['wj:capture']?.({
+        active: true,
+        muted: false,
+        sourceType: 'system',
+        nowPlaying: 'Kesariya — Arijit Singh',
+      });
+    });
+
+    const liveDump = JSON.stringify(tree!.toJSON());
+    expect(liveDump).toContain('♫ Kesariya — Arijit Singh');
+    expect(liveDump).toContain('Live from Spotify');
+    expect(liveDump).toContain('Kesariya — Arijit Singh');
+
+    // Lock-Screen Next / Previous actions advance offline playlist cleanly
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:media-action']?.({ action: 'next' });
+      await Promise.resolve();
+    });
+    expect(WaveJamNative.startOfflineFileStream).toHaveBeenCalledWith(
+      'content://song/2',
+      'Solar Echo.mp3',
+      expect.any(String),
+      true,
+    );
+
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:media-action']?.({ action: 'prev' });
+      await Promise.resolve();
+    });
+    expect(WaveJamNative.startOfflineFileStream).toHaveBeenCalledWith(
+      'content://song/1',
+      'Midnight Drive.mp3',
+      expect.any(String),
+      true,
+    );
+
+    // Lock-Screen Resync triggers Resyncing pill
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:media-action']?.({ action: 'resync' });
+    });
+    expect(JSON.stringify(tree!.toJSON())).toContain('Resyncing');
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
+    WaveJamNative.getDetectedMediaMetadata = origGetMeta;
+    WaveJamNative.openMediaListenerSettings = origOpenMeta;
+    WaveJamNative.startOfflineServer = origStartServer;
+    WaveJamNative.loadSavedOfflineFolder = origLoadFolder;
+    WaveJamNative.startOfflineFileStream = origStartFile;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});
