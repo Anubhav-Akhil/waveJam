@@ -1706,6 +1706,7 @@ test('Whole-device media listener detection and Lock-Screen media actions sync H
   const origVer = WaveJamNative.getAppVersionInfo;
   const origGetMeta = WaveJamNative.getDetectedMediaMetadata;
   const origOpenMeta = WaveJamNative.openMediaListenerSettings;
+  const origOpenAppInfo = WaveJamNative.openAppInfoSettings;
   const origStartServer = WaveJamNative.startOfflineServer;
   const origLoadFolder = WaveJamNative.loadSavedOfflineFolder;
   const origStartFile = WaveJamNative.startOfflineFileStream;
@@ -1719,8 +1720,8 @@ test('Whole-device media listener detection and Lock-Screen media actions sync H
   WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
   WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
   WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
-    versionCode: 69,
-    versionName: '1.0.69',
+    versionCode: 70,
+    versionName: '1.0.70',
     packageName: 'com.wavejammobile',
     canInstall: true,
   });
@@ -1733,6 +1734,7 @@ test('Whole-device media listener detection and Lock-Screen media actions sync H
     formatted: '',
   });
   WaveJamNative.openMediaListenerSettings = jest.fn().mockResolvedValue(true);
+  WaveJamNative.openAppInfoSettings = jest.fn().mockResolvedValue(true);
   WaveJamNative.startOfflineServer = jest.fn().mockResolvedValue({
     port: 3000,
     ips: [{ name: 'wlan0', address: '192.168.43.1' }],
@@ -1798,14 +1800,27 @@ test('Whole-device media listener detection and Lock-Screen media actions sync H
       await Promise.resolve();
     });
 
-    // Shows Notification Access prompt button before enabled
-    const enableBtn = tree!.root.findByProps({ testID: 'enable-media-listener-btn' });
+    // Shows professional metadata setup notice below Whole Device Audio (no LIVE badge), opening guided popup on tap
+    const noticeCard = tree!.root.findByProps({ testID: 'media-listener-card' });
+    expect(JSON.stringify(tree!.toJSON())).toContain('Display Real Song & Artist');
+    expect(JSON.stringify(tree!.toJSON())).toContain('Set Up');
+
     await ReactTestRenderer.act(async () => {
-      enableBtn.props.onPress();
+      noticeCard.props.onPress();
+    });
+    expect(tree!.root.findByProps({ testID: 'media-access-guide-modal' })).toBeTruthy();
+
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'open-app-info-btn' }).props.onPress();
+    });
+    expect(WaveJamNative.openAppInfoSettings).toHaveBeenCalled();
+
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'open-notif-access-btn' }).props.onPress();
     });
     expect(WaveJamNative.openMediaListenerSettings).toHaveBeenCalled();
 
-    // Emitting detected Spotify song + artist updates Studio strip and active stream title
+    // Once user grants permission, notice banner disappears cleanly and real Spotify song + artist streams to stage
     await ReactTestRenderer.act(async () => {
       listeners['wj:media-metadata']?.({
         enabled: true,
@@ -1823,10 +1838,9 @@ test('Whole-device media listener detection and Lock-Screen media actions sync H
       });
     });
 
+    expect(() => tree!.root.findByProps({ testID: 'media-listener-card' })).toThrow();
     const liveDump = JSON.stringify(tree!.toJSON());
-    expect(liveDump).toContain('♫ Kesariya — Arijit Singh');
-    expect(liveDump).toContain('Live from Spotify');
-    expect(liveDump).toContain('Kesariya — Arijit Singh');
+    expect(liveDump).toContain('KESARIYA — ARIJIT SINGH');
 
     // Lock-Screen Next / Previous actions advance offline playlist cleanly
     await ReactTestRenderer.act(async () => {
@@ -1865,6 +1879,7 @@ test('Whole-device media listener detection and Lock-Screen media actions sync H
     WaveJamNative.getAppVersionInfo = origVer;
     WaveJamNative.getDetectedMediaMetadata = origGetMeta;
     WaveJamNative.openMediaListenerSettings = origOpenMeta;
+    WaveJamNative.openAppInfoSettings = origOpenAppInfo;
     WaveJamNative.startOfflineServer = origStartServer;
     WaveJamNative.loadSavedOfflineFolder = origLoadFolder;
     WaveJamNative.startOfflineFileStream = origStartFile;

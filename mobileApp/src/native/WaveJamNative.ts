@@ -252,6 +252,11 @@ export const WaveJamNative = {
     return Boolean(await NativeBridge.openMediaListenerSettings());
   },
 
+  async openAppInfoSettings(): Promise<boolean> {
+    if (!NativeBridge?.openAppInfoSettings) return false;
+    return Boolean(await NativeBridge.openAppInfoSettings());
+  },
+
   async getDetectedMediaMetadata(): Promise<{
     enabled: boolean;
     title: string;

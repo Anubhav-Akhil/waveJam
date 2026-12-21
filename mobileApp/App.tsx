@@ -286,6 +286,7 @@ function WaveJamApp({
   const [captureMuted, setCaptureMuted] = useState(false);
   const [captureSource, setCaptureSource] = useState('none');
   const [mediaListenerEnabled, setMediaListenerEnabled] = useState(false);
+  const [mediaAccessModalOpen, setMediaAccessModalOpen] = useState(false);
   const [detectedMedia, setDetectedMedia] = useState<{
     title: string;
     artist: string;
@@ -1261,7 +1262,9 @@ function WaveJamApp({
         if (p.reason) showToast(p.reason, 'info');
       }),
       WaveJamNative.addListener('wj:media-metadata', (p) => {
-        setMediaListenerEnabled(Boolean(p?.enabled ?? true));
+        const nextEnabled = Boolean(p?.enabled ?? true);
+        setMediaListenerEnabled(nextEnabled);
+        if (nextEnabled) setMediaAccessModalOpen(false);
         if (p?.title) {
           setDetectedMedia({
             title: String(p.title),
@@ -1486,7 +1489,9 @@ function WaveJamApp({
     WaveJamNative.setUiForeground?.(initialActive);
     WaveJamNative.getDetectedMediaMetadata()
       .then((m) => {
-        setMediaListenerEnabled(Boolean(m?.enabled));
+        const nextEnabled = Boolean(m?.enabled);
+        setMediaListenerEnabled(nextEnabled);
+        if (nextEnabled) setMediaAccessModalOpen(false);
         setDetectedMedia(m?.title ? m : null);
       })
       .catch(() => {});
@@ -1499,7 +1504,9 @@ function WaveJamApp({
       if (!activeNow) return;
       WaveJamNative.getDetectedMediaMetadata()
         .then((m) => {
-          setMediaListenerEnabled(Boolean(m?.enabled));
+          const nextEnabled = Boolean(m?.enabled);
+          setMediaListenerEnabled(nextEnabled);
+          if (nextEnabled) setMediaAccessModalOpen(false);
           setDetectedMedia(m?.title ? m : null);
         })
         .catch(() => {});
@@ -3566,38 +3573,27 @@ function WaveJamApp({
                   </View>
                 )}
 
-                {!showOfflineSongPlayer && (
-                  <View testID="media-listener-card" style={styles.mediaListenerStrip}>
+                {!showOfflineSongPlayer && !mediaListenerEnabled && (
+                  <Pressable
+                    testID="media-listener-card"
+                    style={styles.mediaListenerStrip}
+                    onPress={() => setMediaAccessModalOpen(true)}
+                  >
+                    <View style={styles.mediaListenerIconCircle}>
+                      <MusicNoteIcon size={16} color={theme.onInk} />
+                    </View>
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.mediaListenerTitle} numberOfLines={1}>
-                        {mediaListenerEnabled
-                          ? detectedMedia?.title
-                            ? `♫ ${detectedMedia.title}${detectedMedia.artist ? ` — ${detectedMedia.artist}` : ''}`
-                            : 'Song & Artist Detection Active'
-                          : 'Show Real Song & Artist'}
+                        Display Real Song &amp; Artist
                       </Text>
-                      <Text style={styles.mutedXs} numberOfLines={1}>
-                        {mediaListenerEnabled
-                          ? detectedMedia?.sourceApp
-                            ? `Live from ${detectedMedia.sourceApp} • Lock Screen Player Active`
-                            : 'Play Spotify / YT Music — auto-syncs title to all listeners'
-                          : 'Enable Notification Access to read live Spotify / YT Music song & artist'}
+                      <Text style={styles.mutedXs} numberOfLines={2}>
+                        Allow metadata access to show playing song titles and artists from Spotify or YouTube Music.
                       </Text>
                     </View>
-                    {!mediaListenerEnabled ? (
-                      <Pressable
-                        testID="enable-media-listener-btn"
-                        style={[styles.chipBtn, styles.chipBtnActive, { marginRight: 0, flexShrink: 0 }]}
-                        onPress={() => WaveJamNative.openMediaListenerSettings()}
-                      >
-                        <Text style={[styles.chipText, styles.chipTextActive]}>Enable</Text>
-                      </Pressable>
-                    ) : (
-                      <View style={[styles.badgeOutline, { borderColor: theme.green, flexShrink: 0 }]}>
-                        <Text style={[styles.badgeOutlineText, { color: theme.green }]}>LIVE</Text>
-                      </View>
-                    )}
-                  </View>
+                    <View style={[styles.chipBtn, styles.chipBtnActive, { marginRight: 0, flexShrink: 0 }]}>
+                      <Text style={[styles.chipText, styles.chipTextActive]}>Set Up</Text>
+                    </View>
+                  </Pressable>
                 )}
 
                 {showOfflineSongPlayer && (
@@ -4463,6 +4459,64 @@ function WaveJamApp({
         onPickFolder={handlePickOfflineFolder}
         onPickFiles={handlePickOfflineSongs}
       />
+
+      {/* Live Song & Artist Access Guide Modal */}
+      <Modal
+        visible={mediaAccessModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMediaAccessModalOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View testID="media-access-guide-modal" style={styles.modalCard}>
+            <View style={styles.sectionHead}>
+              <View style={styles.mediaModalTitleRow}>
+                <View style={styles.mediaListenerIconCircle}>
+                  <MusicNoteIcon size={16} color={theme.onInk} />
+                </View>
+                <Text style={styles.cardSubTitle}>Real Song &amp; Artist</Text>
+              </View>
+              <Pressable style={styles.circleIconBtnSm} onPress={() => setMediaAccessModalOpen(false)}>
+                <Text style={{ color: theme.ink, fontWeight: '700' }}>✕</Text>
+              </Pressable>
+            </View>
+
+            <Text style={styles.mutedSm}>
+              Display live track names and artists from Spotify or YouTube Music across Host &amp; Listener screens in two quick steps:
+            </Text>
+
+            <View style={styles.mediaStepCard}>
+              <Text style={styles.mediaStepLabel}>STEP 1 • ANDROID 13+ UNLOCK</Text>
+              <Text style={styles.mediaStepText}>
+                Open App Info, tap the top-right ⋮ menu (or bottom of App Info on Xiaomi/Redmi) and select{' '}
+                <Text style={{ fontWeight: '700', color: theme.ink }}>Allow restricted settings</Text>.
+              </Text>
+              <Pressable
+                testID="open-app-info-btn"
+                style={styles.btnSecondary}
+                onPress={() => WaveJamNative.openAppInfoSettings()}
+              >
+                <Text style={styles.btnSecondaryText}>Open App Info</Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.mediaStepCard}>
+              <Text style={styles.mediaStepLabel}>STEP 2 • ENABLE TRACK READER</Text>
+              <Text style={styles.mediaStepText}>
+                Open Notification Access and turn ON{' '}
+                <Text style={{ fontWeight: '700', color: theme.ink }}>waveJam</Text>. This notice disappears automatically once enabled.
+              </Text>
+              <Pressable
+                testID="open-notif-access-btn"
+                style={styles.btnPrimary}
+                onPress={() => WaveJamNative.openMediaListenerSettings()}
+              >
+                <Text style={styles.btnPrimaryText}>Open Notification Access</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* QR Invite Modal (Online Anywhere only) */}
       <Modal
@@ -5883,10 +5937,44 @@ function createStyles(C: ThemePalette) {
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
+  mediaListenerIconCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: C.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
   mediaListenerTitle: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '700',
     color: C.ink,
+  },
+  mediaModalTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  mediaStepCard: {
+    backgroundColor: C.surfaceMuted,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: C.border,
+    padding: 12,
+    gap: 8,
+  },
+  mediaStepLabel: {
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    fontSize: 11,
+    fontWeight: '700',
+    color: C.muted,
+    letterSpacing: 0.4,
+  },
+  mediaStepText: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: C.muted,
   },
   fileTransportRow: {
     flexDirection: 'row',

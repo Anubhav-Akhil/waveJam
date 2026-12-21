@@ -43,7 +43,8 @@ import kotlin.math.min
  */
 class WaveJamCaptureService : Service() {
   companion object {
-    const val CHANNEL_ID = "wavejam_capture_channel"
+    const val CHANNEL_ID = "wavejam_media_player_v2"
+    const val LEGACY_CHANNEL_ID = "wavejam_capture_channel"
     const val NOTIF_ID = 4091
     const val ACTION_START_SYSTEM = "com.wavejammobile.ACTION_START_SYSTEM"
     const val ACTION_START_MIC = "com.wavejammobile.ACTION_START_MIC"
@@ -81,6 +82,13 @@ class WaveJamCaptureService : Service() {
   @Volatile private var filePlaying: Boolean = true
   @Volatile private var lastNotifRenderKey: String = ""
   @Volatile private var lastNotifUpdateMs: Long = 0L
+  private val defaultLogoArt: Bitmap? by lazy {
+    try {
+      BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher)
+    } catch (_: Exception) {
+      null
+    }
+  }
   private var captureThread: Thread? = null
   private var mediaProjection: MediaProjection? = null
   private var projectionCallback: MediaProjection.Callback? = null
@@ -235,15 +243,21 @@ class WaveJamCaptureService : Service() {
   private fun ensureNotificationChannel() {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      try {
+        mgr.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+      } catch (_: Exception) {
+      }
       if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
         val ch = NotificationChannel(
           CHANNEL_ID,
           "WaveJam Media Player",
-          NotificationManager.IMPORTANCE_LOW
+          NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-          description = "Lock-screen media controls and active synchronized playback status"
+          description = "Lock-screen media controls and live synchronized playback status"
           setShowBadge(false)
           setSound(null, null)
+          enableVibration(false)
+          lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         mgr.createNotificationChannel(ch)
       }
@@ -349,6 +363,7 @@ class WaveJamCaptureService : Service() {
       }
     }
 
+    val effectiveArt = if (art != null && !art.isRecycled) art else defaultLogoArt
     val ms = mediaSession
     if (ms != null) {
       val metaBuilder = MediaMetadataCompat.Builder()
@@ -359,8 +374,8 @@ class WaveJamCaptureService : Service() {
       if (durationMs > 0L) {
         metaBuilder.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
       }
-      if (art != null && !art.isRecycled) {
-        metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, art)
+      if (effectiveArt != null && !effectiveArt.isRecycled) {
+        metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, effectiveArt)
       }
       ms.setMetadata(metaBuilder.build())
 
@@ -386,16 +401,15 @@ class WaveJamCaptureService : Service() {
     val builder = NotificationCompat.Builder(this, CHANNEL_ID)
       .setContentTitle(title)
       .setContentText(artist)
-      .setSmallIcon(if (isFile || isReceiver) android.R.drawable.ic_media_play else android.R.drawable.ic_btn_speak_now)
+      .setSmallIcon(R.drawable.ic_wavejam_notif)
+      .setLargeIcon(effectiveArt)
       .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+      .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+      .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+      .setOnlyAlertOnce(true)
       .setShowWhen(false)
-      .setSilent(true)
       .setOngoing(true)
       .setContentIntent(openPending)
-
-    if (art != null && !art.isRecycled) {
-      builder.setLargeIcon(art)
-    }
 
     val compactIndices: IntArray
     if (isFile) {

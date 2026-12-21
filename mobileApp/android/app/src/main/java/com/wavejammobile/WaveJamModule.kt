@@ -503,6 +503,16 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   }
 
   @ReactMethod
+  fun openAppInfoSettings(promise: Promise) {
+    val activity = reactCtx.currentActivity
+    if (activity == null) {
+      promise.resolve(false)
+      return
+    }
+    promise.resolve(WaveJamNotificationListenerService.openAppInfoSettings(activity))
+  }
+
+  @ReactMethod
   fun getDetectedMediaMetadata(promise: Promise) {
     val enabled = WaveJamNotificationListenerService.isNotificationAccessEnabled(reactCtx)
     if (enabled) {

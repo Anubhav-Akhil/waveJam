@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -76,6 +77,19 @@ class WaveJamNotificationListenerService : NotificationListenerService() {
       }
       return try {
         activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        true
+      } catch (_: Exception) {
+        false
+      }
+    }
+
+    fun openAppInfoSettings(activity: Activity): Boolean {
+      return try {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+          data = Uri.fromParts("package", activity.packageName, null)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        activity.startActivity(intent)
         true
       } catch (_: Exception) {
         false
