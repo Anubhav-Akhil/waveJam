@@ -175,7 +175,7 @@ class WaveJamCoordinator(
   @Volatile var remoteArtworkData: String = ""
   @Volatile var captureMuted: Boolean = false
   @Volatile var filePausedState: Boolean = false
-  @Volatile var floatingOverlayEnabled: Boolean = false
+  @Volatile private var floatingOverlayEnabled: Boolean = false
   @Volatile private var overlayDismissedThisBg: Boolean = false
   @Volatile private var lastConfigGeneration: Int = -1
   @Volatile var externalMediaSnapshot: WaveJamNotificationListenerService.MediaSnapshot? = null
