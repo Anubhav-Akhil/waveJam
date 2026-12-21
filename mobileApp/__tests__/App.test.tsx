@@ -2193,6 +2193,12 @@ test('Party Mode opens settings dropdown when turned ON and configures Beat-Sync
       });
     });
 
+    // Party Mode is NOT on Studio tab; it lives inside Vibes & Notes below chat
+    expect(tree!.root.findAllByProps({ testID: 'party-mode-card' }).length).toBe(0);
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'room-tab-vibes' }).props.onPress();
+    });
+
     // Starts OFF with settings dropdown closed
     expect(tree!.root.findByProps({ testID: 'party-mode-card' })).toBeDefined();
     expect(tree!.root.findAllByProps({ testID: 'party-mode-dropdown' }).length).toBe(0);

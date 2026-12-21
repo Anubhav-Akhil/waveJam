@@ -202,6 +202,62 @@ export function BoltIcon({ size = 17, color = '#121212' }: IconProps) {
   );
 }
 
+export function PartyDiscoIcon({ size = 22, color = '#121212', accent = '#c8f33c' }: IconProps & { accent?: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M12 2v2.4" stroke={color} strokeWidth={2} strokeLinecap="round" />
+      <Circle cx="12" cy="13.5" r="7.2" stroke={color} strokeWidth={1.85} />
+      <Path d="M5.2 13.5h13.6M7 9.6h10M7 17.4h10" stroke={color} strokeWidth={1.35} strokeLinecap="round" />
+      <Path d="M12 6.3c2.3 1.9 2.3 12.5 0 14.4M12 6.3c-2.3 1.9-2.3 12.5 0 14.4" stroke={color} strokeWidth={1.35} />
+      <Path d="M19.5 3.5l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6.6-1.6z" fill={accent} />
+      <Path d="M4.2 5l.45 1.15 1.15.45-1.15.45L4.2 8.2l-.45-1.15L2.6 6.6l1.15-.45L4.2 5z" fill={color} />
+    </Svg>
+  );
+}
+
+export function FlashlightStrobeIcon({ size = 18, color = '#121212' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M9 11h6v9a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2v-9z" />
+      <Path d="M7.5 8h9l-1.5 3H9L7.5 8z" />
+      <Line x1="12" y1="2" x2="12" y2="5" />
+      <Line x1="6" y1="4" x2="7.8" y2="6" />
+      <Line x1="18" y1="4" x2="16.2" y2="6" />
+      <Circle cx="12" cy="15.5" r="1" fill={color} />
+    </Svg>
+  );
+}
+
+export function HapticPulseIcon({ size = 18, color = '#121212' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+      <Rect x="8" y="4" width="8" height="16" rx="2" />
+      <Line x1="11.5" y1="17" x2="12.5" y2="17" />
+      <Path d="M5 8.5c-1.2 1.8-1.2 5.2 0 7" />
+      <Path d="M2.5 6.5c-1.8 3-1.8 8 0 11" />
+      <Path d="M19 8.5c1.2 1.8 1.2 5.2 0 7" />
+      <Path d="M21.5 6.5c1.8 3 1.8 8 0 11" />
+    </Svg>
+  );
+}
+
+export function StageGlowIcon({ size = 18, color = '#121212' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+      <Path d="M18.5 16.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z" />
+    </Svg>
+  );
+}
+
+export function BeatWaveIcon({ size = 16, color = '#121212' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2.1} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M3 12h3l2.2-6.5L11.5 19l3-11 2.2 4H21" />
+    </Svg>
+  );
+}
+
 export function ChevronDownIcon({ size = 15, color = '#121212', up = false }: IconProps & { up?: boolean }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">

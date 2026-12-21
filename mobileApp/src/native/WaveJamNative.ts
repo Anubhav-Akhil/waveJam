@@ -290,6 +290,10 @@ export const WaveJamNative = {
     NativeBridge?.setFloatingOverlayEnabled?.(enabled);
   },
 
+  setFloatingOverlayTheme(isDark: boolean) {
+    NativeBridge?.setFloatingOverlayTheme?.(isDark);
+  },
+
   async getPartyCapabilities(): Promise<PartyCapabilities> {
     if (!NativeBridge?.getPartyCapabilities) {
       return { hasFlash: true, hasHaptics: true, hasAmplitudeControl: true };

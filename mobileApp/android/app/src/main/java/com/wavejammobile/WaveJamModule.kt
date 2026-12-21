@@ -468,6 +468,7 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
     val clamped = vol.coerceIn(0.0, 2.0)
     coordinator.player.masterVolume = clamped.toFloat()
     coordinator.sendJson(JSONObject().put("type", "host:master-volume").put("masterVolume", clamped))
+    coordinator.syncFloatingOverlay()
   }
 
   @ReactMethod
@@ -579,6 +580,11 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   @ReactMethod
   fun setFloatingOverlayEnabled(enabled: Boolean) {
     coordinator.setFloatingOverlayEnabled(enabled)
+  }
+
+  @ReactMethod
+  fun setFloatingOverlayTheme(isDark: Boolean) {
+    coordinator.setFloatingOverlayTheme(isDark)
   }
 
   @ReactMethod

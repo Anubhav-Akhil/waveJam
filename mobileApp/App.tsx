@@ -457,6 +457,9 @@ function WaveJamApp({
     roomRef.current = room;
   }, [room]);
   useEffect(() => {
+    WaveJamNative.setFloatingOverlayTheme(isDarkTheme);
+  }, [isDarkTheme]);
+  useEffect(() => {
     roomDeckTabRef.current = roomDeckTab;
   }, [roomDeckTab]);
   useEffect(() => {
@@ -1389,6 +1392,14 @@ function WaveJamApp({
           duration: 210,
           useNativeDriver: true,
         }).start();
+      }),
+      WaveJamNative.addListener('wj:master-volume', (p) => {
+        const nextMv = Number(p?.masterVolume);
+        if (Number.isFinite(nextMv)) {
+          prevMasterVolRef.current = nextMv;
+          if (nextMv > 0) lastNonZeroMaster.current = nextMv;
+          setMasterVol(nextMv);
+        }
       }),
       WaveJamNative.addListener('wj:chat', (p) => {
         if (roomDeckTabRef.current !== 'vibes') {
@@ -3507,37 +3518,6 @@ function WaveJamApp({
               )}
             </View>
 
-            {/* Party Mode: Beat-Synced Flashlight Strobe & Haptic Pulse + Collapsible Settings Dropdown */}
-            <PartyModeCard
-              config={partyConfig}
-              capabilities={partyCaps}
-              dropdownOpen={partyDropdownOpen}
-              onToggleDropdown={() => setPartyDropdownOpen((prev) => !prev)}
-              onToggleParty={() => {
-                const nextEnabled = !partyConfig.enabled;
-                const nextCfg: PartyConfig = { ...partyConfig, enabled: nextEnabled };
-                partyConfigRef.current = nextCfg;
-                setPartyConfig(nextCfg);
-                setPartyDropdownOpen(nextEnabled);
-                WaveJamNative.setPartyConfig(nextCfg);
-                WaveJamNative.setPref('wavejam_party_config', JSON.stringify({ ...nextCfg, enabled: false }));
-                showStatusEvent(nextEnabled ? 'partyOn' : 'partyOff');
-              }}
-              onUpdateConfig={(patch) => {
-                const nextCfg: PartyConfig = { ...partyConfigRef.current, ...patch };
-                partyConfigRef.current = nextCfg;
-                setPartyConfig(nextCfg);
-                WaveJamNative.setPartyConfig(nextCfg);
-                WaveJamNative.setPref('wavejam_party_config', JSON.stringify({ ...nextCfg, enabled: false }));
-              }}
-              beatAnim={partyBeatAnim}
-              isAudioLive={isAudioLive}
-              accentColor={hasActiveStageGlow ? adaptiveAccent : sliderFillTint}
-              theme={theme}
-              trackColor={sliderTrackTint}
-              thumbColor={sliderThumbTint}
-            />
-
             {/* Segmented Room Deck Bar */}
             <View style={styles.switcher} testID="room-deck-tabs">
               {(
@@ -4402,6 +4382,39 @@ function WaveJamApp({
                   </Pressable>
                 </View>
               </View>
+            )}
+
+            {/* Party Mode inside Vibes & Notes below Chat */}
+            {roomDeckTab === 'vibes' && (
+              <PartyModeCard
+                config={partyConfig}
+                capabilities={partyCaps}
+                dropdownOpen={partyDropdownOpen}
+                onToggleDropdown={() => setPartyDropdownOpen((prev) => !prev)}
+                onToggleParty={() => {
+                  const nextEnabled = !partyConfig.enabled;
+                  const nextCfg: PartyConfig = { ...partyConfig, enabled: nextEnabled };
+                  partyConfigRef.current = nextCfg;
+                  setPartyConfig(nextCfg);
+                  setPartyDropdownOpen(nextEnabled);
+                  WaveJamNative.setPartyConfig(nextCfg);
+                  WaveJamNative.setPref('wavejam_party_config', JSON.stringify({ ...nextCfg, enabled: false }));
+                  showStatusEvent(nextEnabled ? 'partyOn' : 'partyOff');
+                }}
+                onUpdateConfig={(patch) => {
+                  const nextCfg: PartyConfig = { ...partyConfigRef.current, ...patch };
+                  partyConfigRef.current = nextCfg;
+                  setPartyConfig(nextCfg);
+                  WaveJamNative.setPartyConfig(nextCfg);
+                  WaveJamNative.setPref('wavejam_party_config', JSON.stringify({ ...nextCfg, enabled: false }));
+                }}
+                beatAnim={partyBeatAnim}
+                isAudioLive={isAudioLive}
+                accentColor={hasActiveStageGlow ? adaptiveAccent : sliderFillTint}
+                theme={theme}
+                trackColor={sliderTrackTint}
+                thumbColor={sliderThumbTint}
+              />
             )}
           </ScrollView>
 

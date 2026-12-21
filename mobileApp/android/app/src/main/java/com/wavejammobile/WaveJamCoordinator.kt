@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.SocketFactory
+import kotlin.math.roundToInt
 
 /**
  * Native WebSocket, clock-sync, audio capture, and audio playout coordinator shared between
@@ -176,6 +177,7 @@ class WaveJamCoordinator(
   @Volatile var captureMuted: Boolean = false
   @Volatile var filePausedState: Boolean = false
   @Volatile private var floatingOverlayEnabled: Boolean = false
+  @Volatile private var overlayDarkTheme: Boolean = false
   @Volatile private var overlayDismissedThisBg: Boolean = false
   @Volatile private var lastConfigGeneration: Int = -1
   @Volatile var externalMediaSnapshot: WaveJamNotificationListenerService.MediaSnapshot? = null
@@ -625,6 +627,19 @@ class WaveJamCoordinator(
     floatingOverlay.hide()
   }
 
+  fun setFloatingOverlayTheme(isDark: Boolean) {
+    overlayDarkTheme = isDark
+    syncFloatingOverlay()
+  }
+
+  fun setMasterVolumeFromOverlay(volPct: Int) {
+    val clampedVol = (volPct.coerceIn(0, 140) / 100.0).coerceIn(0.0, 2.0)
+    player.masterVolume = clampedVol.toFloat()
+    sendJson(JSONObject().put("type", "host:master-volume").put("masterVolume", clampedVol))
+    emitEvent("wj:master-volume", mapOf("masterVolume" to clampedVol))
+    syncFloatingOverlay()
+  }
+
   fun syncFloatingOverlay() {
     val activeNow = isCapturing && role == "host"
     if (!floatingOverlayEnabled || overlayDismissedThisBg || isUiForeground || !activeNow) {
@@ -634,19 +649,22 @@ class WaveJamCoordinator(
     val snap = externalMediaSnapshot ?: WaveJamNotificationListenerService.latestSnapshot
     val isPlayingOrUnmuted = if (captureSourceType == "file") !filePausedState else !captureMuted
     val appLabel = snap?.sourceApp
-    val subtitle = when (captureSourceType) {
-      "file" -> "Offline Song • ${roomTitle ?: roomCode ?: "Jam"}"
-      "mic" -> if (captureMuted) "Mic Muted" else "Live Mic"
-      else -> if (!appLabel.isNullOrBlank()) "$appLabel • Whole Device" else "Whole Device Audio"
+    val fallbackTitle = when (captureSourceType) {
+      "file" -> roomTitle ?: roomCode ?: "Offline Song"
+      "mic" -> "Live Microphone"
+      else -> if (!appLabel.isNullOrBlank()) "$appLabel Audio" else "Whole Device Audio"
     }
-    val artBmp = captureArtworkBitmap ?: if (captureSourceType == "system") snap?.artwork else null
+    val codecProfile = JamProtocol.getProfile(effectiveCodec)
+    val codecText = codecProfile.label.uppercase().replaceFirst(" ", " • ")
+    val volPct = (player.masterVolume * 100f).roundToInt().coerceIn(0, 140)
+    val participants = onlineListenerIds.size + 1
     floatingOverlay.showOrUpdate(
-      title = captureNowPlaying.ifBlank { "waveJam Live" },
-      subtitle = subtitle,
-      sourceType = captureSourceType,
-      isPlayingOrUnmuted = isPlayingOrUnmuted,
-      listenerCount = onlineListenerIds.size,
-      artwork = artBmp,
+      title = captureNowPlaying.ifBlank { fallbackTitle },
+      codecLabel = codecText,
+      participantCount = participants,
+      isPlaying = isPlayingOrUnmuted,
+      volumePct = volPct,
+      isDark = overlayDarkTheme,
     )
   }
 
