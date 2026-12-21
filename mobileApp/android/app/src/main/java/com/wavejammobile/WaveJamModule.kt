@@ -521,9 +521,9 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
     val haptics = if (cfg.hasKey("hapticsEnabled")) cfg.getBoolean("hapticsEnabled") else true
     val screenGlow = if (cfg.hasKey("screenGlowEnabled")) cfg.getBoolean("screenGlowEnabled") else true
     val pattern = (if (cfg.hasKey("pattern")) cfg.getString("pattern") else null) ?: "beat"
-    val sensitivity = if (cfg.hasKey("sensitivity")) cfg.getInt("sensitivity") else 65
-    val pulseMs = if (cfg.hasKey("pulseDurationMs")) cfg.getInt("pulseDurationMs") else 65
-    val strength = if (cfg.hasKey("hapticStrength")) cfg.getInt("hapticStrength") else 80
+    val sensitivity = if (cfg.hasKey("sensitivity")) cfg.getDouble("sensitivity").toInt() else 65
+    val pulseMs = if (cfg.hasKey("pulseDurationMs")) cfg.getDouble("pulseDurationMs").toInt() else 65
+    val strength = if (cfg.hasKey("hapticStrength")) cfg.getDouble("hapticStrength").toInt() else 80
     coordinator.partyController.configure(
       enabled = enabled,
       torch = torch,
