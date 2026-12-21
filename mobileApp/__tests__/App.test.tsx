@@ -1483,6 +1483,11 @@ test('Rich Offline Playlist Drawer supports duration hydration, Playing Bars, se
     expect(WaveJamNative.getOfflineTrackDurations).toHaveBeenCalled();
     expect(tree!.root.findAllByProps({ testID: 'playing-bars-indicator' }).length).toBeGreaterThanOrEqual(1);
 
+    // No redundant horizontal track slider strip under player card when Queue holds the songs
+    const preDrawerDump = JSON.stringify(tree!.toJSON());
+    expect(preDrawerDump).not.toContain('Solar Echo.mp3');
+    expect(preDrawerDump).not.toContain('Neon Lights.mp3');
+
     // Open Playlist Drawer from Queue button
     await ReactTestRenderer.act(async () => {
       tree!.root.findByProps({ testID: 'open-playlist-drawer-btn' }).props.onPress();

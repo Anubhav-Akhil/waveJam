@@ -3299,23 +3299,6 @@ function WaveJamApp({
                         <Text style={styles.chipText}>+ Files</Text>
                       </Pressable>
                     </View>
-
-                    {offlinePlaylist.length > 0 && (
-                      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
-                        {offlinePlaylist.map((track, idx) => (
-                          <Pressable
-                            key={`${track.uri}_${idx}`}
-                            onPress={() => playOfflineTrackAt(idx)}
-                            style={[styles.chipBtn, idx === offlineTrackIdx && styles.chipBtnActive]}
-                          >
-                            <Text style={[styles.chipText, idx === offlineTrackIdx && styles.chipTextActive]} numberOfLines={1}>
-                              {idx + 1}. {track.name}
-                              {track.durationSec && track.durationSec > 0 ? ` · ${fmtDuration(track.durationSec)}` : ''}
-                            </Text>
-                          </Pressable>
-                        ))}
-                      </ScrollView>
-                    )}
                   </View>
                 )}
 
