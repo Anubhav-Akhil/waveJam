@@ -13,6 +13,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useColorScheme,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -23,6 +24,7 @@ import {
   DownloadIcon,
   FolderMusicIcon,
   MicIcon,
+  MoonIcon,
   MusicNoteIcon,
   PauseIcon,
   PhoneAudioIcon,
@@ -34,6 +36,7 @@ import {
   SkipNextIcon,
   SkipPrevIcon,
   SpeakerIcon,
+  SunIcon,
   UpdateArrowIcon,
 } from './src/components/Icons';
 import { QrCodeSvg } from './src/components/QrCodeSvg';
@@ -47,9 +50,10 @@ import {
   AppUpdateInfo,
   ChatEntry,
   CODEC_OPTIONS,
-  COLORS,
+  DARK_COLORS,
   EQ_PRESETS,
   LATENCY_OPTIONS,
+  LIGHT_COLORS,
   LobbyTab,
   NetworkMode,
   OFFLINE_CODEC_OPTIONS,
@@ -58,9 +62,12 @@ import {
   OfflineIpInfo,
   OfflineNearbyRoom,
   QUICK_EMOJIS,
+  RoomDeckTab,
   RoomState,
   STATUS_EVENTS,
   StatusEventKey,
+  ThemeMode,
+  ThemePalette,
   UpdateProgressEvent,
   VizMode,
 } from './src/types/jam';
@@ -100,7 +107,7 @@ function FloatingEmojiBurst({ burst }: { burst: EmojiBurst }) {
     <Animated.Text
       pointerEvents="none"
       style={[
-        burst.global ? styles.globalFloatingEmoji : styles.floatingEmoji,
+        burst.global ? LIGHT_STYLES.globalFloatingEmoji : LIGHT_STYLES.floatingEmoji,
         {
           left: `${burst.leftPct}%`,
           opacity,
@@ -129,6 +136,7 @@ const LiveCircularSpectrum = React.memo(function LiveCircularSpectrum({
   mini = false,
   paused = false,
   inkColor,
+  accentColor,
 }: {
   subscribe: (fn: LevelsSubscriber) => () => void;
   initialLevels: LevelsSnapshot;
@@ -138,6 +146,7 @@ const LiveCircularSpectrum = React.memo(function LiveCircularSpectrum({
   mini?: boolean;
   paused?: boolean;
   inkColor?: string;
+  accentColor?: string;
 }) {
   const [levels, setLevels] = useState<LevelsSnapshot>(initialLevels);
 
@@ -156,6 +165,7 @@ const LiveCircularSpectrum = React.memo(function LiveCircularSpectrum({
       mini={mini}
       paused={paused}
       inkColor={inkColor}
+      accentColor={accentColor}
     />
   );
 });
@@ -207,7 +217,6 @@ type AppProps = {
 export default function App(props: AppProps = {}) {
   return (
     <SafeAreaProvider>
-      <StatusBar barStyle="dark-content" />
       <WaveJamApp {...props} />
     </SafeAreaProvider>
   );
@@ -219,6 +228,11 @@ function WaveJamApp({
 }: AppProps) {
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
+  const systemColorScheme = useColorScheme();
+  const [themeMode, setThemeMode] = useState<ThemeMode>('system');
+  const isDarkTheme = themeMode === 'dark' || (themeMode === 'system' && systemColorScheme === 'dark');
+  const theme = isDarkTheme ? DARK_COLORS : LIGHT_COLORS;
+  const styles = isDarkTheme ? DARK_STYLES : LIGHT_STYLES;
   const isCompactScreen = windowWidth < 400;
   const isTabletScreen = windowWidth >= 680;
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
@@ -250,6 +264,9 @@ function WaveJamApp({
   // Room & Playback state
   const [room, setRoom] = useState<RoomState | null>(null);
   const [role, setRole] = useState<'host' | 'listener'>('listener');
+  const [roomDeckTab, setRoomDeckTab] = useState<RoomDeckTab>('studio');
+  const roomDeckTabRef = useRef<RoomDeckTab>('studio');
+  const [unreadVibes, setUnreadVibes] = useState(false);
   const [banner, setBanner] = useState<{
     pill: string;
     icon: string;
@@ -398,6 +415,9 @@ function WaveJamApp({
   useEffect(() => {
     roomRef.current = room;
   }, [room]);
+  useEffect(() => {
+    roomDeckTabRef.current = roomDeckTab;
+  }, [roomDeckTab]);
   useEffect(() => {
     serverUrlRef.current = serverUrl;
   }, [serverUrl]);
@@ -766,13 +786,17 @@ function WaveJamApp({
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [savedUrl, savedHost, savedListener, savedSessionRaw] = await Promise.all([
+      const [savedUrl, savedHost, savedListener, savedSessionRaw, savedTheme] = await Promise.all([
         WaveJamNative.getPref('wavejam_server_url'),
         WaveJamNative.getPref('wavejam_host_name'),
         WaveJamNative.getPref('wavejam_listener_name'),
         WaveJamNative.getPref('wavejam_active_session'),
+        WaveJamNative.getPref('wavejam_theme_mode'),
       ]);
       if (!mounted) return;
+      if (savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'system') {
+        setThemeMode(savedTheme);
+      }
       const rawClean = savedUrl ? normalizeServerUrl(savedUrl) : '';
       const isLegacyUrl = LEGACY_SERVER_URLS.has(rawClean);
       const cleanUrl = !rawClean || isLegacyUrl ? DEFAULT_SERVER_URL : rawClean;
@@ -905,6 +929,8 @@ function WaveJamApp({
             }
             if (msg.room) {
               setRoom(msg.room);
+              setRoomDeckTab('studio');
+              setUnreadVibes(false);
               setRoomLatency(msg.room.targetLatencyMs ?? (msg.room.offline || netModeRef.current === 'offline' ? 0 : 120));
               setMasterVol(msg.room.masterVolume ?? 1.0);
               prevMasterVolRef.current = msg.room.masterVolume ?? 1.0;
@@ -1072,6 +1098,9 @@ function WaveJamApp({
         levelsSubscribersRef.current.forEach((fn) => fn(next));
       }),
       WaveJamNative.addListener('wj:chat', (p) => {
+        if (roomDeckTabRef.current !== 'vibes') {
+          setUnreadVibes(true);
+        }
         setChatLog((prev) => [
           ...prev.slice(-59),
           { id: `${Date.now()}_${Math.random()}`, kind: 'chat', author: p.fromName || 'User', text: p.text || '' },
@@ -1175,6 +1204,9 @@ function WaveJamApp({
         }, 140);
 
         if (author) {
+          if (roomDeckTabRef.current !== 'vibes') {
+            setUnreadVibes(true);
+          }
           setVibeBadge(`${emoji} ${author}`);
           if (vibeBadgeTimer.current) clearTimeout(vibeBadgeTimer.current);
           vibeBadgeTimer.current = setTimeout(() => {
@@ -1262,6 +1294,8 @@ function WaveJamApp({
     levelsSubscribersRef.current.forEach((fn) => fn(latestLevelsRef.current));
     setRoom(null);
     setRole('listener');
+    setRoomDeckTab('studio');
+    setUnreadVibes(false);
     setCapturing(false);
     setCaptureMuted(false);
     setCaptureSource('none');
@@ -1684,7 +1718,7 @@ function WaveJamApp({
           onPress={() => setShuffleEnabled((s) => !s)}
           accessibilityLabel="Shuffle"
         >
-          <ShuffleIcon size={iconSize} color={shuffleEnabled ? '#ffffff' : COLORS.ink} />
+          <ShuffleIcon size={iconSize} color={shuffleEnabled ? theme.onInk : theme.ink} />
         </Pressable>
 
         <Pressable
@@ -1693,7 +1727,7 @@ function WaveJamApp({
           onPress={handlePrevOfflineTrack}
           accessibilityLabel="Previous Song"
         >
-          <SkipPrevIcon size={compact ? 17 : 20} color={COLORS.ink} />
+          <SkipPrevIcon size={compact ? 17 : 20} color={theme.ink} />
         </Pressable>
 
         <Pressable
@@ -1702,9 +1736,9 @@ function WaveJamApp({
           accessibilityLabel={isFilePlaying ? 'Pause' : 'Play'}
         >
           {isFilePlaying ? (
-            <PauseIcon size={compact ? 16 : 20} color="#ffffff" />
+            <PauseIcon size={compact ? 16 : 20} color={theme.onInk} />
           ) : (
-            <PlayIcon size={compact ? 16 : 20} color="#ffffff" />
+            <PlayIcon size={compact ? 16 : 20} color={theme.onInk} />
           )}
         </Pressable>
 
@@ -1714,7 +1748,7 @@ function WaveJamApp({
           onPress={handleNextOfflineTrack}
           accessibilityLabel="Next Song"
         >
-          <SkipNextIcon size={compact ? 17 : 20} color={COLORS.ink} />
+          <SkipNextIcon size={compact ? 17 : 20} color={theme.ink} />
         </Pressable>
 
         <Pressable
@@ -1724,7 +1758,7 @@ function WaveJamApp({
         >
           <RepeatIcon
             size={iconSize}
-            color={repeatActive ? '#ffffff' : COLORS.muted}
+            color={repeatActive ? theme.onInk : theme.muted}
             one={repeatMode === 'one'}
           />
         </Pressable>
@@ -1786,6 +1820,16 @@ function WaveJamApp({
     setEqMid(p.mid);
     setEqTreble(p.treble);
     WaveJamNative.setEq(p.bass, p.mid, p.treble);
+  };
+
+  const applyThemeMode = (nextMode: ThemeMode) => {
+    setThemeMode(nextMode);
+    WaveJamNative.setPref('wavejam_theme_mode', nextMode);
+  };
+
+  const cycleThemeMode = () => {
+    const nextMode: ThemeMode = isDarkTheme ? 'light' : 'dark';
+    applyThemeMode(nextMode);
   };
 
   const confirmExitRoom = () => {
@@ -1904,6 +1948,33 @@ function WaveJamApp({
     inputRange: [0, 1],
     outputRange: [0.86, 1],
   });
+  const isAudioLive =
+    role === 'host'
+      ? capturing && !captureMuted
+      : streamActive && audioUnlocked && !playerMuted;
+  const isMutedInRoom =
+    (role === 'host' && capturing && captureMuted) ||
+    (role !== 'host' && audioUnlocked && playerMuted);
+  const adaptiveAccent = !room
+    ? theme.ink
+    : isMutedInRoom || connStatus === 'disconnected'
+      ? theme.danger
+      : role !== 'host' && streamActive && audioUnlocked && (telemetry.status === 'buffering' || telemetry.status === 'syncing')
+        ? theme.amber
+        : isAudioLive
+          ? netMode === 'offline' || captureSource === 'file' || room?.streamConfig?.sourceType === 'file'
+            ? theme.accentOffline
+            : isDarkTheme
+              ? theme.accentLime
+              : theme.accentLive
+          : isDarkTheme
+            ? theme.accentLime
+            : theme.ink;
+  const hasActiveStageGlow = Boolean(room && (isAudioLive || isMutedInRoom));
+  const sliderTrackTint = isDarkTheme ? 'rgba(255,255,255,0.16)' : 'rgba(17,17,17,0.12)';
+  const sliderFillTint = room && isAudioLive ? adaptiveAccent : theme.ink;
+  const sliderThumbTint = theme.ink;
+
   const pillDynamicStyle = {
     minWidth: isTabletScreen ? 162 : isCompactScreen ? 116 : 138,
     maxWidth: isTabletScreen ? 320 : ('100%' as const),
@@ -1914,6 +1985,7 @@ function WaveJamApp({
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
+      <StatusBar barStyle={isDarkTheme ? 'light-content' : 'dark-content'} />
       {/* Top Header */}
       <View style={[styles.topbar, activePillKind ? { paddingHorizontal: 10, gap: 4 } : null]}>
         <View style={styles.brand}>
@@ -2025,12 +2097,25 @@ function WaveJamApp({
 
         <View style={styles.topPills}>
           <Pressable
+            testID="topbar-theme-toggle"
+            onPress={cycleThemeMode}
+            style={[styles.themeIconPill, isDarkTheme && { borderColor: 'rgba(200,243,60,0.34)' }]}
+            accessibilityLabel={isDarkTheme ? 'Switch to Light Mode' : 'Switch to OLED Dark Mode'}
+          >
+            {isDarkTheme ? (
+              <SunIcon size={14} color={theme.accentLime} />
+            ) : (
+              <MoonIcon size={14} color={theme.ink} />
+            )}
+          </Pressable>
+
+          <Pressable
             testID="topbar-connection-pill"
             onPress={() => setShowServerConfig((v) => !v)}
             style={[
               styles.pill,
               styles.pillHeaderCompact,
-              { maxWidth: activePillKind ? (isCompactScreen ? 76 : 94) : 132, flexShrink: 1 },
+              { maxWidth: activePillKind ? (isCompactScreen ? 72 : 90) : 124, flexShrink: 1 },
               connStatus === 'connected'
                 ? styles.pillGreen
                 : connStatus === 'connecting'
@@ -2044,10 +2129,10 @@ function WaveJamApp({
                 {
                   backgroundColor:
                     connStatus === 'connected'
-                      ? COLORS.green
+                      ? theme.green
                       : connStatus === 'connecting'
-                        ? COLORS.amber
-                        : COLORS.muted,
+                        ? theme.amber
+                        : theme.muted,
                 },
               ]}
             />
@@ -2074,7 +2159,7 @@ function WaveJamApp({
               }}
               accessibilityLabel="App update available"
             >
-              <UpdateArrowIcon size={13} color="#ffffff" />
+              <UpdateArrowIcon size={13} color={theme.onInk} />
               <Text style={styles.updateHeaderPillText} numberOfLines={1}>
                 v{updateInfo.latestVersionName}
               </Text>
@@ -2120,7 +2205,7 @@ function WaveJamApp({
                   autoCapitalize="none"
                   autoCorrect={false}
                   placeholder="https://wavejam.anubhavakhil.workers.dev"
-                  placeholderTextColor={COLORS.muted}
+                  placeholderTextColor={theme.muted}
                 />
                 <Pressable style={styles.btnDarkSm} onPress={handleSaveServerUrl}>
                   <Text style={styles.btnDarkText}>Connect</Text>
@@ -2142,6 +2227,30 @@ function WaveJamApp({
               </View>
             </>
           )}
+
+          <View style={styles.serverUpdateRow}>
+            <Text style={[styles.mutedXs, { flexShrink: 0 }]}>Theme</Text>
+            <View style={styles.themeChipRow}>
+              {(
+                [
+                  { id: 'system', label: 'Auto' },
+                  { id: 'light', label: 'Light' },
+                  { id: 'dark', label: 'OLED Dark' },
+                ] as const
+              ).map((opt) => (
+                <Pressable
+                  key={opt.id}
+                  testID={`theme-mode-${opt.id}`}
+                  style={[styles.chipBtn, themeMode === opt.id && styles.chipBtnActive, { marginRight: 0 }]}
+                  onPress={() => applyThemeMode(opt.id)}
+                >
+                  <Text style={[styles.chipText, themeMode === opt.id && styles.chipTextActive]}>
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
 
           <View style={styles.serverUpdateRow}>
             <Text style={[styles.mutedXs, { flex: 1, minWidth: 135, flexShrink: 1 }]}>
@@ -2283,6 +2392,41 @@ function WaveJamApp({
                 </View>
 
                 {!updateInfo?.hasUpdate && appUpdatesCard}
+
+                <View style={styles.card}>
+                  <View style={styles.sectionHead}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.cardSubTitle}>Appearance</Text>
+                      <Text style={styles.mutedXs}>
+                        {isDarkTheme ? 'OLED Night • Pure black surface & adaptive glow' : 'Warm Studio • High contrast daylight palette'}
+                      </Text>
+                    </View>
+                    <View style={[styles.adaptiveDotPill, { borderColor: theme.borderStrong }]}>
+                      <View style={[styles.dot, { backgroundColor: isDarkTheme ? theme.accentLime : theme.cobalt }]} />
+                      <Text style={styles.monoXs}>{themeMode.toUpperCase()}</Text>
+                    </View>
+                  </View>
+                  <View style={styles.themeChipRow}>
+                    {(
+                      [
+                        { id: 'system', label: 'System Auto' },
+                        { id: 'light', label: 'Light' },
+                        { id: 'dark', label: 'OLED Dark' },
+                      ] as const
+                    ).map((opt) => (
+                      <Pressable
+                        key={opt.id}
+                        testID={`home-theme-${opt.id}`}
+                        style={[styles.chipBtn, themeMode === opt.id && styles.chipBtnActive, { flex: 1, alignItems: 'center', marginRight: 0 }]}
+                        onPress={() => applyThemeMode(opt.id)}
+                      >
+                        <Text style={[styles.chipText, themeMode === opt.id && styles.chipTextActive]}>
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
               </View>
             );
           })()}
@@ -2377,7 +2521,7 @@ function WaveJamApp({
                       }}
                       maxLength={24}
                       placeholder="Enter your name (e.g. Anubhav)"
-                      placeholderTextColor={COLORS.muted}
+                      placeholderTextColor={theme.muted}
                     />
 
                     <Text style={styles.fieldLabel}>Host IP (Manual Join)</Text>
@@ -2391,7 +2535,7 @@ function WaveJamApp({
                       autoCapitalize="none"
                       autoCorrect={false}
                       placeholder="Enter Host IP"
-                      placeholderTextColor={COLORS.muted}
+                      placeholderTextColor={theme.muted}
                     />
                     {offlineSuggestedIps.length > 0 ? (
                       <View style={styles.ipPillWrap}>
@@ -2404,10 +2548,10 @@ function WaveJamApp({
                               setOfflineManualHost(sug.address);
                             }}
                           >
-                            <Text style={[styles.monoSm, offlineManualHost === sug.address && { color: '#ffffff', fontWeight: '700' }]}>
+                            <Text style={[styles.monoSm, offlineManualHost === sug.address && { color: theme.onInk, fontWeight: '700' }]}>
                               {sug.address}
                             </Text>
-                            <Text style={[styles.mutedXs, offlineManualHost === sug.address && { color: 'rgba(255,255,255,0.78)' }]}>
+                            <Text style={[styles.mutedXs, offlineManualHost === sug.address && { color: theme.onInk, opacity: 0.78 }]}>
                               {sug.name}
                             </Text>
                           </Pressable>
@@ -2436,10 +2580,10 @@ function WaveJamApp({
                         autoCapitalize="characters"
                         maxLength={16}
                         placeholder="ABC123"
-                        placeholderTextColor={COLORS.muted}
+                        placeholderTextColor={theme.muted}
                       />
                       <Pressable style={styles.scanQrBtn} onPress={handleScanQr}>
-                        <QrIcon size={17} color={COLORS.ink} />
+                        <QrIcon size={17} color={theme.ink} />
                         <Text style={styles.scanQrText}>Scan QR</Text>
                       </Pressable>
                     </View>
@@ -2454,7 +2598,7 @@ function WaveJamApp({
                       }}
                       maxLength={24}
                       placeholder="Enter your name (e.g. Anubhav)"
-                      placeholderTextColor={COLORS.muted}
+                      placeholderTextColor={theme.muted}
                     />
 
                     <Pressable style={styles.btnPrimary} onPress={() => handleJoinRoom()}>
@@ -2565,7 +2709,7 @@ function WaveJamApp({
                   onChangeText={setHostName}
                   maxLength={24}
                   placeholder="Enter your name (e.g. Anubhav)"
-                  placeholderTextColor={COLORS.muted}
+                  placeholderTextColor={theme.muted}
                 />
 
                 <Text style={styles.fieldLabel}>Jam Room Name (Optional)</Text>
@@ -2575,7 +2719,7 @@ function WaveJamApp({
                   onChangeText={setHostRoomTitle}
                   maxLength={40}
                   placeholder="Auto: YourName's Jam"
-                  placeholderTextColor={COLORS.muted}
+                  placeholderTextColor={theme.muted}
                 />
 
                 {netMode === 'online' && (
@@ -2587,7 +2731,7 @@ function WaveJamApp({
                       onChangeText={(t) => setHostCustomCode(t.toUpperCase())}
                       maxLength={12}
                       placeholder="Auto"
-                      placeholderTextColor={COLORS.muted}
+                      placeholderTextColor={theme.muted}
                     />
                   </>
                 )}
@@ -2650,7 +2794,7 @@ function WaveJamApp({
             {/* Room Header Bar (Symmetric 3-Column) */}
             <View style={styles.roomBar}>
               <Pressable style={styles.circleIconBtn} onPress={() => setExitModalOpen(true)}>
-                <BackIcon size={18} color={COLORS.ink} />
+                <BackIcon size={18} color={theme.ink} />
               </Pressable>
 
               <View style={styles.roomCenterMeta}>
@@ -2685,15 +2829,148 @@ function WaveJamApp({
 
               {netMode === 'online' ? (
                 <Pressable style={styles.circleIconBtn} onPress={() => setQrModalOpen(true)}>
-                  <QrIcon size={17} color={COLORS.ink} />
+                  <QrIcon size={17} color={theme.ink} />
                 </Pressable>
               ) : (
                 <View style={{ width: 40 }} />
               )}
             </View>
 
-            {/* Host Capture Studio */}
-            {role === 'host' && (
+            {/* Pinned Circular Spectrum Visualizer Stage */}
+            <View
+              style={[
+                styles.card,
+                styles.stageCard,
+                hasActiveStageGlow && { borderColor: adaptiveAccent, borderWidth: 1.4 },
+              ]}
+              onLayout={(e) => {
+                heroBottomY.current = e.nativeEvent.layout.y + e.nativeEvent.layout.height;
+              }}
+            >
+              <View style={styles.stageReadout}>
+                <View style={styles.stageReadoutMeta}>
+                  {role !== 'host' && (
+                    <View style={styles.badgeOutline}>
+                      <Text style={styles.badgeOutlineText}>RECEIVER</Text>
+                    </View>
+                  )}
+                  <View style={styles.adaptiveReadoutRow}>
+                    {hasActiveStageGlow && (
+                      <View style={[styles.dot, { backgroundColor: adaptiveAccent }]} />
+                    )}
+                    <Text style={[styles.monoSm, hasActiveStageGlow && { color: adaptiveAccent, fontWeight: '700' }]}>
+                      {readoutText}
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.vizToggle}>
+                  <Pressable
+                    style={[styles.chipBtn, vizMode === 'bars' && styles.chipBtnActive]}
+                    onPress={() => setVizMode('bars')}
+                  >
+                    <Text style={[styles.chipText, vizMode === 'bars' && styles.chipTextActive]}>Bars</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.chipBtn, vizMode === 'wave' && styles.chipBtnActive, { marginRight: 0 }]}
+                    onPress={() => setVizMode('wave')}
+                  >
+                    <Text style={[styles.chipText, vizMode === 'wave' && styles.chipTextActive]}>Wave</Text>
+                  </Pressable>
+                </View>
+              </View>
+
+              <View style={styles.spectrumWrap}>
+                <LiveCircularSpectrum
+                  subscribe={subscribeLevels}
+                  initialLevels={latestLevelsRef.current}
+                  size={208}
+                  active={isAudioLive}
+                  mode={vizMode}
+                  paused={!appActive}
+                  inkColor={theme.ink}
+                  accentColor={hasActiveStageGlow ? adaptiveAccent : undefined}
+                />
+                <View pointerEvents="none" style={styles.stageReactionOverlay}>
+                  {stageBursts.map((b) => (
+                    <FloatingEmojiBurst key={b.id} burst={b} />
+                  ))}
+                </View>
+              </View>
+
+              <Text style={styles.trackTitle} numberOfLines={1}>
+                {streamActive ? (room.streamConfig.nowPlaying || 'LIVE DEVICE AUDIO').toUpperCase() : 'NO AUDIO CAPTURING YET'}
+              </Text>
+              <Text style={styles.mutedSm}>
+                {streamActive
+                  ? `${room.streamConfig.codec.toUpperCase()} • ${room.streamConfig.sourceType.toUpperCase()}`
+                  : 'Waiting for host stream'}
+              </Text>
+
+              {role !== 'host' && (
+                <View style={styles.transportRow}>
+                  <Pressable style={styles.transportBtn} onPress={() => applyTrim(trimMs - 10)}>
+                    <Text style={styles.monoXs}>-10ms</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.transportBtn, playerMuted && styles.mutedIconBg]}
+                    onPress={togglePlayPause}
+                  >
+                    <SpeakerIcon size={20} color={playerMuted ? theme.danger : theme.ink} muted={playerMuted} />
+                  </Pressable>
+                  <Pressable style={styles.playCircleBtn} onPress={togglePlayPause}>
+                    <Text style={styles.playCircleGlyph}>
+                      {audioUnlocked && !playerMuted ? '❚❚' : '▶'}
+                    </Text>
+                  </Pressable>
+                  <Pressable style={styles.transportBtn} onPress={() => WaveJamNative.sendReaction('🔥')}>
+                    <Text style={{ fontSize: 18 }}>🔥</Text>
+                  </Pressable>
+                  <Pressable style={styles.transportBtn} onPress={() => applyTrim(trimMs + 10)}>
+                    <Text style={styles.monoXs}>+10ms</Text>
+                  </Pressable>
+                </View>
+              )}
+            </View>
+
+            {/* Segmented Room Deck Bar */}
+            <View style={styles.switcher} testID="room-deck-tabs">
+              {(
+                [
+                  { id: 'studio', label: role === 'host' ? 'Studio' : 'Sound & Sync' },
+                  { id: 'squad', label: `Squad (${room.members.length})` },
+                  { id: 'vibes', label: 'Vibes & Notes' },
+                ] as Array<{ id: RoomDeckTab; label: string }>
+              ).map((tab) => {
+                const active = roomDeckTab === tab.id;
+                return (
+                  <Pressable
+                    key={tab.id}
+                    testID={`room-tab-${tab.id}`}
+                    onPress={() => {
+                      setRoomDeckTab(tab.id);
+                      if (tab.id === 'vibes') setUnreadVibes(false);
+                    }}
+                    style={[
+                      styles.switchPill,
+                      active && styles.switchPillActive,
+                      active && hasActiveStageGlow ? { borderWidth: 1, borderColor: adaptiveAccent } : null,
+                    ]}
+                  >
+                    <View style={styles.deckTabInner}>
+                      <Text style={[styles.switchText, active && styles.switchTextActive]} numberOfLines={1}>
+                        {tab.label}
+                      </Text>
+                      {tab.id === 'vibes' && unreadVibes && !active && (
+                        <View style={[styles.unreadDot, { backgroundColor: isDarkTheme ? theme.accentLime : theme.cobalt }]} />
+                      )}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {/* DECK TAB 1: Host Capture Studio OR Receiver Sound & Sync Tuning */}
+            {roomDeckTab === 'studio' && role === 'host' && (
               <View style={styles.card}>
                 <View style={styles.sectionHead}>
                   <View style={{ flex: 1, flexShrink: 1 }}>
@@ -2742,10 +3019,10 @@ function WaveJamApp({
                               showToast(`Copied Host IP ${i.address}`, 'info');
                             }}
                           >
-                            <Text style={[styles.monoSm, offlineHostIp === i.address && { color: '#ffffff', fontWeight: '700' }]}>
+                            <Text style={[styles.monoSm, offlineHostIp === i.address && { color: theme.onInk, fontWeight: '700' }]}>
                               {i.address}
                             </Text>
-                            <Text style={[styles.mutedXs, offlineHostIp === i.address && { color: 'rgba(255,255,255,0.78)' }]}>
+                            <Text style={[styles.mutedXs, offlineHostIp === i.address && { color: theme.onInk, opacity: 0.78 }]}>
                               {i.name} • Copy
                             </Text>
                           </Pressable>
@@ -2762,12 +3039,12 @@ function WaveJamApp({
                     <Pressable
                       style={[
                         styles.captureTile,
-                        { backgroundColor: '#d9e3ff' },
+                        styles.tileBlue,
                         capturing && captureSource === 'file' && styles.captureTileActive,
                       ]}
                       onPress={() => setSongPickerModalOpen(true)}
                     >
-                      <MusicNoteIcon size={22} color="#121212" />
+                      <MusicNoteIcon size={22} color={theme.tileText} />
                       <Text style={styles.tileTitle}>Offline Songs</Text>
                       <Text style={styles.tileSub}>Folder • Playlist • Auto-Play</Text>
                     </Pressable>
@@ -2777,7 +3054,7 @@ function WaveJamApp({
                     <Pressable
                       style={[
                         styles.captureTile,
-                        { backgroundColor: '#f6cab2' },
+                        styles.tilePeach,
                         capturing && captureSource === 'system' && styles.captureTileActive,
                       ]}
                       onPress={() => {
@@ -2790,7 +3067,7 @@ function WaveJamApp({
                         }
                       }}
                     >
-                      <PhoneAudioIcon size={22} color="#121212" />
+                      <PhoneAudioIcon size={22} color={theme.tileText} />
                       <Text style={styles.tileTitle}>Whole Device</Text>
                       <Text style={styles.tileSub}>Spotify • YT Music • System</Text>
                     </Pressable>
@@ -2799,7 +3076,7 @@ function WaveJamApp({
                   <Pressable
                     style={[
                       styles.captureTile,
-                      { backgroundColor: '#b7ddb9' },
+                      styles.tileGreen,
                       capturing && captureSource === 'mic' && styles.captureTileActive,
                     ]}
                     onPress={() => {
@@ -2812,7 +3089,7 @@ function WaveJamApp({
                       }
                     }}
                   >
-                    <MicIcon size={22} color="#121212" />
+                    <MicIcon size={22} color={theme.tileText} />
                     <Text style={styles.tileTitle}>{netMode === 'offline' ? 'Open Mic' : 'Live Mic'}</Text>
                     <Text style={styles.tileSub}>{netMode === 'offline' ? 'Talk / Sing Offline' : 'Vocals • Line-In'}</Text>
                   </Pressable>
@@ -2823,7 +3100,8 @@ function WaveJamApp({
                     <Pressable
                       style={[
                         styles.captureTile,
-                        { backgroundColor: '#f6cab2', paddingVertical: 11 },
+                        styles.tilePeach,
+                        { paddingVertical: 11 },
                         capturing && captureSource === 'system' && styles.captureTileActive,
                       ]}
                       onPress={() => {
@@ -2836,7 +3114,7 @@ function WaveJamApp({
                         }
                       }}
                     >
-                      <PhoneAudioIcon size={19} color="#121212" />
+                      <PhoneAudioIcon size={19} color={theme.tileText} />
                       <Text style={styles.tileTitle}>Whole Device Audio</Text>
                       <Text style={styles.tileSub}>Spotify • YT Music • System</Text>
                     </Pressable>
@@ -2870,6 +3148,9 @@ function WaveJamApp({
                       min={0}
                       max={Math.max(1, fileProgress.durationSec)}
                       step={1}
+                      trackColor={sliderTrackTint}
+                      fillColor={sliderFillTint}
+                      thumbColor={sliderThumbTint}
                       onChange={(sec) => setFileProgress((p) => ({ ...p, positionSec: sec }))}
                       onChangeComplete={(sec) => WaveJamNative.seekOfflineFile(sec)}
                     />
@@ -2893,7 +3174,7 @@ function WaveJamApp({
                         style={[styles.chipBtn, styles.playerFolderPill, { marginRight: 0 }]}
                         onPress={handlePickOfflineFolder}
                       >
-                        <FolderMusicIcon size={14} color={COLORS.ink} />
+                        <FolderMusicIcon size={14} color={theme.ink} />
                         <Text style={styles.chipText}>Folder</Text>
                       </Pressable>
                       <Pressable
@@ -2953,6 +3234,9 @@ function WaveJamApp({
                     min={0}
                     max={2.0}
                     step={0.05}
+                    trackColor={sliderTrackTint}
+                    fillColor={sliderFillTint}
+                    thumbColor={sliderThumbTint}
                     onChange={(v) => {
                       if (v > 0) lastNonZeroMaster.current = v;
                       setMasterVol(v);
@@ -3013,6 +3297,9 @@ function WaveJamApp({
                     min={netMode === 'offline' ? 0 : 60}
                     max={1000}
                     step={netMode === 'offline' ? 1 : 20}
+                    trackColor={sliderTrackTint}
+                    fillColor={sliderFillTint}
+                    thumbColor={sliderThumbTint}
                     onChange={(v) => {
                       const ms = Math.round(v);
                       setRoomLatency(ms);
@@ -3038,6 +3325,9 @@ function WaveJamApp({
                     min={0.5}
                     max={4.0}
                     step={0.1}
+                    trackColor={sliderTrackTint}
+                    fillColor={sliderFillTint}
+                    thumbColor={sliderThumbTint}
                     onChange={(v) => {
                       setInputGain(v);
                       WaveJamNative.setInputGain(v);
@@ -3074,91 +3364,8 @@ function WaveJamApp({
               </View>
             )}
 
-            {/* Circular Spectrum Visualizer Card */}
-            <View
-              style={[styles.card, styles.stageCard]}
-              onLayout={(e) => {
-                heroBottomY.current = e.nativeEvent.layout.y + e.nativeEvent.layout.height;
-              }}
-            >
-              <View style={styles.stageReadout}>
-                <View style={styles.stageReadoutMeta}>
-                  {role !== 'host' && (
-                    <View style={styles.badgeOutline}>
-                      <Text style={styles.badgeOutlineText}>RECEIVER</Text>
-                    </View>
-                  )}
-                  <Text style={styles.monoSm}>{readoutText}</Text>
-                </View>
-                <View style={styles.vizToggle}>
-                  <Pressable
-                    style={[styles.chipBtn, vizMode === 'bars' && styles.chipBtnActive]}
-                    onPress={() => setVizMode('bars')}
-                  >
-                    <Text style={[styles.chipText, vizMode === 'bars' && styles.chipTextActive]}>Bars</Text>
-                  </Pressable>
-                  <Pressable
-                    style={[styles.chipBtn, vizMode === 'wave' && styles.chipBtnActive]}
-                    onPress={() => setVizMode('wave')}
-                  >
-                    <Text style={[styles.chipText, vizMode === 'wave' && styles.chipTextActive]}>Wave</Text>
-                  </Pressable>
-                </View>
-              </View>
-
-              <View style={styles.spectrumWrap}>
-                <LiveCircularSpectrum
-                  subscribe={subscribeLevels}
-                  initialLevels={latestLevelsRef.current}
-                  size={236}
-                  active={(role === 'host' ? capturing && !captureMuted : streamActive && audioUnlocked && !playerMuted)}
-                  mode={vizMode}
-                  paused={!appActive}
-                />
-                <View pointerEvents="none" style={styles.stageReactionOverlay}>
-                  {stageBursts.map((b) => (
-                    <FloatingEmojiBurst key={b.id} burst={b} />
-                  ))}
-                </View>
-              </View>
-
-              <Text style={styles.trackTitle} numberOfLines={1}>
-                {streamActive ? (room.streamConfig.nowPlaying || 'LIVE DEVICE AUDIO').toUpperCase() : 'NO AUDIO CAPTURING YET'}
-              </Text>
-              <Text style={styles.mutedSm}>
-                {streamActive
-                  ? `${room.streamConfig.codec.toUpperCase()} • ${room.streamConfig.sourceType.toUpperCase()}`
-                  : 'Waiting for host stream'}
-              </Text>
-
-              {role !== 'host' && (
-                <View style={styles.transportRow}>
-                  <Pressable style={styles.transportBtn} onPress={() => applyTrim(trimMs - 10)}>
-                    <Text style={styles.monoXs}>-10ms</Text>
-                  </Pressable>
-                  <Pressable
-                    style={[styles.transportBtn, playerMuted && styles.mutedIconBg]}
-                    onPress={togglePlayPause}
-                  >
-                    <SpeakerIcon size={20} color={playerMuted ? COLORS.danger : COLORS.ink} muted={playerMuted} />
-                  </Pressable>
-                  <Pressable style={styles.playCircleBtn} onPress={togglePlayPause}>
-                    <Text style={styles.playCircleGlyph}>
-                      {audioUnlocked && !playerMuted ? '❚❚' : '▶'}
-                    </Text>
-                  </Pressable>
-                  <Pressable style={styles.transportBtn} onPress={() => WaveJamNative.sendReaction('🔥')}>
-                    <Text style={{ fontSize: 18 }}>🔥</Text>
-                  </Pressable>
-                  <Pressable style={styles.transportBtn} onPress={() => applyTrim(trimMs + 10)}>
-                    <Text style={styles.monoXs}>+10ms</Text>
-                  </Pressable>
-                </View>
-              )}
-            </View>
-
-            {/* Receiver Sound & Sync Tuning Deck */}
-            {role !== 'host' && (
+            {/* DECK TAB 1 (Receiver): Sound & Sync Tuning */}
+            {roomDeckTab === 'studio' && role !== 'host' && (
               <View style={styles.card}>
                 <View style={styles.sectionHead}>
                   <Text style={styles.cardSubTitle}>Sound & Sync Tuning</Text>
@@ -3195,6 +3402,9 @@ function WaveJamApp({
                       min={0}
                       max={2.5}
                       step={0.05}
+                      trackColor={sliderTrackTint}
+                      fillColor={sliderFillTint}
+                      thumbColor={sliderThumbTint}
                       onChange={(v) => {
                         setVol(v);
                         WaveJamNative.setReceiverVolume(v);
@@ -3252,6 +3462,9 @@ function WaveJamApp({
                         min={-300}
                         max={300}
                         step={netMode === 'offline' ? 1 : 5}
+                        trackColor={sliderTrackTint}
+                        fillColor={sliderFillTint}
+                        thumbColor={sliderThumbTint}
                         onChange={(v) => applyTrim(v)}
                       />
                       <View style={styles.quickUrlRow}>
@@ -3297,6 +3510,9 @@ function WaveJamApp({
                           min={-8}
                           max={10}
                           step={0.5}
+                          trackColor={sliderTrackTint}
+                          fillColor={sliderFillTint}
+                          thumbColor={sliderThumbTint}
                           onChange={(b) => {
                             setEqBass(b);
                             WaveJamNative.setEq(b, eqMid, eqTreble);
@@ -3311,6 +3527,9 @@ function WaveJamApp({
                           min={-8}
                           max={10}
                           step={0.5}
+                          trackColor={sliderTrackTint}
+                          fillColor={sliderFillTint}
+                          thumbColor={sliderThumbTint}
                           onChange={(m) => {
                             setEqMid(m);
                             WaveJamNative.setEq(eqBass, m, eqTreble);
@@ -3325,6 +3544,9 @@ function WaveJamApp({
                           min={-8}
                           max={10}
                           step={0.5}
+                          trackColor={sliderTrackTint}
+                          fillColor={sliderFillTint}
+                          thumbColor={sliderThumbTint}
                           onChange={(t) => {
                             setEqTreble(t);
                             WaveJamNative.setEq(eqBass, eqMid, t);
@@ -3356,134 +3578,138 @@ function WaveJamApp({
               </View>
             )}
 
-            {/* Jam Squad */}
-            <View style={styles.card}>
-              <View style={styles.sectionHead}>
-                <Text style={styles.cardSubTitle}>Jam Squad</Text>
-                <View style={[styles.pill, styles.pillMuted]}>
-                  <Text style={styles.pillText}>{room.members.length} online</Text>
+            {/* DECK TAB 2: Jam Squad */}
+            {roomDeckTab === 'squad' && (
+              <View style={styles.card}>
+                <View style={styles.sectionHead}>
+                  <Text style={styles.cardSubTitle}>Jam Squad</Text>
+                  <View style={[styles.pill, styles.pillMuted]}>
+                    <Text style={styles.pillText}>{room.members.length} online</Text>
+                  </View>
+                </View>
+                <View style={styles.squadGrid}>
+                  {room.members.map((m) => {
+                    const initials =
+                      m.name
+                        .split(/\s+/)
+                        .filter(Boolean)
+                        .slice(0, 2)
+                        .map((w) => w[0].toUpperCase())
+                        .join('') || 'J';
+                    const isMHost = m.role === 'host';
+                    return (
+                      <View key={m.id} style={styles.squadItem}>
+                        <View style={[styles.squadAvatar, isMHost && styles.squadAvatarHost]}>
+                          <Text style={[styles.squadInitials, isMHost && { color: theme.onInk }]}>{initials}</Text>
+                        </View>
+                        <Text style={styles.squadName} numberOfLines={1}>
+                          {m.name}
+                          {m.id === clientId ? ' •' : ''}
+                        </Text>
+                        <Text style={styles.monoXs}>
+                          {isMHost
+                            ? 'HOST'
+                            : m.stats?.syncErrorMs !== null && m.stats?.syncErrorMs !== undefined
+                              ? `±${Math.abs(m.stats.syncErrorMs).toFixed(1)}ms`
+                              : m.stats?.status || 'waiting'}
+                        </Text>
+                      </View>
+                    );
+                  })}
                 </View>
               </View>
-              <View style={styles.squadGrid}>
-                {room.members.map((m) => {
-                  const initials =
-                    m.name
-                      .split(/\s+/)
-                      .filter(Boolean)
-                      .slice(0, 2)
-                      .map((w) => w[0].toUpperCase())
-                      .join('') || 'J';
-                  const isMHost = m.role === 'host';
-                  return (
-                    <View key={m.id} style={styles.squadItem}>
-                      <View style={[styles.squadAvatar, isMHost && styles.squadAvatarHost]}>
-                        <Text style={[styles.squadInitials, isMHost && { color: '#fff' }]}>{initials}</Text>
-                      </View>
-                      <Text style={styles.squadName} numberOfLines={1}>
-                        {m.name}
-                        {m.id === clientId ? ' •' : ''}
-                      </Text>
-                      <Text style={styles.monoXs}>
-                        {isMHost
-                          ? 'HOST'
-                          : m.stats?.syncErrorMs !== null && m.stats?.syncErrorMs !== undefined
-                            ? `±${Math.abs(m.stats.syncErrorMs).toFixed(1)}ms`
-                            : m.stats?.status || 'waiting'}
-                      </Text>
+            )}
+
+            {/* DECK TAB 3: Vibes & Notes */}
+            {roomDeckTab === 'vibes' && (
+              <View style={styles.card}>
+                <View style={styles.sectionHead}>
+                  <Text style={styles.cardSubTitle}>Vibes & Notes</Text>
+                  {vibeBadge !== '' && (
+                    <View style={[styles.pill, styles.pillMuted]}>
+                      <Text style={styles.pillText}>{vibeBadge}</Text>
                     </View>
-                  );
-                })}
-              </View>
-            </View>
-
-            {/* Vibes & Notes */}
-            <View style={styles.card}>
-              <View style={styles.sectionHead}>
-                <Text style={styles.cardSubTitle}>Vibes & Notes</Text>
-                {vibeBadge !== '' && (
-                  <View style={[styles.pill, styles.pillMuted]}>
-                    <Text style={styles.pillText}>{vibeBadge}</Text>
-                  </View>
-                )}
-              </View>
-
-              <View style={styles.reactionsRow}>
-                {['🔥', '🎵', '💃', '🔊', '⚡', '❤️'].map((emo) => (
-                  <Pressable
-                    key={emo}
-                    style={styles.reactBtn}
-                    onPress={() => WaveJamNative.sendReaction(emo)}
-                  >
-                    <Text style={{ fontSize: 18 }}>{emo}</Text>
-                  </Pressable>
-                ))}
-              </View>
-
-              <View style={styles.chatBox}>
-                <ScrollView
-                  ref={chatScrollRef}
-                  style={styles.chatScroll}
-                  nestedScrollEnabled
-                  showsVerticalScrollIndicator
-                  contentContainerStyle={styles.chatBoxContent}
-                  onContentSizeChange={() => chatScrollRef.current?.scrollToEnd({ animated: true })}
-                >
-                  {chatLog.length === 0 ? (
-                    <Text style={styles.mutedSm}>Say hello or tap an emoji vibe!</Text>
-                  ) : (
-                    chatLog.map((item) => (
-                      <Text key={item.id} style={styles.chatRow}>
-                        <Text style={styles.fwBold}>{item.author}</Text>
-                        {item.kind === 'vibe' ? ` sent ${item.text}` : `: ${item.text}`}
-                      </Text>
-                    ))
                   )}
-                </ScrollView>
-              </View>
+                </View>
 
-              {emojiPickerOpen && (
-                <View style={styles.emojiStrip}>
-                  {QUICK_EMOJIS.map((em) => (
+                <View style={styles.reactionsRow}>
+                  {['🔥', '🎵', '💃', '🔊', '⚡', '❤️'].map((emo) => (
                     <Pressable
-                      key={em}
-                      style={styles.emojiPickBtn}
-                      onPress={() => setChatInput((prev) => `${prev}${em}`)}
+                      key={emo}
+                      style={styles.reactBtn}
+                      onPress={() => WaveJamNative.sendReaction(emo)}
                     >
-                      <Text style={{ fontSize: 18 }}>{em}</Text>
+                      <Text style={{ fontSize: 18 }}>{emo}</Text>
                     </Pressable>
                   ))}
                 </View>
-              )}
 
-              <View style={styles.chatInputRow}>
-                <Pressable
-                  style={[styles.emojiToggleBtn, emojiPickerOpen && styles.chipBtnActive]}
-                  onPress={() => setEmojiPickerOpen((v) => !v)}
-                >
-                  <Text style={{ fontSize: 17 }}>😊</Text>
-                </Pressable>
-                <TextInput
-                  style={[styles.input, { flex: 1 }]}
-                  value={chatInput}
-                  onChangeText={setChatInput}
-                  maxLength={160}
-                  placeholder="Add a room note…"
-                  placeholderTextColor={COLORS.muted}
-                />
-                <Pressable
-                  style={styles.btnDarkSm}
-                  onPress={() => {
-                    const t = chatInput.trim();
-                    if (!t) return;
-                    WaveJamNative.sendChat(t);
-                    setChatInput('');
-                    setEmojiPickerOpen(false);
-                  }}
-                >
-                  <Text style={styles.btnDarkText}>Send</Text>
-                </Pressable>
+                <View style={styles.chatBox}>
+                  <ScrollView
+                    ref={chatScrollRef}
+                    style={styles.chatScroll}
+                    nestedScrollEnabled
+                    showsVerticalScrollIndicator
+                    contentContainerStyle={styles.chatBoxContent}
+                    onContentSizeChange={() => chatScrollRef.current?.scrollToEnd({ animated: true })}
+                  >
+                    {chatLog.length === 0 ? (
+                      <Text style={styles.mutedSm}>Say hello or tap an emoji vibe!</Text>
+                    ) : (
+                      chatLog.map((item) => (
+                        <Text key={item.id} style={styles.chatRow}>
+                          <Text style={styles.fwBold}>{item.author}</Text>
+                          {item.kind === 'vibe' ? ` sent ${item.text}` : `: ${item.text}`}
+                        </Text>
+                      ))
+                    )}
+                  </ScrollView>
+                </View>
+
+                {emojiPickerOpen && (
+                  <View style={styles.emojiStrip}>
+                    {QUICK_EMOJIS.map((em) => (
+                      <Pressable
+                        key={em}
+                        style={styles.emojiPickBtn}
+                        onPress={() => setChatInput((prev) => `${prev}${em}`)}
+                      >
+                        <Text style={{ fontSize: 18 }}>{em}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
+
+                <View style={styles.chatInputRow}>
+                  <Pressable
+                    style={[styles.emojiToggleBtn, emojiPickerOpen && styles.chipBtnActive]}
+                    onPress={() => setEmojiPickerOpen((v) => !v)}
+                  >
+                    <Text style={{ fontSize: 17 }}>😊</Text>
+                  </Pressable>
+                  <TextInput
+                    style={[styles.input, { flex: 1 }]}
+                    value={chatInput}
+                    onChangeText={setChatInput}
+                    maxLength={160}
+                    placeholder="Add a room note…"
+                    placeholderTextColor={theme.muted}
+                  />
+                  <Pressable
+                    style={styles.btnDarkSm}
+                    onPress={() => {
+                      const t = chatInput.trim();
+                      if (!t) return;
+                      WaveJamNative.sendChat(t);
+                      setChatInput('');
+                      setEmojiPickerOpen(false);
+                    }}
+                  >
+                    <Text style={styles.btnDarkText}>Send</Text>
+                  </Pressable>
+                </View>
               </View>
-            </View>
+            )}
           </ScrollView>
 
           {/* Animated Floating Mini Player Dock on Scroll (Receiver & Host) */}
@@ -3494,6 +3720,7 @@ function WaveJamApp({
               showOfflineSongPlayer
                 ? styles.miniDockExpanded
                 : null,
+              hasActiveStageGlow && { borderColor: adaptiveAccent },
               {
                 bottom: Math.max(14, insets.bottom + 8),
                 opacity: miniDockAnim,
@@ -3517,6 +3744,8 @@ function WaveJamApp({
                         mode={vizMode}
                         mini
                         paused={!appActive}
+                        inkColor={theme.ink}
+                        accentColor={hasActiveStageGlow ? adaptiveAccent : undefined}
                       />
                     ) : (
                       <View style={{ width: 42, height: 42 }} />
@@ -3555,8 +3784,8 @@ function WaveJamApp({
                       size={18}
                       color={
                         (capturing && captureSource !== 'file' ? captureMuted : !hostFileSpeaker)
-                          ? COLORS.danger
-                          : COLORS.ink
+                          ? theme.danger
+                          : theme.ink
                       }
                       muted={capturing && captureSource !== 'file' ? captureMuted : !hostFileSpeaker}
                     />
@@ -3575,10 +3804,12 @@ function WaveJamApp({
                       subscribe={subscribeLevels}
                       initialLevels={latestLevelsRef.current}
                       size={44}
-                      active={role === 'host' ? capturing && !captureMuted : streamActive && audioUnlocked && !playerMuted}
+                      active={isAudioLive}
                       mode={vizMode}
                       mini
                       paused={!appActive}
+                      inkColor={theme.ink}
+                      accentColor={hasActiveStageGlow ? adaptiveAccent : undefined}
                     />
                   ) : (
                     <View style={{ width: 44, height: 44 }} />
@@ -3616,7 +3847,7 @@ function WaveJamApp({
                           WaveJamNative.setCaptureMuted(next);
                         }}
                       >
-                        <SpeakerIcon size={18} color={captureMuted ? COLORS.danger : COLORS.ink} muted={captureMuted} />
+                        <SpeakerIcon size={18} color={captureMuted ? theme.danger : theme.ink} muted={captureMuted} />
                       </Pressable>
                       <Pressable
                         style={styles.miniPlayBtn}
@@ -3631,9 +3862,9 @@ function WaveJamApp({
                         }}
                       >
                         {capturing && !captureMuted ? (
-                          <PauseIcon size={16} color="#ffffff" />
+                          <PauseIcon size={16} color={theme.onInk} />
                         ) : (
-                          <PlayIcon size={16} color="#ffffff" />
+                          <PlayIcon size={16} color={theme.onInk} />
                         )}
                       </Pressable>
                     </>
@@ -3643,13 +3874,13 @@ function WaveJamApp({
                         style={[styles.miniIconBtn, playerMuted && styles.mutedIconBg]}
                         onPress={togglePlayPause}
                       >
-                        <SpeakerIcon size={18} color={playerMuted ? COLORS.danger : COLORS.ink} muted={playerMuted} />
+                        <SpeakerIcon size={18} color={playerMuted ? theme.danger : theme.ink} muted={playerMuted} />
                       </Pressable>
                       <Pressable style={styles.miniPlayBtn} onPress={togglePlayPause}>
                         {audioUnlocked && !playerMuted ? (
-                          <PauseIcon size={16} color="#ffffff" />
+                          <PauseIcon size={16} color={theme.onInk} />
                         ) : (
-                          <PlayIcon size={16} color="#ffffff" />
+                          <PlayIcon size={16} color={theme.onInk} />
                         )}
                       </Pressable>
                     </>
@@ -3673,12 +3904,12 @@ function WaveJamApp({
             <View style={styles.sectionHead}>
               <Text style={styles.cardSubTitle}>Offline Songs</Text>
               <Pressable style={styles.circleIconBtnSm} onPress={() => setSongPickerModalOpen(false)}>
-                <Text style={{ color: COLORS.ink, fontWeight: '700' }}>✕</Text>
+                <Text style={{ color: theme.ink, fontWeight: '700' }}>✕</Text>
               </Pressable>
             </View>
             {offlinePlaylist.length > 0 && (
               <Pressable
-                style={[styles.nearbyRow, { backgroundColor: '#eaf6ef' }]}
+                style={[styles.nearbyRow, styles.tileGreen]}
                 onPress={() => {
                   setSongPickerModalOpen(false);
                   setOfflineSongsSelected(true);
@@ -3688,7 +3919,7 @@ function WaveJamApp({
                   );
                 }}
               >
-                <PlayIcon size={20} color={COLORS.ink} />
+                <PlayIcon size={20} color={theme.ink} />
                 <View style={{ flex: 1 }}>
                   <Text style={styles.sliderLabel}>
                     Play Loaded Playlist ({offlinePlaylist.length}{' '}
@@ -3701,13 +3932,13 @@ function WaveJamApp({
               </Pressable>
             )}
             <Pressable
-              style={[styles.nearbyRow, { backgroundColor: '#eef2ff' }]}
+              style={[styles.nearbyRow, styles.tileBlue]}
               onPress={() => {
                 setSongPickerModalOpen(false);
                 handlePickOfflineFolder();
               }}
             >
-              <FolderMusicIcon size={22} color={COLORS.ink} />
+              <FolderMusicIcon size={22} color={theme.ink} />
               <View style={{ flex: 1 }}>
                 <Text style={styles.sliderLabel}>Select Music Folder</Text>
                 <Text style={styles.mutedXs}>Auto-loads every song in the folder &amp; plays automatically</Text>
@@ -3720,7 +3951,7 @@ function WaveJamApp({
                 handlePickOfflineSongs();
               }}
             >
-              <MusicNoteIcon size={22} color={COLORS.ink} />
+              <MusicNoteIcon size={22} color={theme.ink} />
               <View style={{ flex: 1 }}>
                 <Text style={styles.sliderLabel}>Select Audio File(s)</Text>
                 <Text style={styles.mutedXs}>Pick specific MP3 / M4A / WAV files from storage</Text>
@@ -3742,7 +3973,7 @@ function WaveJamApp({
             <View style={styles.sectionHead}>
               <Text style={styles.cardSubTitle}>Scan to Join &amp; Sync</Text>
               <Pressable style={styles.circleIconBtnSm} onPress={() => setQrModalOpen(false)}>
-                <Text style={{ color: COLORS.ink, fontWeight: '700' }}>✕</Text>
+                <Text style={{ color: theme.ink, fontWeight: '700' }}>✕</Text>
               </Pressable>
             </View>
             <View style={styles.qrBox}>
@@ -3846,11 +4077,11 @@ function WaveJamApp({
                   style={[
                     styles.badgeDark,
                     { flexShrink: 1, maxWidth: '82%' },
-                    !updateInfo?.hasUpdate && { backgroundColor: COLORS.surfaceMuted },
+                    !updateInfo?.hasUpdate && { backgroundColor: theme.surfaceMuted },
                   ]}
                 >
                   <Text
-                    style={[styles.badgeDarkText, !updateInfo?.hasUpdate && { color: COLORS.ink }]}
+                    style={[styles.badgeDarkText, !updateInfo?.hasUpdate && { color: theme.ink }]}
                     numberOfLines={1}
                   >
                     {updateInfo?.hasUpdate ? 'UPDATE AVAILABLE' : 'APP STATUS'}
@@ -3858,7 +4089,7 @@ function WaveJamApp({
                 </View>
                 {updateState?.phase !== 'downloading' && updateState?.phase !== 'verifying' && (
                   <Pressable style={[styles.circleIconBtnSm, { flexShrink: 0 }]} onPress={() => setUpdateModalOpen(false)}>
-                    <Text style={{ color: COLORS.ink, fontWeight: '700' }}>✕</Text>
+                    <Text style={{ color: theme.ink, fontWeight: '700' }}>✕</Text>
                   </Pressable>
                 )}
               </View>
@@ -3882,7 +4113,7 @@ function WaveJamApp({
                 <View style={styles.updateVersionStrip}>
                   <Text style={styles.monoXs}>v{updateInfo.currentVersionName}</Text>
                   <Text style={styles.mutedXs}>→</Text>
-                  <Text style={[styles.monoXs, { fontWeight: '700', color: COLORS.green }]}>
+                  <Text style={[styles.monoXs, { fontWeight: '700', color: theme.green }]}>
                     v{updateInfo.latestVersionName} (Build {updateInfo.latestVersionCode})
                   </Text>
                 </View>
@@ -3935,7 +4166,7 @@ function WaveJamApp({
               )}
 
               {updateError && (
-                <Text style={[styles.mutedSm, { color: COLORS.danger }]}>{updateError}</Text>
+                <Text style={[styles.mutedSm, { color: theme.danger }]}>{updateError}</Text>
               )}
 
               <View style={[styles.rowGap, { marginTop: 4 }]}>
@@ -3959,7 +4190,7 @@ function WaveJamApp({
                       style={[styles.btnPrimary, { flex: 1.5, flexDirection: 'row', gap: 8 }]}
                       onPress={handleInstallDownloadedApk}
                     >
-                      <DownloadIcon size={17} color="#ffffff" />
+                      <DownloadIcon size={17} color={theme.onInk} />
                       <Text style={styles.btnPrimaryText}>Install Now</Text>
                     </Pressable>
                   </>
@@ -3975,7 +4206,7 @@ function WaveJamApp({
                       style={[styles.btnPrimary, { flex: 1.6, flexDirection: 'row', gap: 8 }]}
                       onPress={handleDownloadAndInstallUpdate}
                     >
-                      <DownloadIcon size={17} color="#ffffff" />
+                      <DownloadIcon size={17} color={theme.onInk} />
                       <Text style={styles.btnPrimaryText}>Download &amp; Install</Text>
                     </Pressable>
                   </>
@@ -4115,10 +4346,11 @@ function WaveJamApp({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(C: ThemePalette) {
+  return StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: COLORS.bg,
+    backgroundColor: C.bg,
   },
   topbar: {
     flexDirection: 'row',
@@ -4146,12 +4378,14 @@ const styles = StyleSheet.create({
     height: 28,
     borderRadius: 8,
     backgroundColor: '#141416',
+    borderWidth: C.isDark ? 1 : 0,
+    borderColor: C.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
   brandText: {
     fontSize: 18.5,
-    color: COLORS.ink,
+    color: C.ink,
   },
   fwLight: { fontWeight: '300' },
   fwBold: { fontWeight: '700' },
@@ -4165,6 +4399,50 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
     gap: 5,
   },
+  themeIconPill: {
+    width: 30,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  themeChipRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  adaptiveDotPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    backgroundColor: C.surfaceMuted,
+  },
+  adaptiveReadoutRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  deckTabInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+  },
+  unreadDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -4173,17 +4451,17 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: C.border,
   },
   pillHeaderCompact: {
     paddingHorizontal: 8,
     paddingVertical: 4,
     gap: 5,
   },
-  pillGreen: { backgroundColor: 'rgba(20,122,67,0.12)', borderColor: 'rgba(20,122,67,0.3)' },
-  pillAmber: { backgroundColor: 'rgba(168,100,0,0.12)', borderColor: 'rgba(168,100,0,0.3)' },
-  pillMuted: { backgroundColor: COLORS.surface },
-  pillText: { fontSize: 12, fontWeight: '600', color: COLORS.ink },
+  pillGreen: { backgroundColor: C.greenBg, borderColor: C.greenBorder },
+  pillAmber: { backgroundColor: C.amberBg, borderColor: C.amberBorder },
+  pillMuted: { backgroundColor: C.surface },
+  pillText: { fontSize: 12, fontWeight: '600', color: C.ink },
   dot: { width: 7, height: 7, borderRadius: 4 },
   updateHeaderPill: {
     flexDirection: 'row',
@@ -4192,14 +4470,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 999,
-    backgroundColor: COLORS.ink,
+    backgroundColor: C.ink,
     flexShrink: 0,
     maxWidth: 112,
   },
   updateHeaderPillText: {
     fontSize: 11.5,
     fontWeight: '700',
-    color: '#ffffff',
+    color: C.onInk,
   },
   updateCardTitleRow: {
     flexDirection: 'row',
@@ -4209,14 +4487,14 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   updateReadyCard: {
-    borderColor: 'rgba(20,122,67,0.38)',
+    borderColor: C.greenBorder,
     borderWidth: 1.5,
   },
   serverUpdateRow: {
     marginTop: 6,
     paddingTop: 8,
     borderTopWidth: 1,
-    borderTopColor: COLORS.border,
+    borderTopColor: C.border,
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
@@ -4233,6 +4511,8 @@ const styles = StyleSheet.create({
     height: 46,
     borderRadius: 13,
     backgroundColor: '#141416',
+    borderWidth: C.isDark ? 1 : 0,
+    borderColor: C.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -4244,16 +4524,16 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 12,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: C.border,
   },
   updateNotesBox: {
     padding: 12,
     borderRadius: 14,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: C.border,
     gap: 4,
   },
   updateProgressWrap: {
@@ -4262,22 +4542,22 @@ const styles = StyleSheet.create({
   updateProgressTrack: {
     height: 8,
     borderRadius: 4,
-    backgroundColor: '#e2e0d8',
+    backgroundColor: C.progressTrack,
     overflow: 'hidden',
   },
   updateProgressFill: {
     height: '100%',
     borderRadius: 4,
-    backgroundColor: COLORS.ink,
+    backgroundColor: C.ink,
   },
   serverBar: {
     marginHorizontal: 14,
     marginBottom: 8,
     padding: 12,
     borderRadius: 16,
-    backgroundColor: COLORS.surface,
+    backgroundColor: C.surface,
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    borderColor: C.borderStrong,
     gap: 8,
   },
   serverInputRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
@@ -4460,11 +4740,11 @@ const styles = StyleSheet.create({
   stackSm: { gap: 10 },
   switcher: {
     flexDirection: 'row',
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     padding: 4,
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: C.border,
   },
   switchPill: {
     flex: 1,
@@ -4473,52 +4753,52 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   switchPillActive: {
-    backgroundColor: COLORS.ink,
+    backgroundColor: C.ink,
   },
-  switchText: { fontSize: 13, fontWeight: '600', color: COLORS.muted },
-  switchTextActive: { color: '#ffffff' },
+  switchText: { fontSize: 13, fontWeight: '600', color: C.muted },
+  switchTextActive: { color: C.onInk },
   heroBlock: { paddingVertical: 4, alignItems: 'center' },
-  heroTitle: { fontSize: 27, textAlign: 'center', color: COLORS.ink, lineHeight: 33 },
-  heroSub: { marginTop: 6, textAlign: 'center', color: COLORS.muted, fontSize: 13.5, lineHeight: 19 },
+  heroTitle: { fontSize: 27, textAlign: 'center', color: C.ink, lineHeight: 33 },
+  heroSub: { marginTop: 6, textAlign: 'center', color: C.muted, fontSize: 13.5, lineHeight: 19 },
   card: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: C.surface,
     borderRadius: 22,
     padding: 15,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: C.border,
     gap: 9,
   },
-  cardTitle: { fontSize: 20, fontWeight: '700', color: COLORS.ink },
-  cardSubTitle: { fontSize: 16, fontWeight: '700', color: COLORS.ink },
-  mutedText: { fontSize: 13.5, color: COLORS.muted, lineHeight: 19 },
-  mutedSm: { fontSize: 12.5, color: COLORS.muted },
-  mutedXs: { fontSize: 11, color: COLORS.muted },
+  cardTitle: { fontSize: 20, fontWeight: '700', color: C.ink },
+  cardSubTitle: { fontSize: 16, fontWeight: '700', color: C.ink },
+  mutedText: { fontSize: 13.5, color: C.muted, lineHeight: 19 },
+  mutedSm: { fontSize: 12.5, color: C.muted },
+  mutedXs: { fontSize: 11, color: C.muted },
   badgeDark: {
     alignSelf: 'flex-start',
-    backgroundColor: COLORS.ink,
+    backgroundColor: C.ink,
     paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: 999,
   },
-  badgeDarkText: { color: '#fff', fontSize: 10.5, fontWeight: '700', letterSpacing: 0.8 },
+  badgeDarkText: { color: C.onInk, fontSize: 10.5, fontWeight: '700', letterSpacing: 0.8 },
   badgeOutline: {
     alignSelf: 'flex-start',
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    borderColor: C.borderStrong,
     paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: 999,
   },
-  badgeOutlineText: { color: COLORS.ink, fontSize: 10.5, fontWeight: '700', letterSpacing: 0.8 },
-  fieldLabel: { fontSize: 12.5, fontWeight: '600', color: COLORS.ink, marginTop: 4 },
+  badgeOutlineText: { color: C.ink, fontSize: 10.5, fontWeight: '700', letterSpacing: 0.8 },
+  fieldLabel: { fontSize: 12.5, fontWeight: '600', color: C.ink, marginTop: 4 },
   input: {
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    borderColor: C.borderStrong,
     borderRadius: 13,
     paddingHorizontal: 13,
     paddingVertical: Platform.OS === 'android' ? 10 : 12,
-    backgroundColor: '#ffffff',
-    color: COLORS.ink,
+    backgroundColor: C.inputBg,
+    color: C.ink,
     fontSize: 15,
   },
   codeInput: { fontWeight: '700', letterSpacing: 3, textAlign: 'center', fontSize: 17 },
@@ -4531,76 +4811,76 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
-    backgroundColor: COLORS.surfaceMuted,
+    borderColor: C.borderStrong,
+    backgroundColor: C.surfaceMuted,
   },
-  scanQrText: { fontSize: 13.5, fontWeight: '700', color: COLORS.ink },
+  scanQrText: { fontSize: 13.5, fontWeight: '700', color: C.ink },
   btnPrimary: {
     marginTop: 6,
-    backgroundColor: COLORS.ink,
+    backgroundColor: C.ink,
     paddingVertical: 14,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  btnPrimaryText: { color: '#ffffff', fontSize: 15, fontWeight: '700' },
+  btnPrimaryText: { color: C.onInk, fontSize: 15, fontWeight: '700' },
   btnSecondary: {
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     paddingVertical: 13,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    borderColor: C.borderStrong,
   },
-  btnSecondaryText: { color: COLORS.ink, fontSize: 14, fontWeight: '700' },
+  btnSecondaryText: { color: C.ink, fontSize: 14, fontWeight: '700' },
   btnDanger: {
-    backgroundColor: '#fdeaea',
+    backgroundColor: C.dangerBg,
     paddingVertical: 13,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: 'rgba(198,40,40,0.35)',
+    borderColor: C.dangerBorder,
   },
-  btnDangerText: { color: COLORS.danger, fontSize: 14, fontWeight: '700' },
+  btnDangerText: { color: C.danger, fontSize: 14, fontWeight: '700' },
   btnDarkSm: {
-    backgroundColor: COLORS.ink,
+    backgroundColor: C.ink,
     paddingHorizontal: 16,
     paddingVertical: 11,
     borderRadius: 999,
   },
-  btnDarkText: { color: '#fff', fontSize: 13, fontWeight: '700' },
-  tipItem: { fontSize: 13, color: COLORS.muted, lineHeight: 19 },
+  btnDarkText: { color: C.onInk, fontSize: 13, fontWeight: '700' },
+  tipItem: { fontSize: 13, color: C.muted, lineHeight: 19 },
   netModeRow: { flexDirection: 'row', gap: 8 },
   netBtn: {
     flex: 1,
     padding: 11,
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
-    backgroundColor: COLORS.surfaceMuted,
+    borderColor: C.borderStrong,
+    backgroundColor: C.surfaceMuted,
   },
   netBtnActive: {
-    borderColor: COLORS.ink,
-    backgroundColor: '#ffffff',
+    borderColor: C.ink,
+    backgroundColor: C.inputBg,
     borderWidth: 1.8,
   },
-  netTitle: { fontSize: 14, fontWeight: '700', color: COLORS.ink },
-  netSub: { fontSize: 11.5, color: COLORS.muted, marginTop: 2 },
+  netTitle: { fontSize: 14, fontWeight: '700', color: C.ink },
+  netSub: { fontSize: 11.5, color: C.muted, marginTop: 2 },
   chipScroll: { flexDirection: 'row', marginVertical: 2 },
   chipBtn: {
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
-    backgroundColor: COLORS.surfaceMuted,
+    borderColor: C.borderStrong,
+    backgroundColor: C.surfaceMuted,
     marginRight: 6,
   },
-  chipBtnActive: { backgroundColor: COLORS.ink, borderColor: COLORS.ink },
-  chipText: { fontSize: 12, fontWeight: '600', color: COLORS.ink },
-  chipTextActive: { color: '#ffffff' },
+  chipBtnActive: { backgroundColor: C.ink, borderColor: C.ink },
+  chipText: { fontSize: 12, fontWeight: '600', color: C.ink },
+  chipTextActive: { color: C.onInk },
   rowGap: { flexDirection: 'row', gap: 10 },
   roomBar: {
     flexDirection: 'row',
@@ -4613,9 +4893,9 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: COLORS.surface,
+    backgroundColor: C.surface,
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    borderColor: C.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -4623,24 +4903,24 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    borderColor: C.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
   roomCenterMeta: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   roomTitleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, flexWrap: 'wrap' },
-  roomTitle: { fontSize: 17, fontWeight: '700', color: COLORS.ink },
+  roomTitle: { fontSize: 17, fontWeight: '700', color: C.ink },
   roomCodeRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
-  monoCode: { fontFamily: 'monospace', fontSize: 13.5, fontWeight: '700', color: COLORS.ink, letterSpacing: 2 },
-  monoSm: { fontFamily: 'monospace', fontSize: 12, color: COLORS.ink },
-  monoXs: { fontFamily: 'monospace', fontSize: 11, color: COLORS.muted },
+  monoCode: { fontFamily: 'monospace', fontSize: 13.5, fontWeight: '700', color: C.ink, letterSpacing: 2 },
+  monoSm: { fontFamily: 'monospace', fontSize: 12, color: C.ink },
+  monoXs: { fontFamily: 'monospace', fontSize: 11, color: C.muted },
   stageCard: { alignItems: 'center' },
   stageReadout: { width: '100%', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
   stageReadoutMeta: { gap: 4, alignItems: 'flex-start' },
   vizToggle: { flexDirection: 'row' },
-  spectrumWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center', marginVertical: 10 },
+  spectrumWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center', marginVertical: 6 },
   stageReactionOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflow: 'hidden' },
   globalReactionOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 60, overflow: 'hidden' },
   floatingEmoji: { position: 'absolute', bottom: 10, fontSize: 28 },
@@ -4653,13 +4933,13 @@ const styles = StyleSheet.create({
     textShadowRadius: 8,
   },
   eqSlidersStack: { marginTop: 6, gap: 2 },
-  trackTitle: { fontSize: 16, fontWeight: '700', color: COLORS.ink, letterSpacing: 0.6 },
+  trackTitle: { fontSize: 16, fontWeight: '700', color: C.ink, letterSpacing: 0.6 },
   transportRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, marginTop: 8 },
   transportBtn: {
     paddingHorizontal: 10,
     paddingVertical: 9,
     borderRadius: 999,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -4667,12 +4947,12 @@ const styles = StyleSheet.create({
     width: 60,
     height: 60,
     borderRadius: 30,
-    backgroundColor: COLORS.ink,
+    backgroundColor: C.ink,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  playCircleGlyph: { color: '#fff', fontSize: 20, fontWeight: '700' },
-  mutedIconBg: { backgroundColor: 'rgba(198,40,40,0.14)' },
+  playCircleGlyph: { color: C.onInk, fontSize: 20, fontWeight: '700' },
+  mutedIconBg: { backgroundColor: C.dangerBg },
   sectionHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
   captureTile: {
     flex: 1,
@@ -4682,28 +4962,40 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: 'transparent',
   },
-  captureTileActive: { borderColor: COLORS.ink },
-  tileTitle: { fontSize: 15, fontWeight: '700', color: '#121212' },
-  tileSub: { fontSize: 11.5, color: '#333333' },
+  tileBlue: {
+    backgroundColor: C.tileBlueBg,
+    borderColor: C.tileBlueBorder,
+  },
+  tilePeach: {
+    backgroundColor: C.tilePeachBg,
+    borderColor: C.tilePeachBorder,
+  },
+  tileGreen: {
+    backgroundColor: C.tileGreenBg,
+    borderColor: C.tileGreenBorder,
+  },
+  captureTileActive: { borderColor: C.ink, borderWidth: 2 },
+  tileTitle: { fontSize: 15, fontWeight: '700', color: C.tileText },
+  tileSub: { fontSize: 11.5, color: C.tileSubText },
   subBox: {
     marginTop: 6,
     padding: 12,
     borderRadius: 14,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: C.border,
     gap: 6,
   },
   sliderHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  sliderLabel: { fontSize: 13, fontWeight: '600', color: COLORS.ink },
+  sliderLabel: { fontSize: 13, fontWeight: '600', color: C.ink },
   telemetryGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
   telCell: {
     width: '48%',
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     padding: 10,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: C.border,
   },
   squadGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   squadItem: { width: 72, alignItems: 'center', gap: 4 },
@@ -4711,32 +5003,32 @@ const styles = StyleSheet.create({
     width: 48,
     height: 48,
     borderRadius: 24,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    borderColor: C.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  squadAvatarHost: { backgroundColor: COLORS.ink, borderColor: COLORS.ink },
-  squadInitials: { fontSize: 15, fontWeight: '700', color: COLORS.ink },
-  squadName: { fontSize: 12, fontWeight: '600', color: COLORS.ink },
+  squadAvatarHost: { backgroundColor: C.ink, borderColor: C.ink },
+  squadInitials: { fontSize: 15, fontWeight: '700', color: C.ink },
+  squadName: { fontSize: 12, fontWeight: '600', color: C.ink },
   reactionsRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 6 },
   reactBtn: {
     flex: 1,
     paddingVertical: 8,
     borderRadius: 999,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: C.border,
     alignItems: 'center',
   },
   chatBox: {
     minHeight: 84,
     maxHeight: 156,
     borderRadius: 12,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: C.border,
     overflow: 'hidden',
   },
   chatScroll: {
@@ -4747,16 +5039,16 @@ const styles = StyleSheet.create({
     padding: 10,
     gap: 5,
   },
-  chatRow: { fontSize: 13, color: COLORS.ink },
+  chatRow: { fontSize: 13, color: C.ink },
   emojiStrip: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 6,
     padding: 6,
     borderRadius: 12,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: C.border,
   },
   emojiPickBtn: { padding: 4 },
   chatInputRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
@@ -4765,8 +5057,8 @@ const styles = StyleSheet.create({
     height: 38,
     borderRadius: 11,
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
-    backgroundColor: COLORS.surfaceMuted,
+    borderColor: C.borderStrong,
+    backgroundColor: C.surfaceMuted,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -4774,32 +5066,32 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 12,
     right: 12,
-    backgroundColor: 'rgba(252,252,249,0.96)',
+    backgroundColor: C.miniDockBg,
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 7,
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    borderColor: C.borderStrong,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
     elevation: 8,
     shadowColor: '#000',
-    shadowOpacity: 0.16,
+    shadowOpacity: C.isDark ? 0.45 : 0.16,
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 4 },
   },
   miniDockLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
-  miniDockTitle: { fontSize: 12.5, fontWeight: '700', color: COLORS.ink },
+  miniDockTitle: { fontSize: 12.5, fontWeight: '700', color: C.ink },
   miniDockRight: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   miniIconBtn: {
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: C.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -4807,29 +5099,31 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: COLORS.ink,
+    backgroundColor: C.ink,
     alignItems: 'center',
     justifyContent: 'center',
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.52)',
+    backgroundColor: C.isDark ? 'rgba(0,0,0,0.74)' : 'rgba(0,0,0,0.52)',
     justifyContent: 'center',
     padding: 20,
   },
   modalCard: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: C.surface,
     borderRadius: 22,
     padding: 20,
+    borderWidth: C.isDark ? 1 : 0,
+    borderColor: C.borderStrong,
     gap: 12,
   },
   qrBox: {
     alignSelf: 'center',
     padding: 12,
-    backgroundColor: '#fff',
+    backgroundColor: C.qrBg,
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: C.border,
   },
   nearbyRow: {
     flexDirection: 'row',
@@ -4837,9 +5131,9 @@ const styles = StyleSheet.create({
     gap: 10,
     padding: 12,
     borderRadius: 14,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    borderColor: C.borderStrong,
   },
   offlineBannerRow: {
     flexDirection: 'row',
@@ -4861,12 +5155,12 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
-    backgroundColor: '#ffffff',
+    borderColor: C.borderStrong,
+    backgroundColor: C.inputBg,
   },
   ipCardBtnActive: {
-    backgroundColor: COLORS.ink,
-    borderColor: COLORS.ink,
+    backgroundColor: C.ink,
+    borderColor: C.ink,
   },
   miniDockExpanded: {
     borderRadius: 24,
@@ -4888,7 +5182,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-around',
     paddingTop: 4,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(17,17,17,0.08)',
+    borderTopColor: C.border,
   },
   miniTransportBtn: {
     width: 34,
@@ -4896,18 +5190,18 @@ const styles = StyleSheet.create({
     borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: C.surfaceMuted,
   },
   miniTransportBtnActive: {
-    backgroundColor: COLORS.ink,
+    backgroundColor: C.ink,
   },
   playerCard: {
     marginTop: 8,
     padding: 14,
     borderRadius: 16,
-    backgroundColor: '#f3f2ed',
+    backgroundColor: C.playerCardBg,
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    borderColor: C.borderStrong,
     gap: 10,
   },
   playerHeader: {
@@ -4919,14 +5213,16 @@ const styles = StyleSheet.create({
     width: 42,
     height: 42,
     borderRadius: 12,
-    backgroundColor: COLORS.ink,
+    backgroundColor: '#141416',
+    borderWidth: C.isDark ? 1 : 0,
+    borderColor: C.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
   playerTrackTitle: {
     fontSize: 14.5,
     fontWeight: '700',
-    color: COLORS.ink,
+    color: C.ink,
   },
   playerTransportRow: {
     flexDirection: 'row',
@@ -4940,19 +5236,19 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#ffffff',
+    backgroundColor: C.inputBg,
     borderWidth: 1,
-    borderColor: COLORS.borderStrong,
+    borderColor: C.borderStrong,
   },
   playerCtrlBtnActive: {
-    backgroundColor: COLORS.ink,
-    borderColor: COLORS.ink,
+    backgroundColor: C.ink,
+    borderColor: C.ink,
   },
   playerPlayBtn: {
     width: 52,
     height: 52,
     borderRadius: 26,
-    backgroundColor: COLORS.ink,
+    backgroundColor: C.ink,
     alignItems: 'center',
     justifyContent: 'center',
     elevation: 4,
@@ -4979,4 +5275,8 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 4,
   },
-});
+  });
+}
+
+const LIGHT_STYLES = createStyles(LIGHT_COLORS);
+const DARK_STYLES = createStyles(DARK_COLORS);

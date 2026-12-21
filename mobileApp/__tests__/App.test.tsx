@@ -1059,3 +1059,109 @@ test('Member join/leave notifications show exact user names and never fall back 
     });
   }
 });
+
+test('OLED Dark theme with adaptive accent and Segmented Room Deck work cleanly', async () => {
+  const prevAvailable = WaveJamNative.isAvailable;
+  const origAddListener = WaveJamNative.addListener;
+  const origConnect = WaveJamNative.connect;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const origGetPref = WaveJamNative.getPref;
+  const origSetPref = WaveJamNative.setPref;
+  const listeners = new Map<string, Array<(p: any) => void>>();
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
+  WaveJamNative.setPref = jest.fn();
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({ versionCode: 65, versionName: '1.0.65' });
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue({ available: false, hasUpdate: false });
+  WaveJamNative.addListener = jest.fn((event: string, cb: (p: any) => void) => {
+    const list = listeners.get(event) || [];
+    list.push(cb);
+    listeners.set(event, list);
+    return { remove: () => {} } as any;
+  });
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  let accentSpec: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+      accentSpec = ReactTestRenderer.create(
+        <CircularSpectrum size={208} bins={new Array(32).fill(0.6)} peak={0.7} active mode="bars" accentColor="#c8f33c" />,
+      );
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+
+    // Starts in light cream palette (#ecebe6) and toggles to true OLED black (#000000) via topbar button
+    expect(JSON.stringify(tree!.toJSON())).toContain('#ecebe6');
+    const themeToggle = tree!.root.findByProps({ testID: 'topbar-theme-toggle' });
+    await ReactTestRenderer.act(async () => {
+      themeToggle.props.onPress();
+    });
+    expect(WaveJamNative.setPref).toHaveBeenCalledWith('wavejam_theme_mode', 'dark');
+    expect(JSON.stringify(tree!.toJSON())).toContain('#000000');
+
+    // Join as Host and verify Segmented Room Deck switches cleanly without long stacked cards
+    const activeRoom = {
+      code: 'OLED1',
+      title: "Anubhav's Night Jam",
+      hostName: 'Anubhav',
+      hostId: 'h1',
+      targetLatencyMs: 120,
+      masterVolume: 1,
+      autoSync: true,
+      streamConfig: { active: true, generation: 1, codec: 'adpcm', sampleRate: 48000, channels: 2, sourceType: 'system', nowPlaying: 'Midnight Synth' },
+      members: [
+        { id: 'h1', name: 'Anubhav', role: 'host', deviceType: 'mobile' },
+        { id: 'u2', name: 'Riya', role: 'listener', deviceType: 'mobile' },
+      ],
+    };
+    await ReactTestRenderer.act(async () => {
+      (listeners.get('wj:hello') || []).forEach((fn) => fn({ clientId: 'h1' }));
+      (listeners.get('wj:room') || []).forEach((fn) =>
+        fn({ json: JSON.stringify({ type: 'room:joined', role: 'host', room: activeRoom }) }),
+      );
+    });
+
+    expect(tree!.root.findByProps({ testID: 'room-deck-tabs' })).toBeTruthy();
+    const studioViewDump = JSON.stringify(tree!.toJSON());
+    expect(studioViewDump).toContain('MIDNIGHT SYNTH');
+    expect(studioViewDump).toContain('Audio Capture Studio');
+    expect(studioViewDump).not.toContain('Say hello or tap an emoji vibe!');
+
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'room-tab-squad' }).props.onPress();
+    });
+    const squadViewDump = JSON.stringify(tree!.toJSON());
+    expect(squadViewDump).toContain('Jam Squad');
+    expect(squadViewDump).toContain('Riya');
+    expect(squadViewDump).not.toContain('Audio Capture Studio');
+
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'room-tab-vibes' }).props.onPress();
+    });
+    const vibesViewDump = JSON.stringify(tree!.toJSON());
+    expect(vibesViewDump).toContain('Vibes & Notes');
+    expect(vibesViewDump).toContain('Say hello or tap an emoji vibe!');
+    expect(vibesViewDump).not.toContain('Jam Squad');
+
+    // CircularSpectrum receives adaptive accent tint when active
+    expect(JSON.stringify(accentSpec!.toJSON())).toContain('#c8f33c');
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.setPref = origSetPref;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+      accentSpec?.unmount();
+    });
+  }
+});

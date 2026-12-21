@@ -12,6 +12,7 @@ interface CircularSpectrumProps {
   mini?: boolean;
   paused?: boolean;
   inkColor?: string;
+  accentColor?: string;
 }
 
 export const CircularSpectrum = React.memo(function CircularSpectrum({
@@ -23,6 +24,7 @@ export const CircularSpectrum = React.memo(function CircularSpectrum({
   mini = false,
   paused = false,
   inkColor = '#141414',
+  accentColor,
 }: CircularSpectrumProps) {
   const [phase, setPhase] = useState(0);
 
@@ -83,6 +85,8 @@ export const CircularSpectrum = React.memo(function CircularSpectrum({
       .join(' ') + ' Z';
   }
 
+  const strokeTone = active && accentColor ? accentColor : inkColor;
+
   return (
     <View style={[styles.wrap, { width: size, height: size }]}>
       <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
@@ -91,16 +95,16 @@ export const CircularSpectrum = React.memo(function CircularSpectrum({
           cy={cy}
           r={rBase}
           fill="none"
-          stroke={inkColor}
-          strokeOpacity={0.22}
+          stroke={strokeTone}
+          strokeOpacity={active ? 0.34 : 0.22}
           strokeWidth={1.2}
         />
         {mode === 'wave' ? (
           <Path
             d={wavePath}
-            fill={inkColor}
-            fillOpacity={0.07}
-            stroke={inkColor}
+            fill={strokeTone}
+            fillOpacity={active ? 0.11 : 0.07}
+            stroke={strokeTone}
             strokeWidth={mini ? 1.6 : 2.3}
             strokeLinejoin="round"
           />
@@ -112,7 +116,7 @@ export const CircularSpectrum = React.memo(function CircularSpectrum({
               y1={s.y1}
               x2={s.x2}
               y2={s.y2}
-              stroke={inkColor}
+              stroke={strokeTone}
               strokeOpacity={s.opacity}
               strokeWidth={mini ? 1.7 : 2.3}
               strokeLinecap="round"
@@ -129,6 +133,7 @@ export const CircularSpectrum = React.memo(function CircularSpectrum({
             height: discDiameter,
             borderRadius: discDiameter / 2,
           },
+          active && accentColor ? { borderColor: accentColor } : null,
         ]}
       >
         <View
@@ -139,6 +144,7 @@ export const CircularSpectrum = React.memo(function CircularSpectrum({
               height: Math.round(discDiameter * 0.62),
               borderRadius: Math.round(discDiameter * 0.31),
             },
+            active && accentColor ? { borderColor: accentColor, opacity: 0.65 } : null,
           ]}
         />
       </View>

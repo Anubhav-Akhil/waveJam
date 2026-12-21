@@ -1,6 +1,8 @@
 export type Role = 'host' | 'listener';
 export type NetworkMode = 'online' | 'offline';
 export type LobbyTab = 'home' | 'join' | 'broadcast';
+export type RoomDeckTab = 'studio' | 'squad' | 'vibes';
+export type ThemeMode = 'system' | 'light' | 'dark';
 export type VizMode = 'bars' | 'wave';
 
 export interface OfflineFileItem {
@@ -174,18 +176,124 @@ export const STATUS_EVENTS = {
 
 export type StatusEventKey = keyof typeof STATUS_EVENTS;
 
-export const COLORS = {
+export interface ThemePalette {
+  isDark: boolean;
+  bg: string;
+  surface: string;
+  surfaceMuted: string;
+  inputBg: string;
+  cardDark: string;
+  ink: string;
+  onInk: string;
+  muted: string;
+  border: string;
+  borderStrong: string;
+  green: string;
+  greenBg: string;
+  greenBorder: string;
+  amber: string;
+  amberBg: string;
+  amberBorder: string;
+  danger: string;
+  dangerBg: string;
+  dangerBorder: string;
+  progressTrack: string;
+  miniDockBg: string;
+  qrBg: string;
+  tileBlueBg: string;
+  tileBlueBorder: string;
+  tilePeachBg: string;
+  tilePeachBorder: string;
+  tileGreenBg: string;
+  tileGreenBorder: string;
+  tileText: string;
+  tileSubText: string;
+  playerCardBg: string;
+  peach: string;
+  cobalt: string;
+  accentLive: string;
+  accentOffline: string;
+  accentLime: string;
+}
+
+export const LIGHT_COLORS: ThemePalette = {
+  isDark: false,
   bg: '#ecebe6',
   surface: '#faf9f6',
   surfaceMuted: '#f0efe9',
+  inputBg: '#ffffff',
   cardDark: '#171719',
   ink: '#121212',
+  onInk: '#ffffff',
   muted: '#6e6d68',
   border: 'rgba(17, 17, 17, 0.10)',
   borderStrong: 'rgba(17, 17, 17, 0.22)',
   green: '#147a43',
+  greenBg: 'rgba(20,122,67,0.12)',
+  greenBorder: 'rgba(20,122,67,0.3)',
   amber: '#a86400',
+  amberBg: 'rgba(168,100,0,0.12)',
+  amberBorder: 'rgba(168,100,0,0.3)',
   danger: '#c62828',
+  dangerBg: '#fdeaea',
+  dangerBorder: 'rgba(198,40,40,0.35)',
+  progressTrack: '#e2e0d8',
+  miniDockBg: 'rgba(252,252,249,0.96)',
+  qrBg: '#ffffff',
+  tileBlueBg: '#d9e3ff',
+  tileBlueBorder: 'rgba(39,71,198,0.16)',
+  tilePeachBg: '#f6cab2',
+  tilePeachBorder: 'rgba(180,85,40,0.16)',
+  tileGreenBg: '#b7ddb9',
+  tileGreenBorder: 'rgba(20,122,67,0.16)',
+  tileText: '#121212',
+  tileSubText: '#333333',
+  playerCardBg: '#f3f2ed',
   peach: '#f3b391',
   cobalt: '#2747c6',
+  accentLive: '#147a43',
+  accentOffline: '#2747c6',
+  accentLime: '#8cb314',
 };
+
+export const DARK_COLORS: ThemePalette = {
+  isDark: true,
+  bg: '#000000',
+  surface: '#0b0c10',
+  surfaceMuted: '#14161e',
+  inputBg: '#12141c',
+  cardDark: '#050507',
+  ink: '#f4f5f8',
+  onInk: '#0a0b0e',
+  muted: '#9498a8',
+  border: 'rgba(255, 255, 255, 0.10)',
+  borderStrong: 'rgba(255, 255, 255, 0.22)',
+  green: '#2ce084',
+  greenBg: 'rgba(44,224,132,0.14)',
+  greenBorder: 'rgba(44,224,132,0.36)',
+  amber: '#fbbf24',
+  amberBg: 'rgba(251,191,36,0.14)',
+  amberBorder: 'rgba(251,191,36,0.36)',
+  danger: '#ff6b6b',
+  dangerBg: 'rgba(255,107,107,0.14)',
+  dangerBorder: 'rgba(255,107,107,0.38)',
+  progressTrack: '#1f222e',
+  miniDockBg: 'rgba(11,12,16,0.96)',
+  qrBg: '#ffffff',
+  tileBlueBg: 'rgba(91,140,255,0.18)',
+  tileBlueBorder: 'rgba(122,162,255,0.34)',
+  tilePeachBg: 'rgba(243,179,145,0.18)',
+  tilePeachBorder: 'rgba(243,179,145,0.36)',
+  tileGreenBg: 'rgba(44,224,132,0.16)',
+  tileGreenBorder: 'rgba(44,224,132,0.34)',
+  tileText: '#f4f5f8',
+  tileSubText: '#b8bcc9',
+  playerCardBg: '#12141c',
+  peach: '#f3b391',
+  cobalt: '#6690ff',
+  accentLive: '#2ce084',
+  accentOffline: '#6690ff',
+  accentLime: '#c8f33c',
+};
+
+export const COLORS = LIGHT_COLORS;
