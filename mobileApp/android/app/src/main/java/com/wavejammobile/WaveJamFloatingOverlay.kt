@@ -20,6 +20,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -89,6 +90,11 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     }
   }
 
+  private val touchSlopPx: Int by lazy {
+    val sysSlop = try { ViewConfiguration.get(appContext).scaledTouchSlop } catch (_: Exception) { 24 }
+    maxOf(sysSlop, dp(10f))
+  }
+
   private fun dp(v: Float): Int =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, appContext.resources.displayMetrics).toInt()
 
@@ -128,6 +134,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     }
   }
 
+  @SuppressLint("ClickableViewAccessibility")
   private fun ensureAttached() {
     if (rootView != null) return
     val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
@@ -332,9 +339,14 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     }
 
     attachDragHandler(container, wm, lp)
+    bubble.isClickable = true
     bubble.setOnTouchListener(makeDragTouchListener(container, wm, lp) {
       collapsed = false
       syncModeVisibility()
+      try {
+        wm.updateViewLayout(container, lp)
+      } catch (_: Exception) {
+      }
     })
 
     try {
@@ -378,14 +390,14 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
           touchX = ev.rawX
           touchY = ev.rawY
           moved = false
-          false
+          true
         }
         MotionEvent.ACTION_MOVE -> {
           val dx = (touchX - ev.rawX).toInt()
           val dy = (ev.rawY - touchY).toInt()
-          if (abs(dx) > 6 || abs(dy) > 6) moved = true
+          if (abs(dx) > touchSlopPx || abs(dy) > touchSlopPx) moved = true
           if (moved) {
-            lp.x = initX + dx
+            lp.x = (initX + dx).coerceAtLeast(0)
             lp.y = (initY + dy).coerceAtLeast(dp(28f))
             try { wm.updateViewLayout(targetView, lp) } catch (_: Exception) {}
           }
@@ -416,6 +428,14 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
   private fun syncModeVisibility() {
     bubbleView?.visibility = if (collapsed) View.VISIBLE else View.GONE
     expandedView?.visibility = if (collapsed) View.GONE else View.VISIBLE
+    val rv = rootView
+    val lp = params
+    if (rv != null && lp != null) {
+      try {
+        windowMgr?.updateViewLayout(rv, lp)
+      } catch (_: Exception) {
+      }
+    }
   }
 
   private fun applyContent(
