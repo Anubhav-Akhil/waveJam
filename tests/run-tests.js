@@ -795,9 +795,15 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=33/);
-    assert.match(appJs, /\.\/player-engine\.js\?v=28/);
+    assert.match(html, /\/js\/app\.js\?v=34/);
+    assert.match(appJs, /\.\/player-engine\.js\?v=29/);
+    assert.match(appJs, /\.\/dsp-core\.js\?v=28/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=31/);
+    assert.match(html, /data-codec="opus"/);
+    assert.match(html, /data-codec="opus-hd"/);
+    assert.match(html, /data-codec="opus-eco"/);
+    assert.match(html, /id="hostInitCodec"[\s\S]*<option value="opus"/);
+    assert.match(html, /id="hostLiveCodec"[\s\S]*<option value="opus"/);
     assert.match(html, /id="spatialModeButtons"/);
     assert.match(html, /id="spatialModeHint"/);
     assert.match(html, /id="hostSpatialDeck"/);
@@ -806,7 +812,10 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /id="spatialSubSplitBtn"/);
     assert.match(html, /id="spatialResetAllBtn"/);
     assert.match(html, /id="hostSpatialList"/);
-    assert.match(appJs, /\.\/capture-engine\.js\?v=30/);
+    assert.match(appJs, /\.\/capture-engine\.js\?v=31/);
+    assert.match(appJs, /OPUS_ADAPTIVE_LADDER/);
+    assert.match(appJs, /onCodecFallback/);
+    assert.match(appJs, /onUnsupportedCodec/);
     assert.match(appJs, /notifyRoomMemberChanges/);
     assert.match(appJs, /\$\{name\} joined/);
     assert.match(appJs, /\$\{name\} left/);
@@ -2363,6 +2372,268 @@ test('RoomManager & SyncPlayerEngine support Real-Time Spatial / Stereo Split ac
   assert.match(popupSrc, /spatialRight:/);
   assert.match(popupSrc, /spatialSub:/);
   assert.match(popupSrc, /spatialSplitApplied:/);
+});
+
+await test('Opus codec JAM1 framing, OpusHead pre-skip compensation, WebCodecs round-trip, fallback, and RoomManager relay', async () => {
+  const {
+    CODEC_OPUS,
+    OPUS_ADAPTIVE_LADDER,
+    ADAPTIVE_PROFILE_LADDER,
+    getStreamProfile,
+    buildOpusHead,
+    parseOpusHeadPreSkip,
+    packRawAudioPacket,
+    unpackRawAudioPacketHeader,
+  } = await import('../public/js/dsp-core.js');
+  const { OpusWebEncoder, OpusWebDecoder, isOpusPacketBuffer } = await import('../public/js/opus-codec.js');
+  const { AudioCaptureEngine } = await import('../public/js/capture-engine.js');
+
+  assert.equal(CODEC_OPUS, 3);
+  assert.deepEqual(OPUS_ADAPTIVE_LADDER, ['opus-hd', 'opus', 'opus-eco', 'adpcm-low', 'adpcm-ultra']);
+  assert.deepEqual(ADAPTIVE_PROFILE_LADDER, ['adpcm', 'adpcm-eco', 'adpcm-low', 'adpcm-ultra']);
+  assert.equal(getStreamProfile('opus').bitrateBps, 128000);
+  assert.equal(getStreamProfile('opus-hd').bitrateBps, 192000);
+  assert.equal(getStreamProfile('opus-eco').bitrateBps, 64000);
+  assert.equal(getStreamProfile('opus').codecId, CODEC_OPUS);
+
+  // OpusHead RFC 7845 build & slice-safe parse
+  const head = buildOpusHead({ sampleRate: 48000, channels: 2, preSkip: 312 });
+  assert.equal(head.length, 19);
+  assert.equal(String.fromCharCode(...head.subarray(0, 8)), 'OpusHead');
+  const padded = new Uint8Array(32);
+  padded.set(head, 5);
+  assert.equal(parseOpusHeadPreSkip(padded.subarray(5, 24)), 312);
+
+  // JAM1 raw packet pack/unpack
+  const fakeOpusBytes = new Uint8Array([0xfc, 0x11, 0x22, 0x33, 0x44, 0x55]);
+  const packed = packRawAudioPacket({
+    codec: CODEC_OPUS,
+    channels: 2,
+    generation: 4,
+    seq: 99,
+    sampleRate: 48000,
+    frameCount: 960,
+    captureServerTimeMs: 123456.75,
+    payload: fakeOpusBytes,
+  });
+  assert.equal(isOpusPacketBuffer(packed), true);
+  const hdr = unpackRawAudioPacketHeader(packed);
+  assert.equal(hdr.codec, CODEC_OPUS);
+  assert.equal(hdr.channels, 2);
+  assert.equal(hdr.generation, 4);
+  assert.equal(hdr.seq, 99);
+  assert.equal(hdr.sampleRate, 48000);
+  assert.equal(hdr.frameCount, 960);
+  assert.ok(Math.abs(hdr.captureServerTimeMs - 123456.75) < 0.001);
+  assert.deepEqual(Array.from(hdr.payload), Array.from(fakeOpusBytes));
+
+  // Mock WebCodecs AudioData / EncodedAudioChunk / AudioEncoder / AudioDecoder
+  class MockAudioData {
+    constructor(init) {
+      this.numberOfFrames = init.numberOfFrames;
+      this.numberOfChannels = init.numberOfChannels;
+      this.sampleRate = init.sampleRate;
+      this.timestamp = init.timestamp;
+      this.data = new Float32Array(init.data);
+      this.closed = false;
+    }
+    copyTo(dst, { planeIndex = 0 } = {}) {
+      const start = planeIndex * this.numberOfFrames;
+      dst.set(this.data.subarray(start, start + this.numberOfFrames));
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  class MockEncodedChunk {
+    constructor(init) {
+      this.type = init.type || 'key';
+      this.timestamp = init.timestamp;
+      this.duration = init.duration;
+      this._bytes = new Uint8Array(init.data);
+      this.byteLength = this._bytes.byteLength;
+    }
+    copyTo(dst) {
+      dst.set(this._bytes);
+    }
+  }
+  let encInstance = null;
+  class MockAudioEncoder {
+    constructor({ output, error }) {
+      this.output = output;
+      this.error = error;
+      this.state = 'unconfigured';
+      encInstance = this;
+    }
+    configure(cfg) {
+      this.config = cfg;
+      this.state = 'configured';
+    }
+    encode(audioData) {
+      // Encode first 64 stereo samples * 1000 as Int16-ish markers so decoder recovers recognizable values
+      const n = audioData.numberOfFrames;
+      const bytes = new Uint8Array(12);
+      const dv = new DataView(bytes.buffer);
+      const l = new Float32Array(n);
+      const r = new Float32Array(n);
+      audioData.copyTo(l, { planeIndex: 0 });
+      audioData.copyTo(r, { planeIndex: 1 });
+      dv.setInt16(0, Math.round(l[0] * 10000), true);
+      dv.setInt16(2, Math.round(r[0] * 10000), true);
+      dv.setUint32(4, n, true);
+      const chunk = new MockEncodedChunk({ type: 'key', timestamp: audioData.timestamp, data: bytes });
+      this.output(chunk, { decoderConfig: { description: buildOpusHead({ sampleRate: 48000, channels: 2, preSkip: 312 }) } });
+    }
+    close() {
+      this.state = 'closed';
+    }
+  }
+  let decInstance = null;
+  class MockAudioDecoder {
+    constructor({ output, error }) {
+      this.output = output;
+      this.error = error;
+      this.state = 'unconfigured';
+      decInstance = this;
+    }
+    configure(cfg) {
+      this.config = cfg;
+      this.state = 'configured';
+    }
+    decode(chunk) {
+      const bytes = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(bytes);
+      const dv = new DataView(bytes.buffer);
+      const lVal = dv.getInt16(0, true) / 10000;
+      const rVal = dv.getInt16(2, true) / 10000;
+      const frames = dv.getUint32(4, true);
+      const planar = new Float32Array(frames * 2);
+      planar.subarray(0, frames).fill(lVal);
+      planar.subarray(frames, frames * 2).fill(rVal);
+      this.output(new MockAudioData({
+        numberOfFrames: frames,
+        numberOfChannels: 2,
+        sampleRate: 48000,
+        timestamp: chunk.timestamp,
+        data: planar,
+      }));
+    }
+    close() {
+      this.state = 'closed';
+    }
+  }
+
+  const encodedPackets = [];
+  let encSeq = 10;
+  const encoder = new OpusWebEncoder({
+    EncoderCtor: MockAudioEncoder,
+    AudioDataCtor: MockAudioData,
+    onPacket: (buf) => encodedPackets.push(buf),
+  });
+  // Push 3 x 441-frame chunks at 44100Hz (~30ms -> resamples to ~1440 @ 48kHz -> 1 x 960 frame emitted)
+  for (let c = 0; c < 3; c++) {
+    const l = new Float32Array(441).fill(0.4);
+    const r = new Float32Array(441).fill(-0.2);
+    assert.equal(encoder.encodeFrames(l, r, 44100, 10000 + c * 10, {
+      generation: 3,
+      channels: 2,
+      bitrateBps: 128000,
+      getNextSeq: () => encSeq++,
+    }), true);
+  }
+  assert.equal(encodedPackets.length, 1);
+  const pktHdr = unpackRawAudioPacketHeader(encodedPackets[0]);
+  assert.equal(pktHdr.codec, CODEC_OPUS);
+  assert.equal(pktHdr.seq, 10);
+  assert.equal(pktHdr.generation, 3);
+  assert.equal(pktHdr.frameCount, 960);
+  assert.ok(Math.abs(pktHdr.captureServerTimeMs - (10000 - 6.5)) < 0.05, `Expected preSkip 6.5ms subtracted, got ${pktHdr.captureServerTimeMs}`);
+
+  const decodedPackets = [];
+  const decoder = new OpusWebDecoder({
+    DecoderCtor: MockAudioDecoder,
+    EncodedChunkCtor: MockEncodedChunk,
+    onDecodedPacket: (pkt) => decodedPackets.push(pkt),
+  });
+  assert.equal(decoder.pushPacket(encodedPackets[0]), true);
+  assert.equal(decodedPackets.length, 1);
+  assert.equal(parseOpusHeadPreSkip(decInstance.config.description), 0, 'Decoder must use preSkip=0 for late joiners');
+  assert.equal(decodedPackets[0].frameCount, 960);
+  assert.equal(decodedPackets[0].seq, 10);
+  assert.ok(Math.abs(decodedPackets[0].left[0] - 0.4) < 0.01);
+  assert.ok(Math.abs(decodedPackets[0].right[0] - (-0.2)) < 0.01);
+
+  // Close lifecycle guards must drop late async callbacks after close()
+  const staleEncoderRef = encInstance;
+  const staleDecoderRef = decInstance;
+  encoder.close();
+  decoder.close();
+  staleEncoderRef.output(new MockEncodedChunk({ timestamp: 999999, data: [1, 2, 3] }), {});
+  staleDecoderRef.output(new MockAudioData({
+    numberOfFrames: 16,
+    numberOfChannels: 2,
+    sampleRate: 48000,
+    timestamp: 999999,
+    data: new Float32Array(32),
+  }));
+  assert.equal(encodedPackets.length, 1);
+  assert.equal(decodedPackets.length, 1);
+
+  // AudioCaptureEngine falls back cleanly to ADPCM if WebCodecs globals are absent
+  const prevAudioEncoder = globalThis.AudioEncoder;
+  const prevEncodedChunk = globalThis.EncodedAudioChunk;
+  delete globalThis.AudioEncoder;
+  delete globalThis.EncodedAudioChunk;
+  try {
+    const capEmitted = [];
+    let fallbackCodec = null;
+    const cap = new AudioCaptureEngine({
+      clockSync: { nowServerMs: () => 5000 },
+      onPacket: (buf) => capEmitted.push(buf),
+    });
+    cap.sampleRate = 48000;
+    cap.generation = 2;
+    cap.onCodecFallback = (c) => { fallbackCodec = c; };
+    cap.setCodec('opus');
+    cap._encodeAndEmit(getStreamProfile('opus'), new Float32Array(256).fill(0.1), new Float32Array(256).fill(-0.1), 5000);
+    assert.equal(fallbackCodec, 'adpcm');
+    assert.equal(cap.codec, 'adpcm');
+    assert.equal(capEmitted.length, 1);
+    assert.equal(new DataView(capEmitted[0]).getUint8(4), CODEC_ADPCM);
+  } finally {
+    if (prevAudioEncoder !== undefined) globalThis.AudioEncoder = prevAudioEncoder;
+    if (prevEncodedChunk !== undefined) globalThis.EncodedAudioChunk = prevEncodedChunk;
+  }
+
+  // RoomManager accepts opus-hd / opus / opus-eco and relays CODEC_OPUS binary frames
+  const hostMsgs = [];
+  const recvMsgs = [];
+  const recvBins = [];
+  const fakeHost = { id: 'h-opus', sendText: (o) => hostMsgs.push(typeof o === 'string' ? JSON.parse(o) : o), sendBinary: () => true, isOpen: true };
+  const fakeRecv = { id: 'r-opus', sendText: (o) => recvMsgs.push(typeof o === 'string' ? JSON.parse(o) : o), sendBinary: (b) => { recvBins.push(b); return true; }, isOpen: true };
+  const rm = new RoomManager();
+  rm.registerClient(fakeHost);
+  rm.registerClient(fakeRecv);
+  rm.handleControlMessage(fakeHost, JSON.stringify({
+    type: 'room:create',
+    name: 'Host',
+    roomTitle: 'Opus Jam',
+    codec: 'opus-hd',
+    targetLatencyMs: 120,
+  }));
+  const room = rm.rooms.values().next().value;
+  assert.equal(room.streamConfig.codec, 'opus-hd');
+  rm.handleControlMessage(fakeRecv, JSON.stringify({ type: 'room:join', roomCode: room.code, name: 'Listener' }));
+  rm.handleBinaryAudio(fakeHost, encodedPackets[0]);
+  assert.equal(recvBins.length, 1);
+  assert.equal(isOpusPacketBuffer(recvBins[0]), true);
+
+  // Web player + worklet decodedPacket wiring check
+  const peSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-engine.js'), 'utf8');
+  const pwSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-worklet.js'), 'utf8');
+  assert.match(peSrc, /player-worklet\.js\?v=29/);
+  assert.match(peSrc, /decodedPacket/);
+  assert.match(pwSrc, /decodedPacket/);
 });
 
 console.log(`\nSummary: ${passed} tests passed.\n`);

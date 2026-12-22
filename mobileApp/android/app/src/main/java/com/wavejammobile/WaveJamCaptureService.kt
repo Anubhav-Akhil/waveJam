@@ -739,7 +739,12 @@ class WaveJamCaptureService : Service() {
       var lastLevelEmit = 0L
       var readErrors = 0
       val recTs = AudioTimestamp()
+      val opusEncoder = WaveJamOpusEncoder { pkt ->
+        val coordNow = WaveJamCoordinator.shared ?: return@WaveJamOpusEncoder
+        coordNow.sendBinaryPacket(pkt)
+      }
 
+      try {
       while (capturing.get()) {
         val readShorts = record.read(readBuf, 0, readBuf.size)
         if (readShorts < 0) {
@@ -880,6 +885,7 @@ class WaveJamCaptureService : Service() {
           startSeq = seq,
           captureServerTimeMs = chunkCaptureServerMs,
           adpcmState = adpcmState,
+          opusEncoder = opusEncoder,
           monitorLocally = false,
         )
 
@@ -891,6 +897,9 @@ class WaveJamCaptureService : Service() {
           lastLevelEmit = nowMs
           emitCaptureLevels(resampled.left, resampled.frameCount, c.captureMuted)
         }
+      }
+      } finally {
+        opusEncoder.release()
       }
     }, "WaveJamCaptureThread").apply { start() }
   }
@@ -907,8 +916,46 @@ class WaveJamCaptureService : Service() {
     startSeq: Long,
     captureServerTimeMs: Double,
     adpcmState: IntArray,
+    opusEncoder: WaveJamOpusEncoder? = null,
     monitorLocally: Boolean,
   ): Long {
+    if (profile.codecId == JamProtocol.CODEC_OPUS && opusEncoder != null) {
+      val opusTargetFrames = if (coord.isOnlineMode) 960 else 480
+      val nextSeq = opusEncoder.encodeAndEmit(
+        left = left,
+        right = right,
+        frameCount = frameCount,
+        srcSampleRate = sampleRate,
+        channels = channels,
+        bitrateBps = if (profile.bitrateBps > 0) profile.bitrateBps else 128000,
+        targetFrameCount = opusTargetFrames,
+        generation = generation,
+        startSeq = startSeq,
+        captureServerTimeMs = captureServerTimeMs,
+      )
+      if (nextSeq != null) {
+        return nextSeq
+      }
+      WaveJamOpusSupport.markEncoderUnsupported()
+      coord.fallbackFromUnsupportedOpus()
+      val adpcmProfile = JamProtocol.getProfile("adpcm")
+      return dispatchEncodedAudio(
+        coord = coord,
+        profile = adpcmProfile,
+        channels = channels,
+        sampleRate = sampleRate,
+        frameCount = frameCount,
+        left = left,
+        right = right,
+        generation = generation,
+        startSeq = startSeq,
+        captureServerTimeMs = captureServerTimeMs,
+        adpcmState = adpcmState,
+        opusEncoder = null,
+        monitorLocally = monitorLocally,
+      )
+    }
+
     var curSeq = startSeq
     // Keep Online PCM16 packets <= 240 frames (988 bytes) so every datagram fits 1 unfragmented UDP/SCTP MTU
     val maxSubFrames = if (coord.isOnlineMode && profile.codecId == JamProtocol.CODEC_PCM16) 240 else frameCount
@@ -1077,6 +1124,13 @@ class WaveJamCaptureService : Service() {
     var generation = generationInit
     var seq = 0L
     val adpcmState = intArrayOf(0, 0)
+    val fileOpusEncoder = WaveJamOpusEncoder { pkt ->
+      val coordNow = WaveJamCoordinator.shared ?: return@WaveJamOpusEncoder
+      coordNow.sendBinaryPacket(pkt)
+      if (coordNow.hostFileMonitor && coordNow.player.isEnabled()) {
+        coordNow.player.pushPacketBytes(pkt)
+      }
+    }
 
     val player = WaveJamFilePlayer(
       appContext = applicationContext,
@@ -1121,6 +1175,7 @@ class WaveJamCaptureService : Service() {
             startSeq = seq,
             captureServerTimeMs = chunkCaptureServerMs,
             adpcmState = adpcmState,
+            opusEncoder = fileOpusEncoder,
             monitorLocally = true,
           )
           if (c.partyController.isEnabled() && !c.hostFileMonitor) {
@@ -1151,7 +1206,11 @@ class WaveJamCaptureService : Service() {
     activeFilePlayer = player
     captureThread = Thread({
       android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
-      player.runBlocking()
+      try {
+        player.runBlocking()
+      } finally {
+        fileOpusEncoder.release()
+      }
     }, "WaveJamOfflineFileThread").apply { start() }
   }
 

@@ -1,9 +1,11 @@
 import {
+  CODEC_OPUS,
   CODEC_PCM16,
   downsampleAudioFrames,
   encodeAudioPacket,
   getStreamProfile,
 } from './dsp-core.js';
+import { OpusWebEncoder } from './opus-codec.js';
 
 /**
  * Captures system audio, browser tab audio, local audio files, mic/line-in,
@@ -46,10 +48,21 @@ export class AudioCaptureEngine {
     this._coalesceRight = [];
     this._coalesceFrames = 0;
     this._coalesceStartMs = null;
+    this._opusEncoder?.close();
     this._levelTick = 0;
     this.inputGain = 1.4;
     this.gainNode = null;
     this.limiterNode = null;
+    this.onCodecFallback = null;
+    this._opusEncoder = new OpusWebEncoder({
+      onPacket: (buf) => this.onPacket?.(buf),
+      onError: () => {
+        if (this.isCapturing && getStreamProfile(this.codec).codecId === CODEC_OPUS) {
+          this.setCodec('adpcm');
+          this.onCodecFallback?.('adpcm', 'Opus encoder unavailable on this browser; switched to ADPCM 398k');
+        }
+      },
+    });
   }
 
   setInputGain(gain) {
@@ -83,13 +96,19 @@ export class AudioCaptureEngine {
 
     if (
       this.isCapturing &&
-      (prev.downsampleFactor !== next.downsampleFactor || prev.channels !== next.channels || prev.codecId !== next.codecId)
+      (prev.downsampleFactor !== next.downsampleFactor ||
+        prev.channels !== next.channels ||
+        prev.codecId !== next.codecId ||
+        prev.bitrateBps !== next.bitrateBps)
     ) {
       this._coalesceLeft = [];
       this._coalesceRight = [];
       this._coalesceFrames = 0;
       this._coalesceStartMs = null;
       this.adpcmState.fill(0);
+      if (next.codecId !== CODEC_OPUS) {
+        this._opusEncoder?.reset();
+      }
       this.generation = (this.generation + 1) & 0xffff || 1;
     }
     return this.getEffectiveStreamMeta();
@@ -97,7 +116,7 @@ export class AudioCaptureEngine {
 
   getEffectiveStreamMeta() {
     const profile = getStreamProfile(this.codec);
-    const baseRate = this.sampleRate || 48000;
+    const baseRate = profile.codecId === CODEC_OPUS ? 48000 : (this.sampleRate || 48000);
     return {
       codec: profile.id,
       label: profile.label,
@@ -370,6 +389,7 @@ export class AudioCaptureEngine {
     this._coalesceRight = [];
     this._coalesceFrames = 0;
     this._coalesceStartMs = null;
+    this._opusEncoder?.close();
     this.captureMuted = false;
     this.isCapturing = true;
 
@@ -529,6 +549,23 @@ export class AudioCaptureEngine {
   }
 
   _encodeAndEmit(profile, left, right, captureServerTimeMs) {
+    if (profile.codecId === CODEC_OPUS) {
+      if (!OpusWebEncoder.isSupported()) {
+        this.setCodec('adpcm');
+        this.onCodecFallback?.('adpcm', 'Opus requires HTTPS/localhost Chrome or Edge; using ADPCM 398k');
+        const fallbackProfile = getStreamProfile('adpcm');
+        this._encodeAndEmit(fallbackProfile, left, right, captureServerTimeMs);
+        return;
+      }
+      this._opusEncoder.encodeFrames(left, right, this.sampleRate || 48000, captureServerTimeMs, {
+        generation: this.generation,
+        channels: profile.channels,
+        bitrateBps: profile.bitrateBps || 128000,
+        getNextSeq: () => this.seq++,
+      });
+      return;
+    }
+
     const downsampled = downsampleAudioFrames({
       left,
       right,
@@ -676,6 +713,7 @@ export class AudioCaptureEngine {
     this._coalesceRight = [];
     this._coalesceFrames = 0;
     this._coalesceStartMs = null;
+    this._opusEncoder?.close();
 
     if (this.synthTimer) {
       clearInterval(this.synthTimer);

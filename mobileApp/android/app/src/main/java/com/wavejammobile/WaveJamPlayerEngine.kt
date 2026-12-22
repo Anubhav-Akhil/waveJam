@@ -140,6 +140,7 @@ class WaveJamPlayerEngine(
   private val midPeak = BiquadFilter()
   private val highShelf = BiquadFilter()
   private val subLowPass = BiquadFilter()
+  private val opusDecoder = WaveJamOpusDecoder()
   private var subLpfConfiguredRate: Int = 0
   private var smoothLL: Float = 1f
   private var smoothRL: Float = 0f
@@ -189,6 +190,7 @@ class WaveJamPlayerEngine(
     releaseWifiLock()
     releaseWakeLock()
     resetBuffer()
+    opusDecoder.release()
     autoCushionMs = 0.0
     lastUnderrunAtMs = 0L
     latestStatus = "waiting"
@@ -364,10 +366,11 @@ class WaveJamPlayerEngine(
     if (bytes.size < JamProtocol.HEADER_BYTES) return
     val hdr = java.nio.ByteBuffer.wrap(bytes, 0, JamProtocol.HEADER_BYTES).order(java.nio.ByteOrder.LITTLE_ENDIAN)
     if (hdr.getInt(0) != JamProtocol.MAGIC_JAM1) return
+    val hdrCodec = bytes[4].toInt() and 0xff
     val hdrGen = hdr.getShort(6).toInt() and 0xffff
     val hdrSeq = hdr.getInt(8).toLong() and 0xffffffffL
     val hdrCaptureMs = hdr.getDouble(20)
-    // Reject redundant/already-consumed packets (e.g. WJD3 prev2/prev) before allocating or clearing queue
+    // Reject redundant/already-consumed packets (e.g. WJD3 prev2/prev) before decoding or allocating
     if (hdrGen == lastConsumedGen && hdrSeq <= lastConsumedSeq) return
     synchronized(pushLock) {
       val last = queue.peekLast()
@@ -379,7 +382,11 @@ class WaveJamPlayerEngine(
         if (queue.any { it.generation == hdrGen && it.seq == hdrSeq }) return
       }
     }
-    val pkt = JamProtocol.decodePacket(bytes) ?: return
+    val pkt = if (hdrCodec == JamProtocol.CODEC_OPUS) {
+      opusDecoder.decodePacket(bytes)
+    } else {
+      JamProtocol.decodePacket(bytes)
+    } ?: return
     if (pkt.generation == lastConsumedGen && pkt.seq <= lastConsumedSeq) return
     synchronized(pushLock) {
       val last = queue.peekLast()

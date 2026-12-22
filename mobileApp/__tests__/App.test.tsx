@@ -2680,3 +2680,106 @@ test('Real-Time Spatial / Stereo Split (Party Left/Right Mode) works on Receiver
     });
   }
 });
+
+it('supports Opus codecs in CODEC_OPTIONS, Host UI selection, and Android native MediaCodec wiring', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { CODEC_OPTIONS, OFFLINE_CODEC_OPTIONS } = require('../src/types/jam');
+  expect(CODEC_OPTIONS.map((c: any) => c.id)).toEqual(expect.arrayContaining(['opus', 'opus-hd', 'opus-eco', 'adpcm']));
+  expect(OFFLINE_CODEC_OPTIONS.map((c: any) => c.id)).toEqual(expect.arrayContaining(['opus', 'opus-hd', 'opus-eco', 'adpcm']));
+
+  const listeners: Record<string, (payload: any) => void> = {};
+  const prevAvailable = WaveJamNative.isAvailable;
+  const origAddListener = WaveJamNative.addListener;
+  const origConnect = WaveJamNative.connect;
+  const origGetPref = WaveJamNative.getPref;
+  const origSetPref = WaveJamNative.setPref;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const origSetCodec = WaveJamNative.setCodec;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.addListener = jest.fn((event, cb) => {
+    listeners[event] = cb;
+    return { remove: () => {} };
+  });
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
+  WaveJamNative.setPref = jest.fn();
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 84,
+    versionName: '1.0.84',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.setCodec = jest.fn();
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:hello']?.({ clientId: 'h-opus' });
+      listeners['wj:room']?.({
+        json: JSON.stringify({
+          type: 'room:joined',
+          role: 'host',
+          room: {
+            code: 'OPUS1',
+            title: 'Opus Jam',
+            hostId: 'h-opus',
+            targetLatencyMs: 80,
+            masterVolume: 1,
+            streamConfig: { active: false, generation: 0, codec: 'adpcm', sampleRate: 48000, channels: 2, sourceType: 'none', nowPlaying: '' },
+            members: [{ id: 'h-opus', name: 'Anubhav', role: 'host', deviceType: 'android', spatialMode: 'stereo' }],
+          },
+        }),
+      });
+    });
+
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'codec-chip-opus' }).props.onPress();
+    });
+    expect(WaveJamNative.setCodec).toHaveBeenCalledWith('opus', true);
+    expect(
+      tree!.root.findByProps({ testID: 'toast-pill-popup' }).findAll((n) => n.props?.children === 'Opus 128k').length,
+    ).toBeGreaterThanOrEqual(1);
+
+    const rootDir = fs.existsSync(path.resolve('android/app/src/main/java/com/wavejammobile'))
+      ? path.resolve('.')
+      : path.resolve('mobileApp');
+    const androidDir = path.join(rootDir, 'android/app/src/main/java/com/wavejammobile');
+    const jamProtoKt = fs.readFileSync(path.join(androidDir, 'JamProtocol.kt'), 'utf8');
+    const opusKt = fs.readFileSync(path.join(androidDir, 'WaveJamOpusCodec.kt'), 'utf8');
+    const captureKt = fs.readFileSync(path.join(androidDir, 'WaveJamCaptureService.kt'), 'utf8');
+    const engineKt = fs.readFileSync(path.join(androidDir, 'WaveJamPlayerEngine.kt'), 'utf8');
+    const coordKt = fs.readFileSync(path.join(androidDir, 'WaveJamCoordinator.kt'), 'utf8');
+
+    expect(jamProtoKt).toContain('const val CODEC_OPUS: Int = 3');
+    expect(jamProtoKt).toContain('OPUS_ADAPTIVE_LADDER');
+    expect(jamProtoKt).toContain('fun buildOpusHead');
+    expect(opusKt).toContain('class WaveJamOpusEncoder');
+    expect(opusKt).toContain('class WaveJamOpusDecoder');
+    expect(opusKt).toContain('MediaFormat.MIMETYPE_AUDIO_OPUS');
+    expect(captureKt).toContain('WaveJamOpusEncoder');
+    expect(engineKt).toContain('opusDecoder.decodePacket');
+    expect(coordKt).toContain('fun fallbackFromUnsupportedOpus');
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.setPref = origSetPref;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
+    WaveJamNative.setCodec = origSetCodec;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});

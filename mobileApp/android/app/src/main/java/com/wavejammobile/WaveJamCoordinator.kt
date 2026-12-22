@@ -1264,11 +1264,27 @@ class WaveJamCoordinator(
 
   fun resolveInitialCodec(selection: String, isOnline: Boolean): String {
     autoAdaptMode = selection == "auto"
+    if (selection == "opus" || selection == "opus-hd" || selection == "opus-eco") {
+      if (WaveJamOpusSupport.isEncoderSupported()) return selection
+      return "adpcm"
+    }
     if (selection != "auto") return selection
     val rtt = clockSync.rttMs ?: 0.0
     if (rtt >= 220.0) return "adpcm-low"
     if (isOnline || rtt >= 110.0) return "adpcm-eco"
     return "adpcm"
+  }
+
+  fun fallbackFromUnsupportedOpus(reason: String = "Opus encoding requires Android 10+; switched to ADPCM 398k") {
+    selectedCodec = "adpcm"
+    if (effectiveCodec != "adpcm") {
+      effectiveCodec = "adpcm"
+      currentGeneration = generationGen.incrementAndGet() and 0xffff
+      if (currentGeneration == 0) currentGeneration = 1
+      generationDirty.set(true)
+      if (isCapturing) broadcastStreamConfig()
+    }
+    emitEvent("wj:advisory", mapOf("message" to reason))
   }
 
   private fun syncPlayerSpatialFromRoom(room: JSONObject) {
@@ -1387,6 +1403,9 @@ class WaveJamCoordinator(
     player.offlineDirectSync = !isOnline
     selectedCodec = codecSelection
     val nextEffective = resolveInitialCodec(codecSelection, isOnline)
+    if (codecSelection.startsWith("opus") && nextEffective != codecSelection) {
+      emitEvent("wj:advisory", mapOf("message" to "Opus encoding requires Android 10+; using ADPCM 398k"))
+    }
     if (nextEffective != effectiveCodec) {
       effectiveCodec = nextEffective
       currentGeneration = generationGen.incrementAndGet() and 0xffff
@@ -1401,7 +1420,7 @@ class WaveJamCoordinator(
   private fun maybeAdaptQuality(quality: String, suggested: String?) {
     if (!autoAdaptMode || !isCapturing) return
     val now = System.currentTimeMillis()
-    val ladder = JamProtocol.ADAPTIVE_LADDER
+    val ladder = if (effectiveCodec.startsWith("opus")) JamProtocol.OPUS_ADAPTIVE_LADDER else JamProtocol.ADAPTIVE_LADDER
     val idx = ladder.indexOf(effectiveCodec).let { if (it >= 0) it else 0 }
 
     if (quality == "poor" || quality == "moderate") {

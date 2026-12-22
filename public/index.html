@@ -241,6 +241,9 @@
             <button id="arvoQuickLaunchBtn" class="arvo-see-all" type="button">Quick Launch →</button>
           </div>
           <div class="arvo-pills-wrap">
+            <button class="arvo-filter-pill preset-codec-pill" data-codec="opus" type="button">Opus 128k Music</button>
+            <button class="arvo-filter-pill preset-codec-pill" data-codec="opus-hd" type="button">Opus 192k Studio</button>
+            <button class="arvo-filter-pill preset-codec-pill" data-codec="opus-eco" type="button">Opus 64k Saver</button>
             <button class="arvo-filter-pill preset-codec-pill" data-codec="adpcm" type="button">ADPCM 398k</button>
             <button class="arvo-filter-pill active preset-codec-pill" data-codec="auto" type="button">Smart Auto (77k–398k)</button>
             <button class="arvo-filter-pill preset-codec-pill" data-codec="adpcm-ultra" type="button">Ultra-Slow 77k Mono</button>
@@ -287,6 +290,9 @@
                 <label class="field">
                   <span>Audio Quality</span>
                   <select id="hostInitCodec">
+                    <option value="opus">Opus 128k Music (Crisp Stereo • 48kHz)</option>
+                    <option value="opus-hd">Opus 192k Studio (Hi-Fi Music • 48kHz)</option>
+                    <option value="opus-eco">Opus 64k Saver (Low-Data Music • 48kHz)</option>
                     <option value="adpcm">Compact Jam ADPCM (398 kbps • Smooth Wi-Fi)</option>
                     <option value="auto" selected>Smart Auto (Adapts 77k–398k)</option>
                     <option value="adpcm-eco">Eco Stereo (206 kbps • 24kHz Stereo)</option>
@@ -594,6 +600,9 @@
                 <label class="inline-select">
                   <span>Codec</span>
                   <select id="hostLiveCodec">
+                    <option value="opus">Opus 128k (Music 48kHz)</option>
+                    <option value="opus-hd">Opus 192k (Studio 48kHz)</option>
+                    <option value="opus-eco">Opus 64k (Music Saver)</option>
                     <option value="adpcm" selected>ADPCM (398k Stereo)</option>
                     <option value="auto">Auto Adaptive (77k–398k)</option>
                     <option value="adpcm-eco">Eco Stereo (206k)</option>
@@ -959,6 +968,6 @@
   </div>
 
   <div id="globalReactionOverlay" class="global-reaction-overlay" aria-hidden="true"></div>
-  <script type="module" src="/js/app.js?v=33"></script>
+  <script type="module" src="/js/app.js?v=34"></script>
 </body>
 </html>

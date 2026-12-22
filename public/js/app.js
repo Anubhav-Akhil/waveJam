@@ -1,7 +1,7 @@
 import { ClockSync } from './clock-sync.js?v=27';
-import { AudioCaptureEngine } from './capture-engine.js?v=30';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=27';
-import { SyncPlayerEngine } from './player-engine.js?v=28';
+import { AudioCaptureEngine } from './capture-engine.js?v=31';
+import { ADAPTIVE_PROFILE_LADDER, OPUS_ADAPTIVE_LADDER, getStreamProfile } from './dsp-core.js?v=28';
+import { SyncPlayerEngine } from './player-engine.js?v=29';
 import { WaveJamRtcPeer } from './rtc-peer.js?v=30';
 import { renderQrSvg } from './qrcode.js?v=27';
 import { QrCameraScanner } from './qr-scanner.js?v=27';
@@ -104,10 +104,21 @@ const p2pClockSync = new ClockSync((msg) => {
   }
 });
 
+let unsupportedOpusWarned = false;
 const playerEngine = new SyncPlayerEngine({
   clockSync,
   onStats: (stats) => updatePlayerTelemetry(stats),
 });
+playerEngine.onUnsupportedCodec = (codec) => {
+  if (unsupportedOpusWarned) return;
+  unsupportedOpusWarned = true;
+  showBanner(
+    codec === 'opus'
+      ? 'This browser cannot decode Opus here (use Chrome/Edge over HTTPS or the WaveJam app), or ask the host to switch to ADPCM.'
+      : `Unsupported audio codec: ${codec}`,
+    'warn'
+  );
+};
 
 rtcPeer = new WaveJamRtcPeer({
   sendSignal: (sig) => sendJson(sig),
@@ -191,6 +202,24 @@ const captureEngine = new AudioCaptureEngine({
     if (reason) showBanner(reason, 'info');
   },
 });
+captureEngine.onCodecFallback = (fallbackCodec, message) => {
+  if ($('hostLiveCodec')) $('hostLiveCodec').value = fallbackCodec;
+  if ($('hostInitCodec')) $('hostInitCodec').value = fallbackCodec;
+  document.querySelectorAll('.preset-codec-pill').forEach((b) => {
+    b.classList.toggle('active', b.dataset.codec === fallbackCodec);
+  });
+  if (captureEngine.isCapturing) {
+    broadcastCurrentStreamConfig();
+  }
+  if (message) {
+    showBanner(message, 'warn');
+    showStatus('qualityAdapted', {
+      pill: 'ADPCM 398k',
+      msg: 'Switched to ADPCM 398k',
+      sub: message,
+    });
+  }
+};
 
 const visualizer = new AudioVisualizer($('visualizerCanvas'));
 visualizer.setMiniCanvas($('miniVisualizerCanvas'));
@@ -1251,21 +1280,22 @@ function broadcastCurrentStreamConfig() {
 function maybeAdaptStreamQuality(quality, suggestedCodec) {
   if (!state.autoAdaptMode || !captureEngine.isCapturing) return;
   const now = Date.now();
-  const currentIdx = ADAPTIVE_PROFILE_LADDER.indexOf(captureEngine.codec);
+  const ladder = captureEngine.codec?.startsWith('opus') ? OPUS_ADAPTIVE_LADDER : ADAPTIVE_PROFILE_LADDER;
+  const currentIdx = ladder.indexOf(captureEngine.codec);
   const idx = currentIdx >= 0 ? currentIdx : 0;
 
   if (quality === 'poor' || quality === 'moderate') {
     state.lastPoorNetworkAt = now;
     if (now - state.lastAdaptAt < 4000) return;
 
-    let nextIdx = Math.min(ADAPTIVE_PROFILE_LADDER.length - 1, idx + 1);
+    let nextIdx = Math.min(ladder.length - 1, idx + 1);
     if (quality === 'poor' && suggestedCodec) {
-      const sugIdx = ADAPTIVE_PROFILE_LADDER.indexOf(suggestedCodec);
-      if (sugIdx > idx) nextIdx = Math.min(ADAPTIVE_PROFILE_LADDER.length - 1, idx + 2, sugIdx);
+      const sugIdx = ladder.indexOf(suggestedCodec);
+      if (sugIdx > idx) nextIdx = Math.min(ladder.length - 1, idx + 2, sugIdx);
     }
     if (nextIdx > idx) {
       state.lastAdaptAt = now;
-      const targetProfile = ADAPTIVE_PROFILE_LADDER[nextIdx];
+      const targetProfile = ladder[nextIdx];
       const meta = captureEngine.setCodec(targetProfile);
       broadcastCurrentStreamConfig();
       showStatus('qualityAdapted', {
@@ -1277,7 +1307,7 @@ function maybeAdaptStreamQuality(quality, suggestedCodec) {
   } else if (quality === 'good' && idx > 0) {
     if (now - state.lastPoorNetworkAt > 18000 && now - state.lastAdaptAt > 12000) {
       state.lastAdaptAt = now;
-      const targetProfile = ADAPTIVE_PROFILE_LADDER[idx - 1];
+      const targetProfile = ladder[idx - 1];
       const meta = captureEngine.setCodec(targetProfile);
       broadcastCurrentStreamConfig();
     }
@@ -2103,10 +2133,18 @@ $('resyncNowBtn')?.addEventListener('click', () => {
 });
 
 $('hostLiveCodec').addEventListener('change', (e) => {
+  const prevCodec = captureEngine.codec;
   const effectiveCodec = resolveInitialCodecChoice(e.target.value);
-  captureEngine.setCodec(effectiveCodec);
+  const meta = captureEngine.setCodec(effectiveCodec);
   if (captureEngine.isCapturing) {
     broadcastCurrentStreamConfig();
+  }
+  if (meta && prevCodec !== meta.id) {
+    showStatus('qualityAdapted', {
+      pill: meta.label,
+      msg: `Codec: ${meta.label}`,
+      sub: `Audio encoding switched to ${meta.label}`,
+    });
   }
 });
 
