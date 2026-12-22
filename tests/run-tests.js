@@ -795,7 +795,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=37/);
+    assert.match(html, /\/js\/app\.js\?v=38/);
     assert.ok(html.includes('JioSaavn') && !html.includes('Spotify') && !html.includes('Instagram'));
     assert.ok(appJs.includes('JioSaavn') && !appJs.includes('Spotify') && !appJs.includes('Instagram'));
     assert.match(appJs, /\.\/player-engine\.js\?v=29/);
@@ -1823,6 +1823,34 @@ await test('Cloudflare Worker router & WaveJamRelay Durable Object preserve room
   assert.ok(fetchedUrls.some((u) => u.includes('/releases/download/v1.0.86/waveJam-android.apk')));
   const bodyBuf = new Uint8Array(await dlStream.arrayBuffer());
   assert.deepEqual(Array.from(bodyBuf), Array.from(fakeApkBytes));
+
+  // Verify ABI-specific arm64 routing returns arm64 split asset cleanly
+  const arm64Urls = [];
+  const dlArm64 = await handleWorkerRequest(
+    new Request('https://wavejam.workers.dev/download/waveJam.apk?v=1.0.87&arch=arm64'),
+    mockEnv,
+    {
+      fetchImpl: async (reqUrl) => {
+        arm64Urls.push(String(reqUrl));
+        if (String(reqUrl).includes('waveJam-release.json')) {
+          return new Response(
+            JSON.stringify({
+              versionCode: 87,
+              versionName: '1.0.87',
+              downloadUrl: 'https://github.com/Anubhav-Akhil/waveJam/releases/download/v1.0.87/waveJam-android.apk',
+              arm64DownloadUrl: 'https://github.com/Anubhav-Akhil/waveJam/releases/download/v1.0.87/waveJam-arm64.apk',
+              arm64SizeBytes: fakeApkBytes.byteLength,
+              sizeBytes: 22000000,
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(fakeApkBytes, { status: 200, headers: { 'Content-Length': String(fakeApkBytes.byteLength) } });
+      },
+    }
+  );
+  assert.equal(dlArm64.status, 200);
+  assert.ok(arm64Urls.some((u) => u.includes('waveJam-arm64.apk')));
 
   // 2) WebSocket upgrades route to APAC Durable Object and preserve state across hibernation
   const upHost = await handleWorkerRequest(

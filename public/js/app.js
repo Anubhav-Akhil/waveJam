@@ -1567,9 +1567,31 @@ function fmtTime(sec) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+async function detectPreferredApkArch() {
+  const ua = navigator.userAgent || '';
+  if (!/android/i.test(ua)) return null;
+  try {
+    if (navigator.userAgentData?.getHighEntropyValues) {
+      const hints = await navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness']);
+      if (hints?.architecture === 'arm') {
+        if (hints.bitness === '64') return 'arm64';
+        if (hints.bitness === '32') return 'armv7';
+      }
+    }
+  } catch {
+    // ignore browser hint restrictions
+  }
+  if (/arm64|aarch64|arm64-v8a/i.test(ua)) return 'arm64';
+  if (/armv7|armeabi/i.test(ua)) return 'armv7';
+  return null;
+}
+
 async function fetchAppReleaseInfo() {
   try {
-    const res = await fetch(`${getServerBase()}/api/app/latest`);
+    const [res, prefArch] = await Promise.all([
+      fetch(`${getServerBase()}/api/app/latest`),
+      detectPreferredApkArch(),
+    ]);
     if (!res.ok) return;
     const data = await res.json();
     if (!data?.ok) return;
@@ -1584,14 +1606,24 @@ async function fetchAppReleaseInfo() {
 
     if (homeVer) homeVer.textContent = `${verLabel} • Latest`;
     if (joinVer) joinVer.textContent = verLabel;
-    if (sizeMeta && Number.isFinite(Number(data.sizeBytes)) && data.sizeBytes > 0) {
-      const mb = (Number(data.sizeBytes) / (1024 * 1024)).toFixed(1);
+
+    let href = data.versionedDownloadPath || data.downloadPath || '/download/waveJam.apk';
+    let displayBytes = Number(data.sizeBytes);
+    if (prefArch === 'arm64' && data.arm64DownloadPath) {
+      href = data.arm64DownloadPath;
+      if (Number(data.arm64SizeBytes) > 0) displayBytes = Number(data.arm64SizeBytes);
+    } else if (prefArch === 'armv7' && data.armv7DownloadPath) {
+      href = data.armv7DownloadPath;
+      if (Number(data.armv7SizeBytes) > 0) displayBytes = Number(data.armv7SizeBytes);
+    }
+
+    if (sizeMeta && Number.isFinite(displayBytes) && displayBytes > 0) {
+      const mb = (displayBytes / (1024 * 1024)).toFixed(1);
       sizeMeta.textContent = `APK • ${mb} MB`;
     }
     if (notesEl && data.notes) {
       notesEl.textContent = `Latest release notes: ${String(data.notes)}`;
     }
-    const href = data.versionedDownloadPath || data.downloadPath || '/download/waveJam.apk';
     if (homeBtn) homeBtn.setAttribute('href', href);
     if (heroBtn) heroBtn.setAttribute('href', href);
     if (joinBtn) joinBtn.setAttribute('href', href);

@@ -64,23 +64,39 @@ jobs:
         id: pkg
         run: |
           mkdir -p release-dist
-          cp mobileApp/android/app/build/outputs/apk/release/app-release.apk release-dist/waveJam-android.apk
+          APK_DIR="mobileApp/android/app/build/outputs/apk/release"
+          if [ -f "$APK_DIR/app-universal-release.apk" ]; then
+            cp "$APK_DIR/app-universal-release.apk" release-dist/waveJam-android.apk
+          else
+            cp "$APK_DIR/app-release.apk" release-dist/waveJam-android.apk
+          fi
+          [ -f "$APK_DIR/app-arm64-v8a-release.apk" ] && cp "$APK_DIR/app-arm64-v8a-release.apk" release-dist/waveJam-arm64.apk
+          [ -f "$APK_DIR/app-armeabi-v7a-release.apk" ] && cp "$APK_DIR/app-armeabi-v7a-release.apk" release-dist/waveJam-armv7.apk
           COMMIT_MSG=$(git log -1 --pretty=%s)
           APK_SIZE=$(stat -c%s release-dist/waveJam-android.apk)
+          ARM64_SIZE=$([ -f release-dist/waveJam-arm64.apk ] && stat -c%s release-dist/waveJam-arm64.apk || echo 0)
+          ARMV7_SIZE=$([ -f release-dist/waveJam-armv7.apk ] && stat -c%s release-dist/waveJam-armv7.apk || echo 0)
           VER_CODE=${{ steps.version.outputs.code }} \
           VER_NAME=${{ steps.version.outputs.name }} \
           APK_SIZE="$APK_SIZE" \
+          ARM64_SIZE="$ARM64_SIZE" \
+          ARMV7_SIZE="$ARMV7_SIZE" \
           REPO="${{ github.repository }}" \
           COMMIT_MSG="$COMMIT_MSG" \
           node -e '
             const fs = require("fs");
+            const baseDl = "https://github.com/" + process.env.REPO + "/releases/download/v" + process.env.VER_NAME;
             const data = {
               versionCode: Number(process.env.VER_CODE),
               versionName: process.env.VER_NAME,
               tagName: "v" + process.env.VER_NAME,
               assetName: "waveJam-android.apk",
-              downloadUrl: "https://github.com/" + process.env.REPO + "/releases/latest/download/waveJam-android.apk",
+              downloadUrl: baseDl + "/waveJam-android.apk",
               sizeBytes: Number(process.env.APK_SIZE),
+              arm64DownloadUrl: Number(process.env.ARM64_SIZE) > 0 ? baseDl + "/waveJam-arm64.apk" : null,
+              arm64SizeBytes: Number(process.env.ARM64_SIZE) > 0 ? Number(process.env.ARM64_SIZE) : null,
+              armv7DownloadUrl: Number(process.env.ARMV7_SIZE) > 0 ? baseDl + "/waveJam-armv7.apk" : null,
+              armv7SizeBytes: Number(process.env.ARMV7_SIZE) > 0 ? Number(process.env.ARMV7_SIZE) : null,
               publishedAt: new Date().toISOString(),
               notes: process.env.COMMIT_MSG || "WaveJam Android performance and sync update."
             };
@@ -96,11 +112,15 @@ jobs:
           COMMIT_MSG=$(git log -1 --pretty=%s)
           NOTES=$(printf "### waveJam v%s (Build %s)\n\n%s\n\n- Install directly inside the waveJam app or download \`waveJam-android.apk\` from waveJam web homepage." "${{ steps.version.outputs.name }}" "${{ steps.version.outputs.code }}" "${COMMIT_MSG}")
           gh release delete "$TAG" --yes 2>/dev/null || true
-          gh release create "$TAG" release-dist/waveJam-android.apk release-dist/waveJam-release.json --title "$TITLE" --notes "$NOTES" --latest
+          ASSETS="release-dist/waveJam-android.apk release-dist/waveJam-release.json"
+          [ -f release-dist/waveJam-arm64.apk ] && ASSETS="$ASSETS release-dist/waveJam-arm64.apk"
+          [ -f release-dist/waveJam-armv7.apk ] && ASSETS="$ASSETS release-dist/waveJam-armv7.apk"
+          gh release create "$TAG" $ASSETS --title "$TITLE" --notes "$NOTES" --latest
+          curl -fsS "https://wavejam.anubhavakhil.workers.dev/api/app/latest?refresh=1" >/dev/null || true
 
       - name: Upload WaveJam Android APK
         uses: actions/upload-artifact@v7
         with:
           name: WaveJamMobile-APK
-          path: mobileApp/android/app/build/outputs/apk/release/app-release.apk
+          path: release-dist/
           if-no-files-found: error

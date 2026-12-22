@@ -1008,17 +1008,31 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
     val verCode = match.groupValues[1].toLongOrNull() ?: return null
     var dlUrl = DEFAULT_APK_DOWNLOAD_URL
     var apkSize: Long? = null
+    var arm64Url: String? = null
+    var arm64Size: Long? = null
+    var armv7Url: String? = null
+    var armv7Size: Long? = null
     val assets = apiObj.optJSONArray("assets")
     if (assets != null) {
       for (i in 0 until assets.length()) {
         val asset = assets.optJSONObject(i) ?: continue
         val aName = asset.optString("name", "")
-        if (aName.endsWith(".apk", ignoreCase = true)) {
-          val u = asset.optString("browser_download_url", "").trim()
-          if (u.startsWith("https://", ignoreCase = true)) dlUrl = u
-          val sz = asset.optLong("size", 0L)
-          if (sz > 0L) apkSize = sz
-          break
+        if (!aName.endsWith(".apk", ignoreCase = true)) continue
+        val u = asset.optString("browser_download_url", "").trim()
+        val sz = asset.optLong("size", 0L).let { if (it > 0L) it else null }
+        when {
+          aName.contains("arm64", ignoreCase = true) && u.startsWith("https://", ignoreCase = true) -> {
+            arm64Url = u
+            arm64Size = sz
+          }
+          aName.contains("armv7", ignoreCase = true) && u.startsWith("https://", ignoreCase = true) -> {
+            armv7Url = u
+            armv7Size = sz
+          }
+          else -> {
+            if (u.startsWith("https://", ignoreCase = true)) dlUrl = u
+            if (sz != null) apkSize = sz
+          }
         }
       }
     }
@@ -1027,6 +1041,10 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
       put("versionName", cleanVer.ifBlank { "1.0.$verCode" })
       put("downloadUrl", dlUrl)
       if (apkSize != null) put("sizeBytes", apkSize)
+      if (arm64Url != null) put("arm64DownloadUrl", arm64Url)
+      if (arm64Size != null) put("arm64SizeBytes", arm64Size)
+      if (armv7Url != null) put("armv7DownloadUrl", armv7Url)
+      if (armv7Size != null) put("armv7SizeBytes", armv7Size)
       put("notes", apiObj.optString("body", "").ifBlank { apiObj.optString("name", "Performance & sync improvements") })
       put("publishedAt", apiObj.optString("published_at", ""))
       put("source", "github-api")
@@ -1145,12 +1163,33 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
 
         val latestCode = bestJson.optLong("versionCode", curCode)
         val latestName = bestJson.optString("versionName", curName).ifBlank { curName }
-        var rawDl = bestJson.optString("downloadUrl", "").trim()
+        val abis = Build.SUPPORTED_ABIS?.toList() ?: emptyList()
+        val prefersArm64 = abis.any { it.equals("arm64-v8a", ignoreCase = true) }
+        val prefersArmv7 = !prefersArm64 && abis.any { it.equals("armeabi-v7a", ignoreCase = true) }
+        val arm64Url = bestJson.optString("arm64DownloadUrl", "").trim()
+        val armv7Url = bestJson.optString("armv7DownloadUrl", "").trim()
+
+        var rawDl = when {
+          prefersArm64 && arm64Url.startsWith("http", ignoreCase = true) -> arm64Url
+          prefersArmv7 && armv7Url.startsWith("http", ignoreCase = true) -> armv7Url
+          else -> bestJson.optString("downloadUrl", "").trim()
+        }
         if (rawDl.isBlank() && bestJson.has("downloadPath") && bestBase.isNotEmpty()) {
-          rawDl = "$bestBase${bestJson.optString("downloadPath")}"
+          val suffix = when {
+            prefersArm64 -> "&arch=arm64"
+            prefersArmv7 -> "&arch=armv7"
+            else -> ""
+          }
+          rawDl = "$bestBase${bestJson.optString("downloadPath")}?v=$latestName$suffix"
         }
         if (!rawDl.startsWith("http://", ignoreCase = true) && !rawDl.startsWith("https://", ignoreCase = true)) {
           rawDl = DEFAULT_APK_DOWNLOAD_URL
+        }
+
+        val pickedSize = when {
+          prefersArm64 && bestJson.optLong("arm64SizeBytes", 0L) > 0L -> bestJson.optLong("arm64SizeBytes")
+          prefersArmv7 && bestJson.optLong("armv7SizeBytes", 0L) > 0L -> bestJson.optLong("armv7SizeBytes")
+          else -> bestJson.optLong("sizeBytes", -1L)
         }
 
         val res = Arguments.createMap()
@@ -1161,8 +1200,8 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
         res.putInt("latestVersionCode", latestCode.toInt())
         res.putString("latestVersionName", latestName)
         res.putString("downloadUrl", rawDl)
-        if (bestJson.has("sizeBytes") && !bestJson.isNull("sizeBytes")) {
-          res.putDouble("sizeBytes", bestJson.optDouble("sizeBytes"))
+        if (pickedSize > 0L) {
+          res.putDouble("sizeBytes", pickedSize.toDouble())
         } else {
           res.putNull("sizeBytes")
         }

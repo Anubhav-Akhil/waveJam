@@ -21,6 +21,10 @@ const FALLBACK_APP_RELEASE = {
   versionCode: 37,
   versionName: '1.0.37',
   downloadUrl: 'https://github.com/Anubhav-Akhil/waveJam/releases/download/v1.0.37/waveJam-android.apk',
+  arm64DownloadUrl: null,
+  arm64SizeBytes: null,
+  armv7DownloadUrl: null,
+  armv7SizeBytes: null,
   sizeBytes: null,
   publishedAt: null,
   notes: 'WaveJam Android app with Online Anywhere, Offline Hotspot jam mode, and in-app updates.',
@@ -58,6 +62,10 @@ export async function fetchLatestAppRelease({ forceRefresh = false, fetchImpl = 
             versionCode: code,
             versionName: name,
             downloadUrl: resolveTaggedApkUrl(json?.downloadUrl, name),
+            arm64DownloadUrl: json?.arm64DownloadUrl ? String(json.arm64DownloadUrl) : null,
+            arm64SizeBytes: Number.isFinite(Number(json?.arm64SizeBytes)) ? Number(json.arm64SizeBytes) : null,
+            armv7DownloadUrl: json?.armv7DownloadUrl ? String(json.armv7DownloadUrl) : null,
+            armv7SizeBytes: Number.isFinite(Number(json?.armv7SizeBytes)) ? Number(json.armv7SizeBytes) : null,
             sizeBytes: Number.isFinite(Number(json?.sizeBytes)) ? Number(json.sizeBytes) : null,
             publishedAt: json?.publishedAt ? String(json.publishedAt) : null,
             notes: String(json?.notes || FALLBACK_APP_RELEASE.notes),
@@ -155,9 +163,14 @@ export async function handleWorkerRequest(request, env, options = {}) {
   if (path === '/api/app/latest') {
     const forceRefresh = url.searchParams.get('refresh') === '1';
     const rel = await fetchLatestAppRelease({ forceRefresh, fetchImpl: options.fetchImpl });
-    const versionedDownloadPath = rel.versionName
-      ? `/download/waveJam.apk?v=${encodeURIComponent(rel.versionName)}`
-      : '/download/waveJam.apk';
+    const verEnc = rel.versionName ? encodeURIComponent(rel.versionName) : '';
+    const versionedDownloadPath = verEnc ? `/download/waveJam.apk?v=${verEnc}` : '/download/waveJam.apk';
+    const arm64DownloadPath = rel.arm64DownloadUrl && verEnc
+      ? `/download/waveJam.apk?v=${verEnc}&arch=arm64`
+      : null;
+    const armv7DownloadPath = rel.armv7DownloadUrl && verEnc
+      ? `/download/waveJam.apk?v=${verEnc}&arch=armv7`
+      : null;
     return jsonResponse(
       200,
       {
@@ -167,6 +180,12 @@ export async function handleWorkerRequest(request, env, options = {}) {
         versionName: rel.versionName,
         downloadPath: '/download/waveJam.apk',
         versionedDownloadPath,
+        arm64DownloadPath,
+        arm64SizeBytes: rel.arm64SizeBytes,
+        arm64DownloadUrl: arm64DownloadPath ? `${url.origin}${arm64DownloadPath}` : null,
+        armv7DownloadPath,
+        armv7SizeBytes: rel.armv7SizeBytes,
+        armv7DownloadUrl: armv7DownloadPath ? `${url.origin}${armv7DownloadPath}` : null,
         downloadUrl: `${url.origin}${versionedDownloadPath}`,
         upstreamUrl: rel.downloadUrl,
         sizeBytes: rel.sizeBytes,
@@ -181,30 +200,51 @@ export async function handleWorkerRequest(request, env, options = {}) {
   if (path === '/download/waveJam.apk') {
     const rel = await fetchLatestAppRelease({ fetchImpl: options.fetchImpl });
     const vParam = (url.searchParams.get('v') || '').trim();
+    const archParam = (url.searchParams.get('arch') || '').trim().toLowerCase();
 
     // Redirect unversioned requests to the same-origin immutable versioned URL so Cloudflare Edge caches cleanly
     if (!vParam && rel.versionName) {
+      const archSuffix = archParam === 'arm64' || archParam === 'armv7' ? `&arch=${archParam}` : '';
       return new Response(null, {
         status: 302,
         headers: {
-          Location: `${url.origin}/download/waveJam.apk?v=${encodeURIComponent(rel.versionName)}`,
+          Location: `${url.origin}/download/waveJam.apk?v=${encodeURIComponent(rel.versionName)}${archSuffix}`,
           'Cache-Control': 'public, max-age=30, s-maxage=60',
         },
       });
     }
 
     const cleanTagVer = vParam.replace(/^v/i, '');
-    const targetUrl =
-      vParam && cleanTagVer !== rel.versionName && /^\d+\.\d+\.\d+(?:[-+.\w]*)?$/.test(cleanTagVer)
-        ? `https://github.com/Anubhav-Akhil/waveJam/releases/download/v${cleanTagVer}/waveJam-android.apk`
-        : resolveTaggedApkUrl(rel.downloadUrl, rel.versionName);
+    const wantArm64 = archParam === 'arm64' && Boolean(rel.arm64DownloadUrl);
+    const wantArmv7 = archParam === 'armv7' && Boolean(rel.armv7DownloadUrl);
+    const expectedSize = wantArm64
+      ? rel.arm64SizeBytes
+      : wantArmv7
+        ? rel.armv7SizeBytes
+        : rel.sizeBytes;
+    let targetUrl;
+    if (vParam && cleanTagVer !== rel.versionName && /^\d+\.\d+\.\d+(?:[-+.\w]*)?$/.test(cleanTagVer)) {
+      const assetName =
+        archParam === 'arm64'
+          ? 'waveJam-arm64.apk'
+          : archParam === 'armv7'
+            ? 'waveJam-armv7.apk'
+            : 'waveJam-android.apk';
+      targetUrl = `https://github.com/Anubhav-Akhil/waveJam/releases/download/v${cleanTagVer}/${assetName}`;
+    } else if (wantArm64) {
+      targetUrl = rel.arm64DownloadUrl;
+    } else if (wantArmv7) {
+      targetUrl = rel.armv7DownloadUrl;
+    } else {
+      targetUrl = resolveTaggedApkUrl(rel.downloadUrl, rel.versionName);
+    }
 
-    if (request.method === 'HEAD' && Number.isFinite(rel.sizeBytes) && rel.sizeBytes > 0 && cleanTagVer === rel.versionName) {
+    if (request.method === 'HEAD' && Number.isFinite(expectedSize) && expectedSize > 0 && cleanTagVer === rel.versionName) {
       return new Response(null, {
         status: 200,
         headers: {
           'Content-Type': 'application/vnd.android.package-archive',
-          'Content-Length': String(rel.sizeBytes),
+          'Content-Length': String(expectedSize),
           'Content-Disposition': 'attachment; filename="waveJam-android.apk"',
           'Accept-Ranges': 'bytes',
           'Cache-Control': 'public, max-age=3600, s-maxage=604800, immutable',
@@ -243,8 +283,8 @@ export async function handleWorkerRequest(request, env, options = {}) {
         const len = upstream.headers.get('Content-Length');
         if (len) {
           outHeaders.set('Content-Length', len);
-        } else if (!rangeHeader && Number.isFinite(rel.sizeBytes) && rel.sizeBytes > 0 && cleanTagVer === rel.versionName) {
-          outHeaders.set('Content-Length', String(rel.sizeBytes));
+        } else if (!rangeHeader && Number.isFinite(expectedSize) && expectedSize > 0 && cleanTagVer === rel.versionName) {
+          outHeaders.set('Content-Length', String(expectedSize));
         }
         const contentRange = upstream.headers.get('Content-Range');
         if (upstream.status === 206 && contentRange) {
@@ -254,7 +294,7 @@ export async function handleWorkerRequest(request, env, options = {}) {
         if (etag) {
           outHeaders.set('ETag', etag);
         } else if (vParam) {
-          outHeaders.set('ETag', `"wavejam-${vParam}"`);
+          outHeaders.set('ETag', `"wavejam-${vParam}-${archParam || 'univ'}"`);
         }
         outHeaders.set(
           'Cache-Control',

@@ -8,3 +8,16 @@
 #   http://developer.android.com/guide/developing/tools/proguard.html
 
 # Add any project specific keep options here:
+-keep class com.wavejammobile.** { *; }
+-keepclasseswithmembers class * {
+    @com.facebook.react.bridge.ReactMethod <methods>;
+}
+-keepclasseswithmembers class * {
+    native <methods>;
+}
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement
