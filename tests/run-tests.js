@@ -795,7 +795,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=36/);
+    assert.match(html, /\/js\/app\.js\?v=37/);
     assert.ok(html.includes('JioSaavn') && !html.includes('Spotify') && !html.includes('Instagram'));
     assert.ok(appJs.includes('JioSaavn') && !appJs.includes('Spotify') && !appJs.includes('Instagram'));
     assert.match(appJs, /\.\/player-engine\.js\?v=29/);
@@ -1770,18 +1770,59 @@ await test('Cloudflare Worker router & WaveJamRelay Durable Object preserve room
   );
   assert.equal(tunnelBlock.status, 403);
 
-  const dlRes = await handleWorkerRequest(
+  const dlRedirect = await handleWorkerRequest(
     new Request('https://wavejam.workers.dev/download/waveJam.apk'),
     mockEnv,
     {
       fetchImpl: async () =>
-        new Response(JSON.stringify({ versionCode: 37, versionName: '1.0.37', downloadUrl: 'https://example.com/app.apk' }), {
-          status: 200,
-        }),
+        new Response(
+          JSON.stringify({
+            versionCode: 86,
+            versionName: '1.0.86',
+            downloadUrl: 'https://github.com/Anubhav-Akhil/waveJam/releases/latest/download/waveJam-android.apk',
+            sizeBytes: 49693099,
+          }),
+          { status: 200 }
+        ),
     }
   );
-  assert.equal(dlRes.status, 302);
-  assert.equal(dlRes.headers.get('Location'), 'https://example.com/app.apk');
+  assert.equal(dlRedirect.status, 302);
+  assert.equal(dlRedirect.headers.get('Location'), 'https://wavejam.workers.dev/download/waveJam.apk?v=1.0.86');
+
+  // Versioned /download/waveJam.apk?v=1.0.86 streams directly (200 OK) with edge caching & resolves /releases/latest/ to tagged URL
+  const fetchedUrls = [];
+  const fakeApkBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x11, 0x22]);
+  const dlStream = await handleWorkerRequest(
+    new Request('https://wavejam.workers.dev/download/waveJam.apk?v=1.0.86'),
+    mockEnv,
+    {
+      fetchImpl: async (reqUrl) => {
+        fetchedUrls.push(String(reqUrl));
+        if (String(reqUrl).includes('waveJam-release.json')) {
+          return new Response(
+            JSON.stringify({
+              versionCode: 86,
+              versionName: '1.0.86',
+              downloadUrl: 'https://github.com/Anubhav-Akhil/waveJam/releases/latest/download/waveJam-android.apk',
+              sizeBytes: fakeApkBytes.byteLength,
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(fakeApkBytes, {
+          status: 200,
+          headers: { 'Content-Length': String(fakeApkBytes.byteLength), ETag: '"apk-86"' },
+        });
+      },
+    }
+  );
+  assert.equal(dlStream.status, 200);
+  assert.equal(dlStream.headers.get('Content-Type'), 'application/vnd.android.package-archive');
+  assert.equal(dlStream.headers.get('Content-Disposition'), 'attachment; filename="waveJam-android.apk"');
+  assert.match(dlStream.headers.get('Cache-Control') || '', /public, max-age=3600, s-maxage=604800/);
+  assert.ok(fetchedUrls.some((u) => u.includes('/releases/download/v1.0.86/waveJam-android.apk')));
+  const bodyBuf = new Uint8Array(await dlStream.arrayBuffer());
+  assert.deepEqual(Array.from(bodyBuf), Array.from(fakeApkBytes));
 
   // 2) WebSocket upgrades route to APAC Durable Object and preserve state across hibernation
   const upHost = await handleWorkerRequest(

@@ -87,10 +87,16 @@ async function getLatestAppRelease({ forceRefresh = false } = {}) {
       const remoteCode = Number(json?.versionCode);
       const remoteName = String(json?.versionName || '').trim();
       if (Number.isFinite(remoteCode) && remoteCode > 0 && remoteName) {
+        const rawDl = String(json?.downloadUrl || DEFAULT_APK_DOWNLOAD_URL).trim();
+        const taggedDl =
+          rawDl.includes('/Anubhav-Akhil/waveJam/releases/latest/download/waveJam-android.apk') &&
+          /^\d+\.\d+\.\d+/.test(remoteName)
+            ? `https://github.com/Anubhav-Akhil/waveJam/releases/download/v${remoteName.replace(/^v/i, '')}/waveJam-android.apk`
+            : rawDl;
         nextRelease = {
           versionCode: remoteCode,
           versionName: remoteName,
-          downloadUrl: String(json?.downloadUrl || DEFAULT_APK_DOWNLOAD_URL),
+          downloadUrl: taggedDl,
           sizeBytes: Number.isFinite(Number(json?.sizeBytes)) ? Number(json.sizeBytes) : null,
           publishedAt: json?.publishedAt ? String(json.publishedAt) : null,
           notes: String(json?.notes || fallback.notes),
@@ -253,12 +259,16 @@ export function createWaveJamServer({ port = Number(process.env.PORT) || 3000, s
     if (reqUrl.pathname === '/api/app/latest') {
       const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
       const rel = await getLatestAppRelease({ forceRefresh });
+      const versionedDownloadPath = rel.versionName
+        ? `/download/waveJam.apk?v=${encodeURIComponent(rel.versionName)}`
+        : '/download/waveJam.apk';
       sendJson(res, 200, {
         ok: true,
         available: true,
         versionCode: rel.versionCode,
         versionName: rel.versionName,
         downloadPath: '/download/waveJam.apk',
+        versionedDownloadPath,
         downloadUrl: rel.downloadUrl,
         sizeBytes: rel.sizeBytes,
         publishedAt: rel.publishedAt,

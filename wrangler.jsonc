@@ -3,6 +3,9 @@
   "name": "wavejam",
   "main": "cloudflare/worker.js",
   "compatibility_date": "2026-12-15",
+  "cache": {
+    "enabled": true
+  },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",

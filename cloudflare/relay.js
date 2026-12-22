@@ -5,10 +5,22 @@ export const DEFAULT_RELEASE_MANIFEST_URL =
 export const DEFAULT_APK_DOWNLOAD_URL =
   'https://github.com/Anubhav-Akhil/waveJam/releases/latest/download/waveJam-android.apk';
 
+export function resolveTaggedApkUrl(rawUrl, versionName) {
+  const cleanUrl = String(rawUrl || '').trim();
+  const ver = String(versionName || '').trim().replace(/^v/i, '');
+  if (
+    /^\d+\.\d+\.\d+(?:[-+.\w]*)?$/.test(ver) &&
+    (!cleanUrl || cleanUrl.includes('/Anubhav-Akhil/waveJam/releases/latest/download/waveJam-android.apk'))
+  ) {
+    return `https://github.com/Anubhav-Akhil/waveJam/releases/download/v${ver}/waveJam-android.apk`;
+  }
+  return cleanUrl || DEFAULT_APK_DOWNLOAD_URL;
+}
+
 const FALLBACK_APP_RELEASE = {
   versionCode: 37,
   versionName: '1.0.37',
-  downloadUrl: DEFAULT_APK_DOWNLOAD_URL,
+  downloadUrl: 'https://github.com/Anubhav-Akhil/waveJam/releases/download/v1.0.37/waveJam-android.apk',
   sizeBytes: null,
   publishedAt: null,
   notes: 'WaveJam Android app with Online Anywhere, Offline Hotspot jam mode, and in-app updates.',
@@ -17,43 +29,63 @@ const FALLBACK_APP_RELEASE = {
 
 let cachedAppRelease = null;
 let cachedAppReleaseAt = 0;
+let inflightAppReleasePromise = null;
 
 export async function fetchLatestAppRelease({ forceRefresh = false, fetchImpl = globalThis.fetch } = {}) {
   const now = Date.now();
-  if (!forceRefresh && cachedAppRelease && now - cachedAppReleaseAt < 5 * 60 * 1000) {
+  const useMemCache = !forceRefresh && fetchImpl === globalThis.fetch;
+  if (useMemCache && cachedAppRelease && now - cachedAppReleaseAt < 5 * 60 * 1000) {
     return cachedAppRelease;
   }
-
-  let next = { ...FALLBACK_APP_RELEASE };
-  try {
-    const res = await fetchImpl(DEFAULT_RELEASE_MANIFEST_URL, {
-      redirect: 'follow',
-      headers: { Accept: 'application/json', 'User-Agent': 'waveJam-Worker' },
-      signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(4500) : undefined,
-    });
-    if (res.ok) {
-      const json = await res.json();
-      const code = Number(json?.versionCode);
-      const name = String(json?.versionName || '').trim();
-      if (Number.isFinite(code) && code > 0 && name) {
-        next = {
-          versionCode: code,
-          versionName: name,
-          downloadUrl: String(json?.downloadUrl || DEFAULT_APK_DOWNLOAD_URL),
-          sizeBytes: Number.isFinite(Number(json?.sizeBytes)) ? Number(json.sizeBytes) : null,
-          publishedAt: json?.publishedAt ? String(json.publishedAt) : null,
-          notes: String(json?.notes || FALLBACK_APP_RELEASE.notes),
-          source: 'github-release',
-        };
-      }
-    }
-  } catch {
-    // Keep safe fallback if GitHub Releases is momentarily unreachable
+  if (useMemCache && inflightAppReleasePromise) {
+    return inflightAppReleasePromise;
   }
 
-  cachedAppRelease = next;
-  cachedAppReleaseAt = now;
-  return next;
+  const task = (async () => {
+    let next = { ...FALLBACK_APP_RELEASE };
+    try {
+      const res = await fetchImpl(DEFAULT_RELEASE_MANIFEST_URL, {
+        redirect: 'follow',
+        headers: { Accept: 'application/json', 'User-Agent': 'waveJam-Worker' },
+        signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(4500) : undefined,
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const code = Number(json?.versionCode);
+        const name = String(json?.versionName || '').trim();
+        if (Number.isFinite(code) && code > 0 && name) {
+          next = {
+            versionCode: code,
+            versionName: name,
+            downloadUrl: resolveTaggedApkUrl(json?.downloadUrl, name),
+            sizeBytes: Number.isFinite(Number(json?.sizeBytes)) ? Number(json.sizeBytes) : null,
+            publishedAt: json?.publishedAt ? String(json.publishedAt) : null,
+            notes: String(json?.notes || FALLBACK_APP_RELEASE.notes),
+            source: 'github-release',
+          };
+        }
+      }
+    } catch {
+      // Keep safe fallback if GitHub Releases is momentarily unreachable
+    }
+
+    if (fetchImpl === globalThis.fetch || !cachedAppRelease) {
+      cachedAppRelease = next;
+      cachedAppReleaseAt = Date.now();
+    }
+    return next;
+  })();
+
+  if (useMemCache) {
+    inflightAppReleasePromise = task;
+  }
+  try {
+    return await task;
+  } finally {
+    if (inflightAppReleasePromise === task) {
+      inflightAppReleasePromise = null;
+    }
+  }
 }
 
 function jsonResponse(status, data, extraHeaders = {}) {
@@ -123,26 +155,126 @@ export async function handleWorkerRequest(request, env, options = {}) {
   if (path === '/api/app/latest') {
     const forceRefresh = url.searchParams.get('refresh') === '1';
     const rel = await fetchLatestAppRelease({ forceRefresh, fetchImpl: options.fetchImpl });
-    return jsonResponse(200, {
-      ok: true,
-      available: true,
-      versionCode: rel.versionCode,
-      versionName: rel.versionName,
-      downloadPath: '/download/waveJam.apk',
-      downloadUrl: rel.downloadUrl,
-      sizeBytes: rel.sizeBytes,
-      publishedAt: rel.publishedAt,
-      notes: rel.notes,
-      source: rel.source,
-    });
+    const versionedDownloadPath = rel.versionName
+      ? `/download/waveJam.apk?v=${encodeURIComponent(rel.versionName)}`
+      : '/download/waveJam.apk';
+    return jsonResponse(
+      200,
+      {
+        ok: true,
+        available: true,
+        versionCode: rel.versionCode,
+        versionName: rel.versionName,
+        downloadPath: '/download/waveJam.apk',
+        versionedDownloadPath,
+        downloadUrl: `${url.origin}${versionedDownloadPath}`,
+        upstreamUrl: rel.downloadUrl,
+        sizeBytes: rel.sizeBytes,
+        publishedAt: rel.publishedAt,
+        notes: rel.notes,
+        source: rel.source,
+      },
+      forceRefresh ? {} : { 'Cache-Control': 'public, max-age=30, s-maxage=120' }
+    );
   }
 
   if (path === '/download/waveJam.apk') {
     const rel = await fetchLatestAppRelease({ fetchImpl: options.fetchImpl });
+    const vParam = (url.searchParams.get('v') || '').trim();
+
+    // Redirect unversioned requests to the same-origin immutable versioned URL so Cloudflare Edge caches cleanly
+    if (!vParam && rel.versionName) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${url.origin}/download/waveJam.apk?v=${encodeURIComponent(rel.versionName)}`,
+          'Cache-Control': 'public, max-age=30, s-maxage=60',
+        },
+      });
+    }
+
+    const cleanTagVer = vParam.replace(/^v/i, '');
+    const targetUrl =
+      vParam && cleanTagVer !== rel.versionName && /^\d+\.\d+\.\d+(?:[-+.\w]*)?$/.test(cleanTagVer)
+        ? `https://github.com/Anubhav-Akhil/waveJam/releases/download/v${cleanTagVer}/waveJam-android.apk`
+        : resolveTaggedApkUrl(rel.downloadUrl, rel.versionName);
+
+    if (request.method === 'HEAD' && Number.isFinite(rel.sizeBytes) && rel.sizeBytes > 0 && cleanTagVer === rel.versionName) {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/vnd.android.package-archive',
+          'Content-Length': String(rel.sizeBytes),
+          'Content-Disposition': 'attachment; filename="waveJam-android.apk"',
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'public, max-age=3600, s-maxage=604800, immutable',
+        },
+      });
+    }
+
+    const fetchImpl = options.fetchImpl || globalThis.fetch;
+    const rangeHeader = request.headers.get('Range');
+    const upstreamHeaders = {
+      'User-Agent': 'waveJam-Worker',
+      'Accept-Encoding': 'identity',
+    };
+    if (rangeHeader) {
+      upstreamHeaders.Range = rangeHeader;
+    }
+
+    const ac = typeof AbortController === 'function' ? new AbortController() : null;
+    const connectTimer = ac ? setTimeout(() => ac.abort(), 8000) : null;
+    try {
+      const upstream = await fetchImpl(targetUrl, {
+        method: request.method === 'HEAD' ? 'HEAD' : 'GET',
+        redirect: 'follow',
+        headers: upstreamHeaders,
+        cf: { cacheEverything: true, cacheTtl: 604800 },
+        ...(ac ? { signal: ac.signal } : {}),
+      });
+      if (connectTimer !== null) clearTimeout(connectTimer);
+
+      if (upstream.ok && (request.method === 'HEAD' || upstream.body)) {
+        const outHeaders = new Headers();
+        outHeaders.set('Content-Type', 'application/vnd.android.package-archive');
+        outHeaders.set('Content-Disposition', 'attachment; filename="waveJam-android.apk"');
+        outHeaders.set('Accept-Ranges', 'bytes');
+
+        const len = upstream.headers.get('Content-Length');
+        if (len) {
+          outHeaders.set('Content-Length', len);
+        } else if (!rangeHeader && Number.isFinite(rel.sizeBytes) && rel.sizeBytes > 0 && cleanTagVer === rel.versionName) {
+          outHeaders.set('Content-Length', String(rel.sizeBytes));
+        }
+        const contentRange = upstream.headers.get('Content-Range');
+        if (upstream.status === 206 && contentRange) {
+          outHeaders.set('Content-Range', contentRange);
+        }
+        const etag = upstream.headers.get('ETag');
+        if (etag) {
+          outHeaders.set('ETag', etag);
+        } else if (vParam) {
+          outHeaders.set('ETag', `"wavejam-${vParam}"`);
+        }
+        outHeaders.set(
+          'Cache-Control',
+          upstream.status === 206 || rangeHeader
+            ? 'no-store'
+            : 'public, max-age=3600, s-maxage=604800, immutable'
+        );
+        return new Response(request.method === 'HEAD' ? null : upstream.body, {
+          status: upstream.status,
+          headers: outHeaders,
+        });
+      }
+    } catch {
+      if (connectTimer !== null) clearTimeout(connectTimer);
+    }
+
     return new Response(null, {
       status: 302,
       headers: {
-        Location: rel.downloadUrl || DEFAULT_APK_DOWNLOAD_URL,
+        Location: targetUrl,
         'Cache-Control': 'no-store',
       },
     });

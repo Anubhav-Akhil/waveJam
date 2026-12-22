@@ -1591,7 +1591,7 @@ async function fetchAppReleaseInfo() {
     if (notesEl && data.notes) {
       notesEl.textContent = `Latest release notes: ${String(data.notes)}`;
     }
-    const href = data.downloadPath || '/download/waveJam.apk';
+    const href = data.versionedDownloadPath || data.downloadPath || '/download/waveJam.apk';
     if (homeBtn) homeBtn.setAttribute('href', href);
     if (heroBtn) heroBtn.setAttribute('href', href);
     if (joinBtn) joinBtn.setAttribute('href', href);
@@ -1599,6 +1599,24 @@ async function fetchAppReleaseInfo() {
     // keep default download fallback cleanly
   }
 }
+
+document.querySelectorAll('.app-dl-btn, .app-dl-primary').forEach((link) => {
+  link.addEventListener('click', (e) => {
+    if (link.dataset.dlBusy === '1') {
+      e.preventDefault();
+      return;
+    }
+    link.dataset.dlBusy = '1';
+    const labelSpan = link.querySelector('span');
+    const prevText = labelSpan ? labelSpan.textContent : '';
+    if (labelSpan) labelSpan.textContent = 'Starting download…';
+    showBanner('Starting WaveJam APK download… Check your browser downloads bar.', 'info');
+    setTimeout(() => {
+      link.dataset.dlBusy = '0';
+      if (labelSpan && prevText) labelSpan.textContent = prevText;
+    }, 2800);
+  });
+});
 
 // QR, Network Discovery & Two-Option Mode (Same Wi-Fi vs Online Anywhere)
 async function fetchOnlineStatus() {
