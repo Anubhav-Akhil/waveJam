@@ -920,7 +920,7 @@ class WaveJamCaptureService : Service() {
     monitorLocally: Boolean,
   ): Long {
     if (profile.codecId == JamProtocol.CODEC_OPUS && opusEncoder != null) {
-      val opusTargetFrames = if (coord.isOnlineMode) 960 else 480
+      val opusTargetFrames = 960
       val nextSeq = opusEncoder.encodeAndEmit(
         left = left,
         right = right,

@@ -2732,6 +2732,55 @@ await test('Opus codec JAM1 framing, OpusHead pre-skip compensation, WebCodecs r
   const bt2 = unpackRawAudioPacketHeader(batchPackets[2]).captureServerTimeMs;
   assert.ok(Math.abs((bt1 - bt0) - 20.0) < 0.05, `Frame 1 delta expected 20ms, got ${bt1 - bt0}`);
   assert.ok(Math.abs((bt2 - bt1) - 20.0) < 0.05, `Frame 2 delta expected 20ms, got ${bt2 - bt1}`);
+
+  // OpusWebDecoder must fall back cleanly to interleaved 'f32' when 'f32-planar' throws
+  class InterleavedMockDecoder {
+    constructor({ output }) {
+      this.output = output;
+      this.state = 'unconfigured';
+    }
+    configure() {
+      this.state = 'configured';
+    }
+    decode(chunk) {
+      const frames = 960;
+      const interleaved = new Float32Array(frames * 2);
+      for (let i = 0; i < frames; i++) {
+        interleaved[i * 2] = 0.35;
+        interleaved[i * 2 + 1] = -0.45;
+      }
+      this.output({
+        numberOfFrames: frames,
+        numberOfChannels: 2,
+        sampleRate: 48000,
+        timestamp: chunk.timestamp,
+        closed: false,
+        copyTo(dst, opts = {}) {
+          if (opts.format === 'f32-planar') {
+            throw new TypeError('Unsupported planar format');
+          }
+          dst.set(interleaved);
+        },
+        close() {
+          this.closed = true;
+        },
+      });
+    }
+    close() {
+      this.state = 'closed';
+    }
+  }
+  const ilDecoded = [];
+  const ilDecoder = new OpusWebDecoder({
+    DecoderCtor: InterleavedMockDecoder,
+    EncodedChunkCtor: MockEncodedChunk,
+    onDecodedPacket: (pkt) => ilDecoded.push(pkt),
+  });
+  assert.equal(ilDecoder.pushPacket(encodedPackets[0]), true);
+  assert.equal(ilDecoded.length, 1);
+  assert.ok(Math.abs(ilDecoded[0].left[0] - 0.35) < 0.001);
+  assert.ok(Math.abs(ilDecoded[0].right[0] - (-0.45)) < 0.001);
+  ilDecoder.close();
 });
 
 await test('Web host capture hardware-clock anchoring & WebRTC Opus fastDc routing prevent tab-batch glitches', async () => {

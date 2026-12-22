@@ -891,7 +891,7 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(playerSrc).toContain('offlineTrimFloor');
   expect(playerSrc).toContain('ULTRA_LOW_BLOCK_FRAMES = 192');
   expect(playerSrc).toContain('hostSystemAlignMs');
-  expect(playerSrc).toContain('isOfflineLive -> 32.0');
+  expect(playerSrc).toContain('isOfflineLive -> if (isOpusStream) 48.0 else 32.0');
   expect(playerSrc).toContain('softClipDsp');
   expect(playerSrc).toContain('lastConsumedSeq');
   expect(playerSrc).toContain('concealGap(');
@@ -2766,8 +2766,13 @@ it('supports Opus codecs in CODEC_OPTIONS, Host UI selection, and Android native
     expect(opusKt).toContain('class WaveJamOpusEncoder');
     expect(opusKt).toContain('class WaveJamOpusDecoder');
     expect(opusKt).toContain('MediaFormat.MIMETYPE_AUDIO_OPUS');
+    const rtcKt = fs.readFileSync(path.join(androidDir, 'WaveJamRtcManager.kt'), 'utf8');
     expect(captureKt).toContain('WaveJamOpusEncoder');
-    expect(engineKt).toContain('opusDecoder.decodePacket');
+    expect(captureKt).toContain('val opusTargetFrames = 960');
+    expect(engineKt).toContain('opusDecoder.decodePackets');
+    expect(engineKt).toContain('val envCap = if (pkt.codec == JamProtocol.CODEC_OPUS) 38.0 else 22.0');
+    expect(opusKt).toContain('fun decodePackets');
+    expect(rtcKt).toContain('val preferFast = isPcm16 || codecId == 3');
     expect(coordKt).toContain('fun fallbackFromUnsupportedOpus');
     const appTsx = fs.readFileSync(path.join(rootDir, 'App.tsx'), 'utf8');
     expect(appTsx).toContain('JioSaavn');

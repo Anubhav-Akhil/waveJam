@@ -382,11 +382,15 @@ class WaveJamPlayerEngine(
         if (queue.any { it.generation == hdrGen && it.seq == hdrSeq }) return
       }
     }
-    val pkt = if (hdrCodec == JamProtocol.CODEC_OPUS) {
-      opusDecoder.decodePacket(bytes)
-    } else {
-      JamProtocol.decodePacket(bytes)
-    } ?: return
+    if (hdrCodec == JamProtocol.CODEC_OPUS) {
+      opusDecoder.decodePackets(bytes) { pkt -> enqueueDecodedPacket(pkt) }
+      return
+    }
+    val pkt = JamProtocol.decodePacket(bytes) ?: return
+    enqueueDecodedPacket(pkt)
+  }
+
+  private fun enqueueDecodedPacket(pkt: JamProtocol.DecodedPacket) {
     if (pkt.generation == lastConsumedGen && pkt.seq <= lastConsumedSeq) return
     synchronized(pushLock) {
       val last = queue.peekLast()
@@ -426,9 +430,10 @@ class WaveJamPlayerEngine(
         val cs = activeClockSync
         if (cs.initialized) {
           val ageMs = cs.nowServerMs() - pkt.captureServerTimeMs
-          if (ageMs in 0.5..60.0) {
+          val envCap = if (pkt.codec == JamProtocol.CODEC_OPUS) 38.0 else 22.0
+          if (ageMs in 0.5..85.0) {
             val envAlpha = if (ageMs > offlineArrivalEnvelopeMs) 0.14 else 0.02
-            offlineArrivalEnvelopeMs = (offlineArrivalEnvelopeMs * (1.0 - envAlpha) + ageMs * envAlpha).coerceIn(5.0, 22.0)
+            offlineArrivalEnvelopeMs = (offlineArrivalEnvelopeMs * (1.0 - envAlpha) + ageMs * envAlpha).coerceIn(5.0, envCap)
           }
         }
       }
@@ -1003,14 +1008,15 @@ class WaveJamPlayerEngine(
     val isOfflineDirect = offlineDirectSync
     val isOfflineLive = isOfflineDirect && (offlineSourceType == "system" || offlineSourceType == "mic")
     val isOfflineFile = isOfflineDirect && offlineSourceType == "file"
+    val isOpusStream = currPacket?.codec == JamProtocol.CODEC_OPUS || queue.peekFirst()?.codec == JamProtocol.CODEC_OPUS
     val liveQueueFloorMs = when {
       isOfflineLive -> max(15.0, offlineArrivalEnvelopeMs + 6.5)
       isOfflineFile -> max(12.0, offlineArrivalEnvelopeMs + 2.0)
       else -> 8.0
     }
     val maxAutoCushion = when {
-      isOfflineLive -> 32.0
-      isOfflineDirect -> 24.0
+      isOfflineLive -> if (isOpusStream) 48.0 else 32.0
+      isOfflineDirect -> if (isOpusStream) 36.0 else 24.0
       p2pTransportActive -> 90.0
       else -> 160.0
     }

@@ -101,7 +101,7 @@ class WaveJamOpusEncoder(
     captureServerTimeMs: Double,
   ): Long? {
     val ch = if (channels == 1) 1 else 2
-    val targetFrames = if (targetFrameCount == 480) 480 else 960
+    val targetFrames = 960 // AOSP C2SoftOpusEnc encodes 20ms (960 @ 48kHz) frames; keep exact wire framing
     val rateBps = bitrateBps.coerceIn(24000, 256000)
 
     if (!ensureEncoder(generation, ch, rateBps, targetFrames)) {
@@ -194,15 +194,21 @@ class WaveJamOpusEncoder(
     val baseStartMs = if (stageStartMs.isFinite()) stageStartMs else captureServerTimeMs
     var consumed = 0
     while (stageCount - consumed >= targetFrames) {
-      val inIdx = try {
-        activeCodec.dequeueInputBuffer(5000)
+      var inIdx = try {
+        activeCodec.dequeueInputBuffer(10000)
       } catch (_: Exception) {
         release()
         return null
       }
       if (inIdx < 0) {
-        drainOutput(activeCodec, ch, targetFrames, generation, timeoutUs = 1500)
-        break
+        drainOutput(activeCodec, ch, targetFrames, generation, timeoutUs = 4000L)
+        inIdx = try {
+          activeCodec.dequeueInputBuffer(5000)
+        } catch (_: Exception) {
+          release()
+          return null
+        }
+        if (inIdx < 0) break
       }
 
       val inBuf = activeCodec.getInputBuffer(inIdx) ?: break
@@ -234,7 +240,7 @@ class WaveJamOpusEncoder(
       }
 
       consumed += targetFrames
-      drainOutput(activeCodec, ch, targetFrames, generation, timeoutUs = if (curSeq == 0L) 1500L else 0L)
+      drainOutput(activeCodec, ch, targetFrames, generation, timeoutUs = if (curSeq == 0L) 8000L else 4000L)
     }
 
     if (consumed > 0) {
@@ -408,111 +414,148 @@ class WaveJamOpusDecoder {
   private val info = MediaCodec.BufferInfo()
   private val pendingMeta = ArrayDeque<Pair<Long, JamProtocol.PacketHeader>>()
 
-  fun decodePacket(bytes: ByteArray): JamProtocol.DecodedPacket? {
-    val hdr = JamProtocol.parseHeader(bytes) ?: return null
-    if (hdr.codec != JamProtocol.CODEC_OPUS || hdr.payloadLength <= 0) return null
+  fun decodePackets(bytes: ByteArray, onDecoded: (JamProtocol.DecodedPacket) -> Unit) {
+    val hdr = JamProtocol.parseHeader(bytes) ?: return
+    if (hdr.codec != JamProtocol.CODEC_OPUS || hdr.payloadLength <= 0) return
 
+    val decodedList = mutableListOf<JamProtocol.DecodedPacket>()
     synchronized(lock) {
       if (!ensureDecoder(hdr.generation, hdr.channels, hdr.sampleRate)) {
-        return null
+        return
       }
-      val activeCodec = codec ?: return null
+      val activeCodec = codec ?: return
 
-      val inIdx = try {
-        activeCodec.dequeueInputBuffer(8000)
+      var inIdx = try {
+        activeCodec.dequeueInputBuffer(10000)
       } catch (_: Exception) {
         releaseLocked()
-        return null
+        return
       }
-      if (inIdx < 0) return null
+      if (inIdx < 0) {
+        drainOutputLocked(activeCodec, hdr, initialWaitUs = 4000L, outList = decodedList)
+        inIdx = try {
+          activeCodec.dequeueInputBuffer(8000)
+        } catch (_: Exception) {
+          releaseLocked()
+          return
+        }
+        if (inIdx < 0) {
+          for (p in decodedList) onDecoded(p)
+          return
+        }
+      }
 
-      val inBuf = activeCodec.getInputBuffer(inIdx) ?: return null
+      val inBuf = activeCodec.getInputBuffer(inIdx) ?: return
       inBuf.clear()
       if (inBuf.remaining() < hdr.payloadLength) {
-        return null
+        return
       }
       inBuf.put(bytes, hdr.payloadOffset, hdr.payloadLength)
       val curPts = ptsUs
-      ptsUs += max(1000L, (hdr.frameCount * 1_000_000L) / hdr.sampleRate)
+      val durUs = max(1000L, (hdr.frameCount * 1_000_000L) / hdr.sampleRate)
+      ptsUs += durUs
       pendingMeta.addLast(curPts to hdr)
-      while (pendingMeta.size > 24) pendingMeta.removeFirst()
+      while (pendingMeta.size > 32) pendingMeta.removeFirst()
 
       try {
         activeCodec.queueInputBuffer(inIdx, 0, hdr.payloadLength, curPts, 0)
       } catch (_: Exception) {
         releaseLocked()
-        return null
+        return
       }
 
-      // Synchronous output drain (up to ~6ms across retries for first-frame latency)
-      for (attempt in 0..5) {
-        val waitUs = if (attempt == 0) 2000L else 1000L
-        val outIdx = try {
-          activeCodec.dequeueOutputBuffer(info, waitUs)
-        } catch (_: Exception) {
-          releaseLocked()
-          return null
-        }
+      val initialWait = if (ptsUs <= durUs * 2L) 15000L else 6000L
+      drainOutputLocked(activeCodec, hdr, initialWaitUs = initialWait, outList = decodedList)
+    }
 
-        if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
-          continue
-        }
-        if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-          try {
-            val outFmt = activeCodec.outputFormat
-            if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-              outChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
-            }
-            if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-              outSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8000, 192000)
-            }
-          } catch (_: Exception) {
-          }
-          continue
-        }
-        if (outIdx < 0) continue
+    for (pkt in decodedList) {
+      onDecoded(pkt)
+    }
+  }
 
+  private fun drainOutputLocked(
+    activeCodec: MediaCodec,
+    fallbackHdr: JamProtocol.PacketHeader,
+    initialWaitUs: Long,
+    outList: MutableList<JamProtocol.DecodedPacket>,
+  ) {
+    var gotAudio = false
+    var retryCount = 0
+    val maxMissRetries = if (initialWaitUs > 8000L) 7 else 4
+
+    while (true) {
+      val waitUs = if (gotAudio) 0L else 2000L
+      val outIdx = try {
+        activeCodec.dequeueOutputBuffer(info, waitUs)
+      } catch (_: Exception) {
+        releaseLocked()
+        break
+      }
+
+      if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+        if (gotAudio || retryCount >= maxMissRetries) {
+          break
+        }
+        retryCount++
+        continue
+      }
+      if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
         try {
-          val outBuf = activeCodec.getOutputBuffer(outIdx) ?: continue
-          if (info.size <= 0) continue
-          outBuf.position(info.offset)
-          outBuf.limit(info.offset + info.size)
-          outBuf.order(ByteOrder.LITTLE_ENDIAN)
-
-          val totalShorts = info.size / 2
-          val frames = (totalShorts / outChannels).coerceAtLeast(1)
-          val left = FloatArray(frames)
-          val right = if (outChannels == 2) FloatArray(frames) else left
-
-          if (outChannels == 2) {
-            for (i in 0 until frames) {
-              left[i] = outBuf.short / 32768f
-              right[i] = outBuf.short / 32768f
-            }
-          } else {
-            for (i in 0 until frames) {
-              left[i] = outBuf.short / 32768f
-            }
+          val outFmt = activeCodec.outputFormat
+          if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+            outChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
           }
-
-          var matchedHdr: JamProtocol.PacketHeader? = null
-          while (pendingMeta.isNotEmpty()) {
-            val head = pendingMeta.first()
-            if (kotlin.math.abs(head.first - info.presentationTimeUs) <= 1000L) {
-              matchedHdr = pendingMeta.removeFirst().second
-              break
-            } else if (head.first < info.presentationTimeUs - 1000L) {
-              pendingMeta.removeFirst()
-            } else {
-              break
-            }
+          if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+            outSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8000, 192000)
           }
-          if (matchedHdr == null && pendingMeta.isNotEmpty()) {
+        } catch (_: Exception) {
+        }
+        continue
+      }
+      if (outIdx < 0) continue
+
+      try {
+        val outBuf = activeCodec.getOutputBuffer(outIdx) ?: continue
+        if (info.size <= 0) continue
+        outBuf.position(info.offset)
+        outBuf.limit(info.offset + info.size)
+        outBuf.order(ByteOrder.LITTLE_ENDIAN)
+
+        val totalShorts = info.size / 2
+        val frames = (totalShorts / outChannels).coerceAtLeast(1)
+        val left = FloatArray(frames)
+        val right = if (outChannels == 2) FloatArray(frames) else left
+
+        if (outChannels == 2) {
+          for (i in 0 until frames) {
+            left[i] = outBuf.short / 32768f
+            right[i] = outBuf.short / 32768f
+          }
+        } else {
+          for (i in 0 until frames) {
+            left[i] = outBuf.short / 32768f
+          }
+        }
+
+        var matchedHdr: JamProtocol.PacketHeader? = null
+        while (pendingMeta.isNotEmpty()) {
+          val head = pendingMeta.first()
+          if (kotlin.math.abs(head.first - info.presentationTimeUs) <= 1000L) {
             matchedHdr = pendingMeta.removeFirst().second
+            break
+          } else if (head.first < info.presentationTimeUs - 1000L) {
+            pendingMeta.removeFirst()
+          } else {
+            break
           }
-          val resolvedHdr = matchedHdr ?: hdr
+        }
+        if (matchedHdr == null && pendingMeta.isNotEmpty()) {
+          matchedHdr = pendingMeta.removeFirst().second
+        }
+        val resolvedHdr = matchedHdr ?: fallbackHdr
 
-          return JamProtocol.DecodedPacket(
+        outList.add(
+          JamProtocol.DecodedPacket(
             codec = JamProtocol.CODEC_OPUS,
             channels = outChannels,
             generation = resolvedHdr.generation,
@@ -523,14 +566,14 @@ class WaveJamOpusDecoder {
             left = left,
             right = right,
           )
-        } finally {
-          try {
-            activeCodec.releaseOutputBuffer(outIdx, false)
-          } catch (_: Exception) {
-          }
+        )
+        gotAudio = true
+      } finally {
+        try {
+          activeCodec.releaseOutputBuffer(outIdx, false)
+        } catch (_: Exception) {
         }
       }
-      return null
     }
   }
 

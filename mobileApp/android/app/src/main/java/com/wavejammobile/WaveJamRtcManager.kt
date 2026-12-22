@@ -173,7 +173,9 @@ class WaveJamRtcManager(
   }
 
   fun broadcastBinary(bytes: ByteArray): Int {
-    val isPcm16 = bytes.size >= 5 && bytes[4].toInt() == 1
+    val codecId = if (bytes.size >= 5) (bytes[4].toInt() and 0xff) else 0
+    val isPcm16 = codecId == 1
+    val preferFast = isPcm16 || codecId == 3
     val maxBufferBytes = if (isPcm16) MAX_PCM_DC_BUFFER_BYTES else MAX_DC_BUFFER_BYTES
     var sent = 0
     for (entry in peers.values) {
@@ -182,7 +184,7 @@ class WaveJamRtcManager(
       synchronized(entry.dcLock) {
         if (entry.closed) return@synchronized
         val targetDc = when {
-          isPcm16 && entry.fastDcOpen && entry.fastDc != null -> entry.fastDc
+          preferFast && entry.fastDcOpen && entry.fastDc != null -> entry.fastDc
           entry.dcOpen && entry.dc != null -> entry.dc
           entry.fastDcOpen && entry.fastDc != null -> entry.fastDc
           else -> null
@@ -203,12 +205,14 @@ class WaveJamRtcManager(
   fun sendBinaryToPeer(peerId: String, bytes: ByteArray): Boolean {
     val entry = peers[peerId] ?: return false
     if (entry.closed || (!entry.dcOpen && !entry.fastDcOpen)) return false
-    val isPcm16 = bytes.size >= 5 && bytes[4].toInt() == 1
+    val codecId = if (bytes.size >= 5) (bytes[4].toInt() and 0xff) else 0
+    val isPcm16 = codecId == 1
+    val preferFast = isPcm16 || codecId == 3
     val maxBufferBytes = if (isPcm16) MAX_PCM_DC_BUFFER_BYTES else MAX_DC_BUFFER_BYTES
     synchronized(entry.dcLock) {
       if (entry.closed) return false
       val targetDc = when {
-        isPcm16 && entry.fastDcOpen && entry.fastDc != null -> entry.fastDc
+        preferFast && entry.fastDcOpen && entry.fastDc != null -> entry.fastDc
         entry.fastDcOpen && entry.fastDc != null && offlineLocalOnly -> entry.fastDc
         entry.dcOpen && entry.dc != null -> entry.dc
         entry.fastDcOpen && entry.fastDc != null -> entry.fastDc

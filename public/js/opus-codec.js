@@ -476,12 +476,23 @@ export class OpusWebDecoder {
       if (frames <= 0) return;
 
       left = new Float32Array(frames);
-      audioData.copyTo(left, { planeIndex: 0, format: 'f32-planar' });
-      if ((audioData.numberOfChannels || 1) >= 2) {
-        right = new Float32Array(frames);
-        audioData.copyTo(right, { planeIndex: 1, format: 'f32-planar' });
-      } else {
-        right = new Float32Array(left);
+      right = new Float32Array(frames);
+      try {
+        audioData.copyTo(left, { planeIndex: 0, format: 'f32-planar' });
+        if ((audioData.numberOfChannels || 1) >= 2) {
+          audioData.copyTo(right, { planeIndex: 1, format: 'f32-planar' });
+        } else {
+          right.set(left);
+        }
+      } catch {
+        const chCount = Math.max(1, audioData.numberOfChannels || 1);
+        const interleaved = new Float32Array(frames * chCount);
+        audioData.copyTo(interleaved, { planeIndex: 0, format: 'f32' });
+        for (let i = 0; i < frames; i++) {
+          const lVal = interleaved[i * chCount];
+          left[i] = lVal;
+          right[i] = chCount >= 2 ? interleaved[i * chCount + 1] : lVal;
+        }
       }
     } finally {
       audioData.close?.();
