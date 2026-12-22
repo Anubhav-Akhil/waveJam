@@ -37,7 +37,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=28" />
+  <link rel="stylesheet" href="/styles.css?v=29" />
 </head>
 <body class="theme-host">
   <script>
@@ -758,15 +758,16 @@
 
               <div class="eq-box spatial-box">
                 <div class="eq-head">
-                  <span>Speaker Channel <small class="muted">(Party L/R)</small></span>
+                  <span>Speaker Role</span>
                   <strong id="spatialModeVal" class="mono-sm">Full Stereo</strong>
                 </div>
-                <div id="spatialModeButtons" class="eq-presets spatial-presets">
-                  <button class="btn btn-xs btn-secondary spatial-btn active" data-spatial="stereo" type="button">Full Stereo</button>
-                  <button class="btn btn-xs btn-ghost spatial-btn" data-spatial="left" type="button">Left (L)</button>
-                  <button class="btn btn-xs btn-ghost spatial-btn" data-spatial="right" type="button">Right (R)</button>
-                  <button class="btn btn-xs btn-ghost spatial-btn" data-spatial="sub" type="button">Sub (&lt;160Hz)</button>
+                <div id="spatialModeButtons" class="spatial-segmented" role="group" aria-label="Speaker channel role">
+                  <button class="spatial-btn active" data-spatial="stereo" type="button">Stereo</button>
+                  <button class="spatial-btn" data-spatial="left" type="button"><span class="sp-dot is-left" aria-hidden="true"></span>Left</button>
+                  <button class="spatial-btn" data-spatial="right" type="button"><span class="sp-dot is-right" aria-hidden="true"></span>Right</button>
+                  <button class="spatial-btn" data-spatial="sub" type="button"><span class="sp-dot is-sub" aria-hidden="true"></span>Sub</button>
                 </div>
+                <span id="spatialModeHint" class="muted tiny">Balanced left &amp; right sound on this device</span>
               </div>
 
               <div class="telemetry-strip">
@@ -787,14 +788,15 @@
             <div id="hostSpatialDeck" class="host-spatial-deck hidden">
               <div class="host-spatial-head">
                 <div class="host-spatial-title-col">
-                  <strong>Party Left / Right Split</strong>
-                  <span id="hostSpatialSummary" class="muted tiny">Assign connected devices as Left, Right, or Sub speakers</span>
+                  <strong>Stereo Speaker Split</strong>
+                  <span id="hostSpatialSummary" class="muted tiny">Play full stereo or split speakers Left, Right &amp; Sub</span>
                 </div>
-                <div class="host-spatial-presets">
-                  <button id="spatialAutoSplitBtn" class="btn btn-xs btn-primary btn-pill" type="button">Auto L / R</button>
-                  <button id="spatialSubSplitBtn" class="btn btn-xs btn-secondary btn-pill" type="button">L / R + Sub</button>
-                  <button id="spatialResetAllBtn" class="btn btn-xs btn-ghost btn-pill" type="button">All Stereo</button>
-                </div>
+                <span id="hostSpatialBadge" class="pill pill-muted">All Stereo</span>
+              </div>
+              <div id="hostSpatialPresets" class="host-spatial-presets" role="group" aria-label="Quick speaker layout">
+                <button id="spatialResetAllBtn" class="host-preset-btn is-active" type="button">All Stereo</button>
+                <button id="spatialAutoSplitBtn" class="host-preset-btn" type="button">Left &amp; Right</button>
+                <button id="spatialSubSplitBtn" class="host-preset-btn" type="button">L / R + Sub</button>
               </div>
               <div id="hostSpatialList" class="host-spatial-list"></div>
             </div>
@@ -957,6 +959,6 @@
   </div>
 
   <div id="globalReactionOverlay" class="global-reaction-overlay" aria-hidden="true"></div>
-  <script type="module" src="/js/app.js?v=32"></script>
+  <script type="module" src="/js/app.js?v=33"></script>
 </body>
 </html>

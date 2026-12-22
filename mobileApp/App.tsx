@@ -59,6 +59,7 @@ import {
   CODEC_OPTIONS,
   DARK_COLORS,
   DEFAULT_PARTY_CONFIG,
+  detectSpatialPreset,
   EQ_PRESETS,
   LATENCY_OPTIONS,
   LIGHT_COLORS,
@@ -4507,42 +4508,41 @@ function WaveJamApp({
 
                     <View style={styles.subBox} testID="receiver-spatial-box">
                       <View style={styles.sliderHead}>
-                        <Text style={styles.sliderLabel}>Speaker Channel (Party L/R)</Text>
+                        <Text style={styles.sliderLabel}>Speaker Role</Text>
                         <Text style={styles.monoSm} testID="receiver-spatial-value">
                           {SPATIAL_MODE_OPTIONS.find((o) => o.id === spatialMode)?.label || 'Full Stereo'}
                         </Text>
                       </View>
-                      <View style={styles.spatialChipRow}>
+                      <View style={styles.spatialSegTrack}>
                         {SPATIAL_MODE_OPTIONS.map((opt) => {
                           const active = spatialMode === opt.id;
-                          const pillBg =
-                            !active
-                              ? undefined
-                              : opt.id === 'left'
-                                ? { backgroundColor: '#2563eb', borderColor: '#2563eb' }
-                                : opt.id === 'right'
-                                  ? { backgroundColor: '#ea580c', borderColor: '#ea580c' }
-                                  : styles.chipBtnActive;
                           return (
                             <Pressable
                               key={opt.id}
                               testID={`receiver-spatial-btn-${opt.id}`}
-                              style={[styles.chipBtn, styles.spatialChipBtn, pillBg]}
+                              style={[styles.spatialSegBtn, active && styles.spatialSegBtnActive]}
                               onPress={() => applyMySpatialMode(opt.id)}
                             >
-                              <Text
-                                style={[
-                                  styles.chipText,
-                                  active && styles.chipTextActive,
-                                  active && (opt.id === 'left' || opt.id === 'right') && { color: '#ffffff' },
-                                ]}
-                              >
-                                {opt.label}
+                              {opt.id !== 'stereo' && (
+                                <View
+                                  style={[
+                                    styles.spatialDot,
+                                    opt.id === 'left' && { backgroundColor: '#3b82f6' },
+                                    opt.id === 'right' && { backgroundColor: '#f59e0b' },
+                                    opt.id === 'sub' && { backgroundColor: active ? theme.onInk : theme.muted },
+                                  ]}
+                                />
+                              )}
+                              <Text style={[styles.spatialSegText, active && styles.spatialSegTextActive]} numberOfLines={1}>
+                                {opt.shortLabel}
                               </Text>
                             </Pressable>
                           );
                         })}
                       </View>
+                      <Text style={styles.mutedXs}>
+                        {SPATIAL_MODE_OPTIONS.find((o) => o.id === spatialMode)?.hint}
+                      </Text>
                     </View>
                   </View>
                 )}
@@ -4626,22 +4626,16 @@ function WaveJamApp({
                               <Text style={[styles.squadInitials, isMHost && { color: theme.onInk }]}>{initials}</Text>
                             </View>
                             {spatialBadgeLabel !== '' && (
-                              <View
-                                style={[
-                                  styles.squadSpatialBadge,
-                                  mSpatial === 'left' && { backgroundColor: '#2563eb' },
-                                  mSpatial === 'right' && { backgroundColor: '#ea580c' },
-                                  mSpatial === 'sub' && { backgroundColor: theme.ink },
-                                ]}
-                              >
-                                <Text
-                                  style={[
-                                    styles.squadSpatialBadgeText,
-                                    mSpatial === 'sub' && { color: theme.onInk },
-                                  ]}
-                                >
-                                  {spatialBadgeLabel}
-                                </Text>
+                              <View style={styles.squadSpatialBadge}>
+                                {(mSpatial === 'left' || mSpatial === 'right') && (
+                                  <View
+                                    style={[
+                                      styles.squadSpatialDot,
+                                      { backgroundColor: mSpatial === 'left' ? '#60a5fa' : '#fbbf24' },
+                                    ]}
+                                  />
+                                )}
+                                <Text style={styles.squadSpatialBadgeText}>{spatialBadgeLabel}</Text>
                               </View>
                             )}
                           </View>
@@ -4679,92 +4673,169 @@ function WaveJamApp({
                     })}
                   </View>
 
-                  {role === 'host' && (
-                    <View style={styles.spatialHostDeck} testID="host-spatial-deck">
-                      <View style={styles.spatialHostHead}>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.sliderLabel}>Party Left / Right Split</Text>
-                          <Text style={styles.mutedXs}>
-                            {room.streamConfig?.channels === 1
-                              ? 'Mono codec active — switch to Stereo for distinct L/R separation'
-                              : 'Turn phones & speakers into Left, Right, or Sub channels'}
-                          </Text>
+                  {role === 'host' && (() => {
+                    const activePreset = detectSpatialPreset(room.members);
+                    const canSplit = room.members.length >= 2;
+                    const splitMembers = room.members.filter(
+                      (m) => normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode) !== 'stereo',
+                    );
+                    const lCount = room.members.filter(
+                      (m) => normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode) === 'left',
+                    ).length;
+                    const rCount = room.members.filter(
+                      (m) => normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode) === 'right',
+                    ).length;
+                    const sCount = room.members.filter(
+                      (m) => normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode) === 'sub',
+                    ).length;
+                    const summaryParts: string[] = [];
+                    if (lCount) summaryParts.push(`${lCount} Left`);
+                    if (rCount) summaryParts.push(`${rCount} Right`);
+                    if (sCount) summaryParts.push(`${sCount} Sub`);
+
+                    const subtitleText =
+                      room.streamConfig?.channels === 1 && (lCount > 0 || rCount > 0)
+                        ? 'Mono quality active — switch to Stereo for L/R split'
+                        : !canSplit
+                          ? 'Connect another phone to split Left & Right speakers'
+                          : summaryParts.length > 0
+                            ? summaryParts.join(' • ')
+                            : 'Choose a room layout or set each device below';
+
+                    const badgeText =
+                      activePreset === 'all-stereo'
+                        ? 'All Stereo'
+                        : activePreset === 'auto-lr'
+                          ? 'L / R Active'
+                          : activePreset === 'lr-sub'
+                            ? 'L / R + Sub'
+                            : `${splitMembers.length} Custom`;
+
+                    return (
+                      <View style={styles.spatialHostDeck} testID="host-spatial-deck">
+                        <View style={styles.spatialHostHead}>
+                          <View style={{ flex: 1, paddingRight: 8 }}>
+                            <Text style={styles.sliderLabel}>Stereo Speaker Split</Text>
+                            <Text style={styles.mutedXs}>{subtitleText}</Text>
+                          </View>
+                          <View style={[styles.pill, activePreset === 'all-stereo' ? styles.pillMuted : styles.pillGreen]}>
+                            <Text style={styles.pillText}>{badgeText}</Text>
+                          </View>
+                        </View>
+
+                        <View style={styles.spatialSegTrack}>
+                          <Pressable
+                            testID="host-spatial-reset-btn"
+                            style={[styles.spatialSegBtn, activePreset === 'all-stereo' && styles.spatialSegBtnActive]}
+                            onPress={resetHostSpatialSplit}
+                          >
+                            <Text
+                              style={[
+                                styles.spatialSegText,
+                                activePreset === 'all-stereo' && styles.spatialSegTextActive,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              All Stereo
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            testID="host-spatial-auto-btn"
+                            disabled={!canSplit}
+                            style={[
+                              styles.spatialSegBtn,
+                              activePreset === 'auto-lr' && styles.spatialSegBtnActive,
+                              !canSplit && { opacity: 0.42 },
+                            ]}
+                            onPress={() => applyHostSpatialPreset(false)}
+                          >
+                            <Text
+                              style={[
+                                styles.spatialSegText,
+                                activePreset === 'auto-lr' && styles.spatialSegTextActive,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              Left &amp; Right
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            testID="host-spatial-sub-btn"
+                            disabled={!canSplit}
+                            style={[
+                              styles.spatialSegBtn,
+                              activePreset === 'lr-sub' && styles.spatialSegBtnActive,
+                              !canSplit && { opacity: 0.42 },
+                            ]}
+                            onPress={() => applyHostSpatialPreset(true)}
+                          >
+                            <Text
+                              style={[
+                                styles.spatialSegText,
+                                activePreset === 'lr-sub' && styles.spatialSegTextActive,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              L / R + Sub
+                            </Text>
+                          </Pressable>
+                        </View>
+
+                        <View style={{ gap: 8 }}>
+                          {room.members.map((m) => {
+                            const mSpatial = normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode);
+                            const mOpt = SPATIAL_MODE_OPTIONS.find((o) => o.id === mSpatial) || SPATIAL_MODE_OPTIONS[0];
+                            const isSelf = m.id === clientId;
+                            return (
+                              <View key={`sp-${m.id}`} style={styles.spatialMemberRow}>
+                                <View style={styles.spatialMemberHead}>
+                                  <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                    <Text style={styles.squadName} numberOfLines={1}>
+                                      {m.name}
+                                    </Text>
+                                    <Text style={styles.monoXs}>
+                                      {m.role === 'host' ? (isSelf ? 'Host • You' : 'Host') : isSelf ? 'You' : 'Speaker'}
+                                    </Text>
+                                  </View>
+                                  <Text style={styles.monoXs}>{mOpt.label}</Text>
+                                </View>
+                                <View style={styles.spatialSegTrack}>
+                                  {SPATIAL_MODE_OPTIONS.map((opt) => {
+                                    const active = mSpatial === opt.id;
+                                    return (
+                                      <Pressable
+                                        key={`${m.id}-${opt.id}`}
+                                        testID={`host-member-spatial-${m.id}-${opt.id}`}
+                                        style={[styles.spatialSegBtn, active && styles.spatialSegBtnActive]}
+                                        onPress={() => assignMemberSpatialMode(m.id, opt.id)}
+                                      >
+                                        {opt.id !== 'stereo' && (
+                                          <View
+                                            style={[
+                                              styles.spatialDot,
+                                              opt.id === 'left' && { backgroundColor: '#3b82f6' },
+                                              opt.id === 'right' && { backgroundColor: '#f59e0b' },
+                                              opt.id === 'sub' && { backgroundColor: active ? theme.onInk : theme.muted },
+                                            ]}
+                                          />
+                                        )}
+                                        <Text
+                                          style={[styles.spatialSegText, active && styles.spatialSegTextActive]}
+                                          numberOfLines={1}
+                                        >
+                                          {opt.shortLabel}
+                                        </Text>
+                                      </Pressable>
+                                    );
+                                  })}
+                                </View>
+                              </View>
+                            );
+                          })}
                         </View>
                       </View>
-                      <View style={styles.spatialPresetRow}>
-                        <Pressable
-                          testID="host-spatial-auto-btn"
-                          style={[styles.chipBtn, styles.chipBtnActive, { marginRight: 0 }]}
-                          onPress={() => applyHostSpatialPreset(false)}
-                        >
-                          <Text style={[styles.chipText, styles.chipTextActive]}>Auto L / R</Text>
-                        </Pressable>
-                        <Pressable
-                          testID="host-spatial-sub-btn"
-                          style={[styles.chipBtn, { marginRight: 0 }]}
-                          onPress={() => applyHostSpatialPreset(true)}
-                        >
-                          <Text style={styles.chipText}>L / R + Sub</Text>
-                        </Pressable>
-                        <Pressable
-                          testID="host-spatial-reset-btn"
-                          style={[styles.chipBtn, { marginRight: 0 }]}
-                          onPress={resetHostSpatialSplit}
-                        >
-                          <Text style={styles.chipText}>All Stereo</Text>
-                        </Pressable>
-                      </View>
-                      <View style={{ gap: 8 }}>
-                        {room.members.map((m) => {
-                          const mSpatial = normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode);
-                          const isSelf = m.id === clientId;
-                          return (
-                            <View key={`sp-${m.id}`} style={styles.spatialMemberRow}>
-                              <View style={{ flex: 1, minWidth: 80 }}>
-                                <Text style={styles.squadName} numberOfLines={1}>
-                                  {m.name}
-                                </Text>
-                                <Text style={styles.mutedXs}>
-                                  {m.role === 'host' ? (isSelf ? 'Host • You' : 'Host') : isSelf ? 'You' : 'Speaker'}
-                                </Text>
-                              </View>
-                              <View style={styles.spatialMemberChips}>
-                                {SPATIAL_MODE_OPTIONS.map((opt) => {
-                                  const active = mSpatial === opt.id;
-                                  const activeBg =
-                                    !active
-                                      ? undefined
-                                      : opt.id === 'left'
-                                        ? { backgroundColor: '#2563eb', borderColor: '#2563eb' }
-                                        : opt.id === 'right'
-                                          ? { backgroundColor: '#ea580c', borderColor: '#ea580c' }
-                                          : styles.chipBtnActive;
-                                  return (
-                                    <Pressable
-                                      key={`${m.id}-${opt.id}`}
-                                      testID={`host-member-spatial-${m.id}-${opt.id}`}
-                                      style={[styles.chipBtn, styles.spatialMiniChip, activeBg]}
-                                      onPress={() => assignMemberSpatialMode(m.id, opt.id)}
-                                    >
-                                      <Text
-                                        style={[
-                                          styles.chipText,
-                                          active && styles.chipTextActive,
-                                          active && (opt.id === 'left' || opt.id === 'right') && { color: '#ffffff' },
-                                        ]}
-                                      >
-                                        {opt.shortLabel}
-                                      </Text>
-                                    </Pressable>
-                                  );
-                                })}
-                              </View>
-                            </View>
-                          );
-                        })}
-                      </View>
-                    </View>
-                  )}
+                    );
+                  })()}
                 </View>
               );
             })()}
@@ -6404,38 +6475,82 @@ function createStyles(C: ThemePalette) {
     borderRadius: 999,
     borderWidth: 1,
     borderColor: C.surface,
+    backgroundColor: C.ink,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  squadSpatialDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
   },
   squadSpatialBadgeText: {
     fontSize: 9,
     fontWeight: '800',
-    color: '#ffffff',
+    color: C.onInk,
     letterSpacing: 0.4,
   },
-  spatialChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
-  spatialChipBtn: { marginRight: 0, paddingHorizontal: 10, paddingVertical: 6 },
+  spatialSegTrack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 3,
+    borderRadius: 12,
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+    gap: 3,
+  },
+  spatialSegBtn: {
+    flex: 1,
+    paddingVertical: 7,
+    paddingHorizontal: 4,
+    borderRadius: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+  },
+  spatialSegBtnActive: {
+    backgroundColor: C.ink,
+  },
+  spatialDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  spatialSegText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: C.muted,
+  },
+  spatialSegTextActive: {
+    color: C.onInk,
+  },
   spatialHostDeck: {
     marginTop: 14,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: C.border,
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: C.surfaceMuted,
+    borderWidth: 1,
+    borderColor: C.border,
     gap: 10,
   },
-  spatialHostHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  spatialPresetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  spatialHostHead: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
   spatialMemberRow: {
+    gap: 7,
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  spatialMemberHead: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: 12,
-    backgroundColor: C.surfaceMuted,
-    borderWidth: 1,
-    borderColor: C.border,
   },
-  spatialMemberChips: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  spatialMiniChip: { marginRight: 0, paddingHorizontal: 9, paddingVertical: 5 },
   squadInitials: { fontSize: 15, fontWeight: '700', color: C.ink },
   squadName: { fontSize: 12, fontWeight: '600', color: C.ink },
   reactionsRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 6 },

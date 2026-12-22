@@ -30,11 +30,11 @@ export const EVENTS = {
   resumed: { pill: 'Resumed', icon: '▶', msg: 'Resumed', sub: 'Host resumed broadcast', tone: 'good', platform: '' },
   muted: { pill: 'Muted', icon: '🔇', msg: 'Muted', sub: 'Receiver muted by host', tone: 'warn', platform: '' },
   kicked: { pill: 'Removed', icon: '⛔', msg: 'Removed', sub: 'Receiver removed by host', tone: 'bad', platform: '' },
-  spatialLeft: { pill: 'Left (L)', icon: '◀', msg: 'Left Channel (L)', sub: 'Playing Left stereo stem on this speaker', tone: 'good', platform: '' },
-  spatialRight: { pill: 'Right (R)', icon: '▶', msg: 'Right Channel (R)', sub: 'Playing Right stereo stem on this speaker', tone: 'good', platform: '' },
-  spatialSub: { pill: 'Sub Bass', icon: '🔉', msg: 'Subwoofer (<160Hz)', sub: 'Deep sub-bass crossover active on this speaker', tone: 'good', platform: '' },
-  spatialStereo: { pill: 'Full Stereo', icon: '🎧', msg: 'Full Stereo Restored', sub: 'Playing full Left & Right channels', tone: 'neutral', platform: '' },
-  spatialSplitApplied: { pill: 'Party Split', icon: '🎛', msg: 'Party Left/Right Active', sub: 'Assigned L/R speaker channels across squad', tone: 'good', platform: '' },
+  spatialLeft: { pill: 'Left (L)', icon: '◀', msg: 'Left Speaker Mode', sub: 'Playing Left audio only on this device', tone: 'good', platform: '' },
+  spatialRight: { pill: 'Right (R)', icon: '▶', msg: 'Right Speaker Mode', sub: 'Playing Right audio only on this device', tone: 'good', platform: '' },
+  spatialSub: { pill: 'Bass (Sub)', icon: '🔉', msg: 'Deep Bass Mode', sub: 'Playing deep sub-bass only on this device', tone: 'good', platform: '' },
+  spatialStereo: { pill: 'Full Stereo', icon: '🎧', msg: 'Full Stereo Restored', sub: 'Playing balanced Left & Right audio', tone: 'neutral', platform: '' },
+  spatialSplitApplied: { pill: 'Speaker Split', icon: '🎛', msg: 'Stereo Split Active', sub: 'Updated speaker channels across the room', tone: 'good', platform: '' },
 };
 
 let autoHideTimer = null;

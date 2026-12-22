@@ -6,7 +6,7 @@ import { WaveJamRtcPeer } from './rtc-peer.js?v=30';
 import { renderQrSvg } from './qrcode.js?v=27';
 import { QrCameraScanner } from './qr-scanner.js?v=27';
 import { AudioVisualizer } from './visualizer.js?v=27';
-import { showStatus, showCustomStatus, hideStatus } from './statusPopup.js?v=30';
+import { showStatus, showCustomStatus, hideStatus } from './statusPopup.js?v=31';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2213,7 +2213,14 @@ const SPATIAL_LABELS = {
   stereo: 'Full Stereo',
   left: 'Left (L)',
   right: 'Right (R)',
-  sub: 'Sub (<160Hz)',
+  sub: 'Bass (Sub)',
+};
+
+const SPATIAL_HINTS = {
+  stereo: 'Balanced left & right sound on this device',
+  left: 'Left speaker only — place this device on the left',
+  right: 'Right speaker only — place this device on the right',
+  sub: 'Deep bass only — pair alongside Left & Right devices',
 };
 
 const SPATIAL_NOTIFY_EVENTS = {
@@ -2235,11 +2242,11 @@ function applyLocalSpatialMode(mode, { notify = false } = {}) {
 
   const valEl = $('spatialModeVal');
   if (valEl) valEl.textContent = SPATIAL_LABELS[clean] || 'Full Stereo';
+  const hintEl = $('spatialModeHint');
+  if (hintEl) hintEl.textContent = SPATIAL_HINTS[clean] || SPATIAL_HINTS.stereo;
   document.querySelectorAll('.spatial-btn').forEach((btn) => {
     const isActive = btn.dataset.spatial === clean;
     btn.classList.toggle('active', isActive);
-    btn.classList.toggle('btn-secondary', isActive);
-    btn.classList.toggle('btn-ghost', !isActive);
   });
 
   if (notify && changed) {
@@ -2273,53 +2280,115 @@ function buildAutoSpatialAssignments(members = [], includeSub = false) {
   return assignments;
 }
 
+function detectSpatialPreset(members = []) {
+  if (!members.length) return 'all-stereo';
+  const current = {};
+  let allStereo = true;
+  for (const m of members) {
+    if (!m?.id) continue;
+    const sp = normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode);
+    current[m.id] = sp;
+    if (sp !== 'stereo') allStereo = false;
+  }
+  if (allStereo) return 'all-stereo';
+  if (members.length >= 2) {
+    const lrMap = buildAutoSpatialAssignments(members, false);
+    if (Object.keys(lrMap).every((id) => current[id] === lrMap[id])) return 'auto-lr';
+    const subMap = buildAutoSpatialAssignments(members, true);
+    if (Object.keys(subMap).every((id) => current[id] === subMap[id])) return 'lr-sub';
+  }
+  return 'custom';
+}
+
 function renderHostSpatialDeck(isHost, members = []) {
   const deck = $('hostSpatialDeck');
   const list = $('hostSpatialList');
   const summaryEl = $('hostSpatialSummary');
+  const badgeEl = $('hostSpatialBadge');
+  const resetBtn = $('spatialResetAllBtn');
+  const autoBtn = $('spatialAutoSplitBtn');
+  const subBtn = $('spatialSubSplitBtn');
   if (!deck || !list) return;
   deck.classList.toggle('hidden', !isHost);
   if (!isHost) return;
 
+  const preset = detectSpatialPreset(members);
   const splitMembers = members.filter((m) => normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode) !== 'stereo');
   const activeCodec = state.room?.streamConfig?.codec || $('hostLiveCodec')?.value || 'adpcm';
   const profile = getStreamProfile(activeCodec);
+  const hasMonoWarning = profile?.channels === 1 && splitMembers.some((m) => {
+    const sp = normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode);
+    return sp === 'left' || sp === 'right';
+  });
+
+  if (badgeEl) {
+    badgeEl.textContent =
+      preset === 'all-stereo'
+        ? 'All Stereo'
+        : preset === 'auto-lr'
+          ? 'L / R Active'
+          : preset === 'lr-sub'
+            ? 'L / R + Sub'
+            : `${splitMembers.length} Custom`;
+    badgeEl.className = `pill ${preset === 'all-stereo' ? 'pill-muted' : 'pill-good'}`;
+  }
+
   if (summaryEl) {
-    if (profile?.channels === 1 && splitMembers.some((m) => {
-      const sp = normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode);
-      return sp === 'left' || sp === 'right';
-    })) {
-      summaryEl.textContent = 'Mono codec active — switch to Stereo for distinct L/R separation';
+    if (hasMonoWarning) {
+      summaryEl.textContent = 'Mono audio quality active — switch to Stereo for L/R separation';
+    } else if (members.length < 2) {
+      summaryEl.textContent = 'Connect another phone or laptop to split Left & Right speakers';
     } else if (splitMembers.length > 0) {
-      summaryEl.textContent = `${splitMembers.length} device${splitMembers.length > 1 ? 's' : ''} split (L/R/Sub active)`;
+      const lCount = members.filter((m) => normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode) === 'left').length;
+      const rCount = members.filter((m) => normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode) === 'right').length;
+      const sCount = members.filter((m) => normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode) === 'sub').length;
+      const parts = [];
+      if (lCount) parts.push(`${lCount} Left`);
+      if (rCount) parts.push(`${rCount} Right`);
+      if (sCount) parts.push(`${sCount} Sub`);
+      summaryEl.textContent = parts.join(' • ') || 'Play full stereo or assign speakers below';
     } else {
-      summaryEl.textContent = 'Assign connected phones or laptops as Left, Right, or Sub speakers';
+      summaryEl.textContent = 'Choose a quick room setup or tap any device below';
     }
   }
 
+  const canSplit = members.length >= 2;
+  if (resetBtn) resetBtn.classList.toggle('is-active', preset === 'all-stereo');
+  if (autoBtn) {
+    autoBtn.disabled = !canSplit;
+    autoBtn.classList.toggle('is-active', preset === 'auto-lr');
+  }
+  if (subBtn) {
+    subBtn.disabled = !canSplit;
+    subBtn.classList.toggle('is-active', preset === 'lr-sub');
+  }
+
   const options = [
-    ['stereo', 'Full'],
-    ['left', 'L'],
-    ['right', 'R'],
-    ['sub', 'Sub'],
+    ['stereo', 'Stereo', ''],
+    ['left', 'Left', 'is-left'],
+    ['right', 'Right', 'is-right'],
+    ['sub', 'Sub', 'is-sub'],
   ];
   list.innerHTML = members.map((m) => {
     const mode = normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode);
     const isSelf = m.id === state.clientId;
     const roleLabel = m.role === 'host' ? (isSelf ? 'Host • You' : 'Host') : (isSelf ? 'You' : 'Speaker');
-    const chipsHtml = options.map(([id, label]) => `
+    const chipsHtml = options.map(([id, label, dotCls]) => `
       <button
         type="button"
         class="host-spatial-chip ${mode === id ? 'is-active' : ''}"
         data-member-id="${escapeHtml(m.id)}"
         data-spatial="${id}"
-      >${label}</button>
+      >${dotCls ? `<span class="sp-dot ${dotCls}" aria-hidden="true"></span>` : ''}${label}</button>
     `).join('');
     return `
       <div class="host-spatial-row">
-        <div class="host-spatial-member">
-          <span>${escapeHtml(m.name || 'Speaker')}</span>
-          <span class="host-spatial-member-role">${roleLabel}</span>
+        <div class="host-spatial-row-head">
+          <div class="host-spatial-member">
+            <span class="host-spatial-member-name">${escapeHtml(m.name || 'Speaker')}</span>
+            <span class="host-spatial-member-role">${roleLabel}</span>
+          </div>
+          <span class="host-spatial-member-role">${SPATIAL_LABELS[mode] || 'Full Stereo'}</span>
         </div>
         <div class="host-spatial-chips">${chipsHtml}</div>
       </div>

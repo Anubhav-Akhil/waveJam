@@ -2448,11 +2448,31 @@ test('Mic off, codec changed, and mute broadcast trigger pills; Capture Boost is
 test('Real-Time Spatial / Stereo Split (Party Left/Right Mode) works on Receiver, Host Squad & Native DSP', async () => {
   const fs = require('node:fs');
   const path = require('node:path');
-  const { buildAutoSpatialAssignments, normalizeSpatialMode } = require('../src/types/jam');
+  const { buildAutoSpatialAssignments, detectSpatialPreset, normalizeSpatialMode } = require('../src/types/jam');
 
-  // Helper auto-assignment matrix across 2, 3, and 4 devices
+  // Helper auto-assignment & preset detection matrix across 2, 3, and 4 devices
   expect(normalizeSpatialMode('RIGHT')).toBe('right');
   expect(normalizeSpatialMode('invalid')).toBe('stereo');
+  expect(
+    detectSpatialPreset([
+      { id: 'h', name: 'Host', role: 'host', deviceType: 'android', spatialMode: 'stereo' },
+      { id: 'l1', name: 'Phone A', role: 'listener', deviceType: 'android', spatialMode: 'stereo' },
+    ]),
+  ).toBe('all-stereo');
+  expect(
+    detectSpatialPreset([
+      { id: 'h', name: 'Host', role: 'host', deviceType: 'android', spatialMode: 'left' },
+      { id: 'l1', name: 'Phone A', role: 'listener', deviceType: 'android', spatialMode: 'right' },
+    ]),
+  ).toBe('auto-lr');
+  expect(
+    detectSpatialPreset([
+      { id: 'h', name: 'Host', role: 'host', deviceType: 'android', spatialMode: 'stereo' },
+      { id: 'l1', name: 'Phone A', role: 'listener', deviceType: 'android', spatialMode: 'left' },
+      { id: 'l2', name: 'Phone B', role: 'listener', deviceType: 'android', spatialMode: 'right' },
+      { id: 'l3', name: 'Phone C', role: 'listener', deviceType: 'android', spatialMode: 'sub' },
+    ]),
+  ).toBe('lr-sub');
   expect(
     buildAutoSpatialAssignments(
       [

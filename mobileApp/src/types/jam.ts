@@ -11,12 +11,35 @@ export const SPATIAL_MODE_OPTIONS: ReadonlyArray<{
   id: SpatialMode;
   label: string;
   shortLabel: string;
+  hint: string;
 }> = [
-  { id: 'stereo', label: 'Full Stereo', shortLabel: 'Full' },
-  { id: 'left', label: 'Left (L)', shortLabel: 'L' },
-  { id: 'right', label: 'Right (R)', shortLabel: 'R' },
-  { id: 'sub', label: 'Sub (<160Hz)', shortLabel: 'Sub' },
+  { id: 'stereo', label: 'Full Stereo', shortLabel: 'Stereo', hint: 'Balanced left & right sound on this device' },
+  { id: 'left', label: 'Left (L)', shortLabel: 'Left', hint: 'Left speaker only — place this device on the left' },
+  { id: 'right', label: 'Right (R)', shortLabel: 'Right', hint: 'Right speaker only — place this device on the right' },
+  { id: 'sub', label: 'Bass (Sub)', shortLabel: 'Sub', hint: 'Deep bass only — pair alongside Left & Right devices' },
 ];
+
+export type SpatialPresetId = 'all-stereo' | 'auto-lr' | 'lr-sub' | 'custom';
+
+export function detectSpatialPreset(members: RoomMember[] = []): SpatialPresetId {
+  if (!members.length) return 'all-stereo';
+  const current: Record<string, SpatialMode> = {};
+  let allStereo = true;
+  for (const m of members) {
+    if (!m?.id) continue;
+    const sp = normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode);
+    current[m.id] = sp;
+    if (sp !== 'stereo') allStereo = false;
+  }
+  if (allStereo) return 'all-stereo';
+  if (members.length >= 2) {
+    const lrMap = buildAutoSpatialAssignments(members, false);
+    if (Object.keys(lrMap).every((id) => current[id] === lrMap[id])) return 'auto-lr';
+    const subMap = buildAutoSpatialAssignments(members, true);
+    if (Object.keys(subMap).every((id) => current[id] === subMap[id])) return 'lr-sub';
+  }
+  return 'custom';
+}
 
 export function normalizeSpatialMode(raw?: string | null): SpatialMode {
   const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : 'stereo';
@@ -310,11 +333,11 @@ export const STATUS_EVENTS: Record<
   kicked: { pill: 'Removed', icon: '⛔', msg: 'Removed', sub: 'Receiver removed by host', tone: 'bad' },
   partyOn: { pill: 'Party Mode', icon: '⚡', msg: 'Party Mode ON', sub: 'Beat-synced flashlight strobe & haptic pulse active', tone: 'good', platform: 'Mobile' },
   partyOff: { pill: 'Party Off', icon: '⚡', msg: 'Party Mode OFF', sub: 'Flashlight strobe & haptics stopped', tone: 'neutral', platform: 'Mobile' },
-  spatialLeft: { pill: 'Left (L)', icon: '◀', msg: 'Left Channel (L)', sub: 'Playing Left stereo stem on this speaker', tone: 'good', platform: 'Mobile' },
-  spatialRight: { pill: 'Right (R)', icon: '▶', msg: 'Right Channel (R)', sub: 'Playing Right stereo stem on this speaker', tone: 'good', platform: 'Mobile' },
-  spatialSub: { pill: 'Sub Bass', icon: '🔉', msg: 'Subwoofer (<160Hz)', sub: 'Deep sub-bass crossover active on this speaker', tone: 'good', platform: 'Mobile' },
-  spatialStereo: { pill: 'Full Stereo', icon: '🎧', msg: 'Full Stereo Restored', sub: 'Playing full Left & Right channels', tone: 'neutral', platform: 'Mobile' },
-  spatialSplitApplied: { pill: 'Party Split', icon: '🎛', msg: 'Party Left/Right Active', sub: 'Assigned L/R speaker channels across squad', tone: 'good', platform: 'Mobile' },
+  spatialLeft: { pill: 'Left (L)', icon: '◀', msg: 'Left Speaker Mode', sub: 'Playing Left audio only on this device', tone: 'good', platform: 'Mobile' },
+  spatialRight: { pill: 'Right (R)', icon: '▶', msg: 'Right Speaker Mode', sub: 'Playing Right audio only on this device', tone: 'good', platform: 'Mobile' },
+  spatialSub: { pill: 'Bass (Sub)', icon: '🔉', msg: 'Deep Bass Mode', sub: 'Playing deep sub-bass only on this device', tone: 'good', platform: 'Mobile' },
+  spatialStereo: { pill: 'Full Stereo', icon: '🎧', msg: 'Full Stereo Restored', sub: 'Playing balanced Left & Right audio', tone: 'neutral', platform: 'Mobile' },
+  spatialSplitApplied: { pill: 'Speaker Split', icon: '🎛', msg: 'Stereo Split Active', sub: 'Updated speaker channels across the room', tone: 'good', platform: 'Mobile' },
 };
 
 export type StatusEventKey = keyof typeof STATUS_EVENTS;
