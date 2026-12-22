@@ -406,6 +406,15 @@ export class SyncPlayerEngine {
     this.lowShelf = null;
     this.midPeak = null;
     this.highShelf = null;
+    this.spatialSplitter = null;
+    this.spatialMerger = null;
+    this.gainLL = null;
+    this.gainRL = null;
+    this.gainLR = null;
+    this.gainRR = null;
+    this.spatialDryGain = null;
+    this.spatialSubFilter = null;
+    this.spatialSubGain = null;
     this.limiter = null;
     this.masterGain = null;
     this.muteGain = null;
@@ -414,6 +423,7 @@ export class SyncPlayerEngine {
     this.enabled = false;
     this.muted = false;
     this.p2pTransport = false;
+    this.spatialMode = 'stereo';
     this.volume = 1.4;
     this.masterVolume = 1.0;
     this.targetLatencyMs = 120;
@@ -477,6 +487,21 @@ export class SyncPlayerEngine {
       this.highShelf.frequency.value = 6500;
       this.highShelf.gain.value = this.eq.treble;
 
+      // Real-Time Spatial / Stereo Split Stage (Stereo | Left | Right | Sub <160Hz)
+      this.spatialSplitter = ctx.createChannelSplitter(2);
+      this.spatialMerger = ctx.createChannelMerger(2);
+      this.gainLL = ctx.createGain();
+      this.gainRL = ctx.createGain();
+      this.gainLR = ctx.createGain();
+      this.gainRR = ctx.createGain();
+
+      this.spatialDryGain = ctx.createGain();
+      this.spatialSubFilter = ctx.createBiquadFilter();
+      this.spatialSubFilter.type = 'lowpass';
+      this.spatialSubFilter.frequency.value = 160;
+      this.spatialSubFilter.Q.value = 0.7071;
+      this.spatialSubGain = ctx.createGain();
+
       this.masterGain = ctx.createGain();
       this.masterGain.gain.value = this.volume;
 
@@ -497,7 +522,26 @@ export class SyncPlayerEngine {
       this.lowShelf
         .connect(this.midPeak)
         .connect(this.highShelf)
-        .connect(this.masterGain)
+        .connect(this.spatialSplitter);
+
+      this.spatialSplitter.connect(this.gainLL, 0);
+      this.spatialSplitter.connect(this.gainRL, 1);
+      this.spatialSplitter.connect(this.gainLR, 0);
+      this.spatialSplitter.connect(this.gainRR, 1);
+
+      this.gainLL.connect(this.spatialMerger, 0, 0);
+      this.gainRL.connect(this.spatialMerger, 0, 0);
+      this.gainLR.connect(this.spatialMerger, 0, 1);
+      this.gainRR.connect(this.spatialMerger, 0, 1);
+
+      this.spatialMerger.connect(this.spatialDryGain);
+      this.spatialDryGain.connect(this.masterGain);
+
+      this.spatialMerger.connect(this.spatialSubFilter);
+      this.spatialSubFilter.connect(this.spatialSubGain);
+      this.spatialSubGain.connect(this.masterGain);
+
+      this.masterGain
         .connect(this.limiter)
         .connect(this.analyser)
         .connect(this.muteGain)
@@ -576,6 +620,7 @@ export class SyncPlayerEngine {
     this.enabled = true;
     this._startAutoSyncLoop();
     this._applyGain();
+    this._applySpatialMode(true);
     this._requestWakeLock();
     return this.audioCtx.state;
   }
@@ -614,6 +659,15 @@ export class SyncPlayerEngine {
     }
     this.playNode = null;
     this.scheduledEngine = null;
+    this.spatialSplitter = null;
+    this.spatialMerger = null;
+    this.gainLL = null;
+    this.gainRL = null;
+    this.gainLR = null;
+    this.gainRR = null;
+    this.spatialDryGain = null;
+    this.spatialSubFilter = null;
+    this.spatialSubGain = null;
   }
 
   resetBuffer() {
@@ -710,6 +764,42 @@ export class SyncPlayerEngine {
   setMuted(muted) {
     this.muted = Boolean(muted);
     this._applyGain();
+  }
+
+  setSpatialMode(mode) {
+    const clean = typeof mode === 'string' ? mode.trim().toLowerCase() : 'stereo';
+    const next = clean === 'left' || clean === 'right' || clean === 'sub' ? clean : 'stereo';
+    this.spatialMode = next;
+    this._applySpatialMode(false);
+    return next;
+  }
+
+  _applySpatialMode(immediate = false) {
+    if (!this.audioCtx || !this.gainLL || !this.spatialDryGain || !this.spatialSubGain) return;
+    let ll = 1;
+    let rl = 0;
+    let lr = 0;
+    let rr = 1;
+    let dry = 1;
+    let sub = 0;
+    if (this.spatialMode === 'left') {
+      ll = 1; rl = 0; lr = 1; rr = 0; dry = 1; sub = 0;
+    } else if (this.spatialMode === 'right') {
+      ll = 0; rl = 1; lr = 0; rr = 1; dry = 1; sub = 0;
+    } else if (this.spatialMode === 'sub') {
+      ll = 0.65; rl = 0.65; lr = 0.65; rr = 0.65; dry = 0; sub = 1;
+    }
+    const t = this.audioCtx.currentTime;
+    const setNodeGain = (node, val) => {
+      if (immediate) node.gain.setValueAtTime(val, t);
+      else node.gain.setTargetAtTime(val, t, 0.02);
+    };
+    setNodeGain(this.gainLL, ll);
+    setNodeGain(this.gainRL, rl);
+    setNodeGain(this.gainLR, lr);
+    setNodeGain(this.gainRR, rr);
+    setNodeGain(this.spatialDryGain, dry);
+    setNodeGain(this.spatialSubGain, sub);
   }
 
   setEqPreset(name) {

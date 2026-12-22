@@ -1593,7 +1593,7 @@ test('Rich Offline Playlist Drawer supports duration hydration, Playing Bars, se
 
 test('Notification pills & expandable cards match Light and Dark palettes across all status events and swipe-up close', async () => {
   const keys = Object.keys(STATUS_EVENTS) as Array<keyof typeof STATUS_EVENTS>;
-  expect(keys.length).toBe(33);
+  expect(keys.length).toBe(38);
   keys.forEach((k) => {
     const ev = STATUS_EVENTS[k];
     expect(['good', 'warn', 'bad', 'neutral']).toContain(ev.tone);
@@ -2439,6 +2439,222 @@ test('Mic off, codec changed, and mute broadcast trigger pills; Capture Boost is
     WaveJamNative.setCaptureMuted = origSetCaptureMuted;
     WaveJamNative.copyText = origCopyText;
     WaveJamNative.setInputGain = origSetInputGain;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});
+
+test('Real-Time Spatial / Stereo Split (Party Left/Right Mode) works on Receiver, Host Squad & Native DSP', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { buildAutoSpatialAssignments, normalizeSpatialMode } = require('../src/types/jam');
+
+  // Helper auto-assignment matrix across 2, 3, and 4 devices
+  expect(normalizeSpatialMode('RIGHT')).toBe('right');
+  expect(normalizeSpatialMode('invalid')).toBe('stereo');
+  expect(
+    buildAutoSpatialAssignments(
+      [
+        { id: 'h', name: 'Host', role: 'host', deviceType: 'android' },
+        { id: 'l1', name: 'Phone A', role: 'listener', deviceType: 'android' },
+      ],
+      false,
+    ),
+  ).toEqual({ h: 'left', l1: 'right' });
+
+  expect(
+    buildAutoSpatialAssignments(
+      [
+        { id: 'h', name: 'Host', role: 'host', deviceType: 'android' },
+        { id: 'l1', name: 'Phone A', role: 'listener', deviceType: 'android' },
+        { id: 'l2', name: 'Phone B', role: 'listener', deviceType: 'android' },
+        { id: 'l3', name: 'Phone C', role: 'listener', deviceType: 'android' },
+      ],
+      true,
+    ),
+  ).toEqual({ h: 'stereo', l1: 'left', l2: 'right', l3: 'sub' });
+
+  const prevAvailable = WaveJamNative.isAvailable;
+  const listeners: Record<string, (p: any) => void> = {};
+  const origAddListener = WaveJamNative.addListener;
+  const origConnect = WaveJamNative.connect;
+  const origGetPref = WaveJamNative.getPref;
+  const origSetPref = WaveJamNative.setPref;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const origEnableRecv = WaveJamNative.enableReceiverAudio;
+  const origSetMySpatial = WaveJamNative.setMySpatialMode;
+  const origSetHostMemberSpatial = WaveJamNative.setHostMemberSpatialMode;
+  const origSetHostSpatialBatch = WaveJamNative.setHostSpatialBatch;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.addListener = jest.fn((event, cb) => {
+    listeners[event] = cb;
+    return { remove: () => {} };
+  });
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
+  WaveJamNative.setPref = jest.fn();
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 82,
+    versionName: '1.0.82',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.enableReceiverAudio = jest.fn();
+  WaveJamNative.setMySpatialMode = jest.fn();
+  WaveJamNative.setHostMemberSpatialMode = jest.fn();
+  WaveJamNative.setHostSpatialBatch = jest.fn();
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 1. Receiver flow: local channel selector & Host remote assignment event
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:hello']?.({ clientId: 'r-2' });
+      listeners['wj:room']?.({
+        json: JSON.stringify({
+          type: 'room:joined',
+          role: 'listener',
+          room: {
+            code: 'SPAT1',
+            title: 'Party Split Room',
+            hostId: 'h-1',
+            targetLatencyMs: 80,
+            masterVolume: 1,
+            streamConfig: {
+              active: true,
+              generation: 1,
+              codec: 'adpcm',
+              sampleRate: 48000,
+              channels: 2,
+              sourceType: 'system',
+              nowPlaying: 'Stereo Track',
+            },
+            members: [
+              { id: 'h-1', name: 'Host', role: 'host', deviceType: 'android', spatialMode: 'stereo' },
+              { id: 'r-2', name: 'Receiver', role: 'listener', deviceType: 'android', spatialMode: 'stereo' },
+            ],
+          },
+        }),
+      });
+    });
+
+    const tapAudioBtn = tree!.root.findAll((n) => n.props?.children === 'Tap to Start Synced Audio')[0];
+    let tapBtn: any = tapAudioBtn;
+    while (tapBtn && typeof tapBtn.props?.onPress !== 'function') tapBtn = tapBtn.parent;
+    await ReactTestRenderer.act(async () => {
+      tapBtn.props.onPress();
+    });
+
+    expect(tree!.root.findByProps({ testID: 'receiver-spatial-box' })).toBeDefined();
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'receiver-spatial-btn-left' }).props.onPress();
+    });
+    expect(WaveJamNative.setMySpatialMode).toHaveBeenCalledWith('left');
+    expect(tree!.root.findByProps({ testID: 'receiver-spatial-value' }).props.children).toBe('Left (L)');
+    expect(
+      tree!.root.findByProps({ testID: 'toast-pill-popup' }).findAll((n) => n.props?.children === 'Left (L)').length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Host switches receiver to Right via wj:spatial
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:spatial']?.({
+        json: JSON.stringify({
+          type: 'room:spatial-split',
+          targetId: 'r-2',
+          spatialMode: 'right',
+          assignments: { 'r-2': 'right' },
+          byHost: true,
+        }),
+        mySpatialMode: 'right',
+        updatedMe: true,
+        byHost: true,
+        preset: '',
+      });
+    });
+    expect(tree!.root.findByProps({ testID: 'receiver-spatial-value' }).props.children).toBe('Right (R)');
+    expect(
+      tree!.root.findByProps({ testID: 'toast-pill-popup' }).findAll((n) => n.props?.children === 'Right (R)').length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // 2. Host Squad flow: Auto L/R split & per-device Sub assignment
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:hello']?.({ clientId: 'h-1' });
+      listeners['wj:room']?.({
+        json: JSON.stringify({
+          type: 'room:joined',
+          role: 'host',
+          room: {
+            code: 'HOSTSP',
+            title: 'Host Split Jam',
+            hostId: 'h-1',
+            targetLatencyMs: 0,
+            masterVolume: 1,
+            streamConfig: { active: true, generation: 1, codec: 'adpcm', sampleRate: 48000, channels: 2, sourceType: 'file', nowPlaying: 'Track' },
+            members: [
+              { id: 'h-1', name: 'Anubhav', role: 'host', deviceType: 'android', spatialMode: 'stereo' },
+              { id: 'p-2', name: 'Phone L', role: 'listener', deviceType: 'android', spatialMode: 'stereo' },
+              { id: 'p-3', name: 'Phone R', role: 'listener', deviceType: 'android', spatialMode: 'stereo' },
+            ],
+          },
+        }),
+      });
+    });
+
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'room-tab-squad' }).props.onPress();
+    });
+    expect(tree!.root.findByProps({ testID: 'host-spatial-deck' })).toBeDefined();
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'host-spatial-auto-btn' }).props.onPress();
+    });
+    expect(WaveJamNative.setHostSpatialBatch).toHaveBeenCalledWith(
+      { 'h-1': 'stereo', 'p-2': 'left', 'p-3': 'right' },
+      'auto-lr',
+    );
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'host-member-spatial-p-3-sub' }).props.onPress();
+    });
+    expect(WaveJamNative.setHostMemberSpatialMode).toHaveBeenCalledWith('p-3', 'sub');
+
+    // 3. Verify Kotlin Native DSP & LocalServer & Coordinator spatial wiring
+    const rootDir = fs.existsSync(path.resolve('android/app/src/main/java/com/wavejammobile'))
+      ? path.resolve('.')
+      : path.resolve('mobileApp');
+    const androidDir = path.join(rootDir, 'android/app/src/main/java/com/wavejammobile');
+    const engineKt = fs.readFileSync(path.join(androidDir, 'WaveJamPlayerEngine.kt'), 'utf8');
+    const coordKt = fs.readFileSync(path.join(androidDir, 'WaveJamCoordinator.kt'), 'utf8');
+    const serverKt = fs.readFileSync(path.join(androidDir, 'WaveJamLocalServer.kt'), 'utf8');
+    expect(engineKt).toContain('var spatialMode: String = "stereo"');
+    expect(engineKt).toContain('fun configureLowPass(fs: Double, f0: Double, q: Double = 0.70710678)');
+    expect(engineKt).toContain('subLowPass.configureLowPass(fs, 160.0, 0.70710678)');
+    expect(coordKt).toContain('"room:spatial-split"');
+    expect(coordKt).toContain('fun setHostMemberSpatialMode');
+    expect(coordKt).toContain('fun setHostSpatialBatch');
+    expect(coordKt).toContain('fun setMySpatialMode');
+    expect(serverKt).toContain('"host:spatial-split"');
+    expect(serverKt).toContain('"client:spatial-mode"');
+    expect(serverKt).toContain('.put("spatialMode", m.spatialMode)');
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.setPref = origSetPref;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
+    WaveJamNative.enableReceiverAudio = origEnableRecv;
+    WaveJamNative.setMySpatialMode = origSetMySpatial;
+    WaveJamNative.setHostMemberSpatialMode = origSetHostMemberSpatial;
+    WaveJamNative.setHostSpatialBatch = origSetHostSpatialBatch;
     await ReactTestRenderer.act(async () => {
       tree?.unmount();
     });

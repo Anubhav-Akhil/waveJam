@@ -133,6 +133,18 @@ export const WaveJamNative = {
     NativeBridge?.setHostMasterVolume(vol);
   },
 
+  setHostMemberSpatialMode(targetId: string, mode: string) {
+    NativeBridge?.setHostMemberSpatialMode?.(targetId, mode);
+  },
+
+  setHostSpatialBatch(assignments: Record<string, string>, preset = '') {
+    NativeBridge?.setHostSpatialBatch?.(assignments, preset);
+  },
+
+  setMySpatialMode(mode: string) {
+    NativeBridge?.setMySpatialMode?.(mode);
+  },
+
   enableReceiverAudio() {
     NativeBridge?.enableReceiverAudio();
   },

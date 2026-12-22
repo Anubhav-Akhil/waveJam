@@ -472,6 +472,30 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   }
 
   @ReactMethod
+  fun setHostMemberSpatialMode(targetId: String, mode: String) {
+    coordinator.setHostMemberSpatialMode(targetId, mode)
+  }
+
+  @ReactMethod
+  fun setHostSpatialBatch(assignmentsMap: ReadableMap, preset: String) {
+    val map = LinkedHashMap<String, String>()
+    val iter = assignmentsMap.keySetIterator()
+    while (iter.hasNextKey()) {
+      val key = iter.nextKey()
+      val valStr = assignmentsMap.getString(key)
+      if (valStr != null) {
+        map[key] = valStr
+      }
+    }
+    coordinator.setHostSpatialBatch(map, preset)
+  }
+
+  @ReactMethod
+  fun setMySpatialMode(mode: String) {
+    coordinator.setMySpatialMode(mode)
+  }
+
+  @ReactMethod
   fun setAutoSync(enabled: Boolean, asHost: Boolean) {
     coordinator.setAutoSync(enabled, asHost)
   }

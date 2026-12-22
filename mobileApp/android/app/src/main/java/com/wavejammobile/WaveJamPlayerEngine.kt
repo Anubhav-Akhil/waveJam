@@ -82,6 +82,8 @@ class WaveJamPlayerEngine(
   @Volatile var volume: Float = 1.4f
   @Volatile var masterVolume: Float = 1.0f
   @Volatile var muted: Boolean = false
+  @Volatile var spatialMode: String = "stereo"
+    private set
 
   @Volatile var latestStatus: String = "waiting"
   @Volatile var latestSyncErrorMs: Double = 0.0
@@ -137,6 +139,14 @@ class WaveJamPlayerEngine(
   private val lowShelf = BiquadFilter()
   private val midPeak = BiquadFilter()
   private val highShelf = BiquadFilter()
+  private val subLowPass = BiquadFilter()
+  private var subLpfConfiguredRate: Int = 0
+  private var smoothLL: Float = 1f
+  private var smoothRL: Float = 0f
+  private var smoothLR: Float = 0f
+  private var smoothRR: Float = 1f
+  private var smoothSub: Float = 0f
+  private val dspTelemetryFloat = FloatArray(1024)
 
   private var lastOutL = 0f
   private var lastOutR = 0f
@@ -340,6 +350,13 @@ class WaveJamPlayerEngine(
     eqMidDb = mid.coerceIn(-12f, 12f)
     eqTrebleDb = treble.coerceIn(-12f, 12f)
     eqDirty = true
+  }
+
+  fun setSpatialMode(mode: String?): String {
+    val lowered = mode?.trim()?.lowercase()
+    val clean = if (lowered == "left" || lowered == "right" || lowered == "sub") lowered else "stereo"
+    spatialMode = clean
+    return clean
   }
 
   fun pushPacketBytes(bytes: ByteArray) {
@@ -567,16 +584,53 @@ class WaveJamPlayerEngine(
     outPcm: ShortArray,
     blockFrames: Int,
   ): Float {
-    if (eqDirty) {
+    if (eqDirty || subLpfConfiguredRate != trackSampleRate) {
       val fs = trackSampleRate.toDouble()
       lowShelf.configureLowShelf(fs, 110.0, eqBassDb.toDouble())
       midPeak.configurePeak(fs, 1000.0, 1.0, eqMidDb.toDouble())
       highShelf.configureHighShelf(fs, 5500.0, eqTrebleDb.toDouble())
+      if (subLpfConfiguredRate != trackSampleRate) {
+        subLowPass.configureLowPass(fs, 160.0, 0.70710678)
+        subLowPass.reset()
+        subLpfConfiguredRate = trackSampleRate
+      }
       eqDirty = false
     }
-    val effGain = if (muted) 0f else volume * masterVolume
+    val rawGain = volume * masterVolume
+    val effGain = if (muted) 0f else rawGain
+    val mode = spatialMode
+    val tLL: Float
+    val tRL: Float
+    val tLR: Float
+    val tRR: Float
+    val tSub: Float
+    when (mode) {
+      "left" -> {
+        tLL = 1f; tRL = 0f; tLR = 1f; tRR = 0f; tSub = 0f
+      }
+      "right" -> {
+        tLL = 0f; tRL = 1f; tLR = 0f; tRR = 1f; tSub = 0f
+      }
+      "sub" -> {
+        tLL = 0f; tRL = 0f; tLR = 0f; tRR = 0f; tSub = 1f
+      }
+      else -> {
+        tLL = 1f; tRL = 0f; tLR = 0f; tRR = 1f; tSub = 0f
+      }
+    }
+    if (tSub > 0f && smoothSub <= 0.0005f) {
+      subLowPass.reset()
+    }
+    val ramp = 0.0022f
+    val invEffGain = if (effGain > 0.05f) 1f / effGain else 0f
     var blockPeak = 0f
     for (i in 0 until blockFrames) {
+      smoothLL += (tLL - smoothLL) * ramp
+      smoothRL += (tRL - smoothRL) * ramp
+      smoothLR += (tLR - smoothLR) * ramp
+      smoothRR += (tRR - smoothRR) * ramp
+      smoothSub += (tSub - smoothSub) * ramp
+
       var l = floatL[i] * effGain
       var r = floatR[i] * effGain
       if (eqBassDb != 0f) {
@@ -591,30 +645,49 @@ class WaveJamPlayerEngine(
         l = highShelf.processL(l)
         r = highShelf.processR(r)
       }
+      val subSample = if (tSub > 0f || smoothSub > 0.0005f) {
+        subLowPass.processL(((l + r) * 0.5f) * 1.38f)
+      } else {
+        0f
+      }
+      var mixL = l * smoothLL + r * smoothRL + subSample * smoothSub
+      var mixR = l * smoothLR + r * smoothRR + subSample * smoothSub
+
       // Smooth soft-knee limiter prevents hard-clipping creaks at >100% boost while preserving exact unity below 0.88
-      l = softClipDsp(l)
-      r = softClipDsp(r)
-      val al = abs(l)
-      val ar = abs(r)
+      mixL = softClipDsp(mixL)
+      mixR = softClipDsp(mixR)
+      val al = abs(mixL)
+      val ar = abs(mixR)
       if (al > blockPeak) blockPeak = al
       if (ar > blockPeak) blockPeak = ar
 
-      outPcm[i * 2] = (if (l < 0f) l * 32768f else l * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
-      outPcm[i * 2 + 1] = (if (r < 0f) r * 32768f else r * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+      if (i < dspTelemetryFloat.size) {
+        dspTelemetryFloat[i] = if (invEffGain > 0f) {
+          ((mixL + mixR) * 0.5f * invEffGain).coerceIn(-1.5f, 1.5f)
+        } else {
+          val uL = floatL[i] * smoothLL + floatR[i] * smoothRL + floatL[i] * smoothSub
+          val uR = floatL[i] * smoothLR + floatR[i] * smoothRR + floatR[i] * smoothSub
+          ((uL + uR) * 0.5f).coerceIn(-1.5f, 1.5f)
+        }
+      }
+
+      outPcm[i * 2] = (if (mixL < 0f) mixL * 32768f else mixL * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+      outPcm[i * 2 + 1] = (if (mixR < 0f) mixR * 32768f else mixR * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
     }
     return blockPeak
   }
 
   private fun emitTelemetryTick(floatL: FloatArray, blockFrames: Int, blockPeak: Float) {
+    val signal = if (blockFrames <= dspTelemetryFloat.size) dspTelemetryFloat else floatL
     val coord = WaveJamCoordinator.shared
     if (coord != null && coord.partyController.isEnabled()) {
-      coord.partyController.processFloat(floatL, blockFrames, trackSampleRate, muted)
+      coord.partyController.processFloat(signal, blockFrames, trackSampleRate, muted)
     }
     if (coord != null && !coord.isUiForeground) return
     val nowWall = System.currentTimeMillis()
     if (nowWall - lastLevelsReportMs >= 75L) {
       lastLevelsReportMs = nowWall
-      computeSpectrumAndEmit(floatL, blockFrames, blockPeak)
+      computeSpectrumAndEmit(signal, blockFrames, blockPeak)
     }
     if (nowWall - lastStatsReportMs >= 400L) {
       lastStatsReportMs = nowWall
@@ -1618,6 +1691,24 @@ class WaveJamPlayerEngine(
       b2 = (1.0 - alpha * a) / a0
       a1 = (-2.0 * cosW) / a0
       a2 = (1.0 - alpha / a) / a0
+    }
+
+    fun configureLowPass(fs: Double, f0: Double, q: Double = 0.70710678) {
+      val w0 = 2.0 * PI * f0 / fs
+      val cosW = cos(w0)
+      val sinW = sin(w0)
+      val alpha = sinW / (2.0 * q)
+      val a0 = 1.0 + alpha
+      b0 = ((1.0 - cosW) / 2.0) / a0
+      b1 = (1.0 - cosW) / a0
+      b2 = ((1.0 - cosW) / 2.0) / a0
+      a1 = (-2.0 * cosW) / a0
+      a2 = (1.0 - alpha) / a0
+    }
+
+    fun reset() {
+      x1L = 0.0; x2L = 0.0; y1L = 0.0; y2L = 0.0
+      x1R = 0.0; x2R = 0.0; y1R = 0.0; y2R = 0.0
     }
 
     fun processL(x: Float): Float {

@@ -304,6 +304,7 @@ export function createWaveJamRelayCore(ctx, env, options = {}) {
           name: meta.name,
           deviceType: meta.deviceType,
           role: meta.role,
+          spatialMode: meta.spatialMode || 'stereo',
           stats: meta.stats,
         });
       } catch {

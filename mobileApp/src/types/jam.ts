@@ -5,6 +5,53 @@ export type RoomDeckTab = 'studio' | 'squad' | 'vibes';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type VizMode = 'bars' | 'wave';
 export type PartyPattern = 'beat' | 'drop' | 'pulse';
+export type SpatialMode = 'stereo' | 'left' | 'right' | 'sub';
+
+export const SPATIAL_MODE_OPTIONS: ReadonlyArray<{
+  id: SpatialMode;
+  label: string;
+  shortLabel: string;
+}> = [
+  { id: 'stereo', label: 'Full Stereo', shortLabel: 'Full' },
+  { id: 'left', label: 'Left (L)', shortLabel: 'L' },
+  { id: 'right', label: 'Right (R)', shortLabel: 'R' },
+  { id: 'sub', label: 'Sub (<160Hz)', shortLabel: 'Sub' },
+];
+
+export function normalizeSpatialMode(raw?: string | null): SpatialMode {
+  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : 'stereo';
+  if (clean === 'left' || clean === 'right' || clean === 'sub') return clean;
+  return 'stereo';
+}
+
+export function buildAutoSpatialAssignments(
+  members: RoomMember[] = [],
+  includeSub = false,
+): Record<string, SpatialMode> {
+  const listeners = members.filter((m) => m && m.role !== 'host');
+  const host = members.find((m) => m && m.role === 'host');
+  const assignments: Record<string, SpatialMode> = {};
+  if (listeners.length === 0) {
+    if (host?.id) assignments[host.id] = 'stereo';
+    return assignments;
+  }
+  if (listeners.length === 1) {
+    if (host?.id) assignments[host.id] = 'left';
+    assignments[listeners[0].id] = 'right';
+    return assignments;
+  }
+  if (host?.id) {
+    assignments[host.id] = includeSub && listeners.length === 2 ? 'sub' : 'stereo';
+  }
+  listeners.forEach((m, idx) => {
+    if (includeSub && listeners.length >= 3 && idx === 2) {
+      assignments[m.id] = 'sub';
+    } else {
+      assignments[m.id] = idx % 2 === 0 ? 'left' : 'right';
+    }
+  });
+  return assignments;
+}
 
 export interface PartyConfig {
   enabled: boolean;
@@ -70,6 +117,7 @@ export interface MemberStats {
   status?: string;
   autoSync?: boolean;
   resyncCount?: number;
+  spatialMode?: SpatialMode;
 }
 
 export interface RoomMember {
@@ -77,6 +125,7 @@ export interface RoomMember {
   name: string;
   role: Role;
   deviceType: string;
+  spatialMode?: SpatialMode;
   stats?: MemberStats;
 }
 
@@ -220,7 +269,12 @@ export const STATUS_EVENTS: Record<
   | 'hostchanged'
   | 'copied'
   | 'partyOn'
-  | 'partyOff',
+  | 'partyOff'
+  | 'spatialLeft'
+  | 'spatialRight'
+  | 'spatialSub'
+  | 'spatialStereo'
+  | 'spatialSplitApplied',
   StatusEventDef
 > = {
   created: { pill: 'Room live', icon: '✚', msg: 'Room live', sub: 'Host created a jam room', tone: 'good' },
@@ -256,6 +310,11 @@ export const STATUS_EVENTS: Record<
   kicked: { pill: 'Removed', icon: '⛔', msg: 'Removed', sub: 'Receiver removed by host', tone: 'bad' },
   partyOn: { pill: 'Party Mode', icon: '⚡', msg: 'Party Mode ON', sub: 'Beat-synced flashlight strobe & haptic pulse active', tone: 'good', platform: 'Mobile' },
   partyOff: { pill: 'Party Off', icon: '⚡', msg: 'Party Mode OFF', sub: 'Flashlight strobe & haptics stopped', tone: 'neutral', platform: 'Mobile' },
+  spatialLeft: { pill: 'Left (L)', icon: '◀', msg: 'Left Channel (L)', sub: 'Playing Left stereo stem on this speaker', tone: 'good', platform: 'Mobile' },
+  spatialRight: { pill: 'Right (R)', icon: '▶', msg: 'Right Channel (R)', sub: 'Playing Right stereo stem on this speaker', tone: 'good', platform: 'Mobile' },
+  spatialSub: { pill: 'Sub Bass', icon: '🔉', msg: 'Subwoofer (<160Hz)', sub: 'Deep sub-bass crossover active on this speaker', tone: 'good', platform: 'Mobile' },
+  spatialStereo: { pill: 'Full Stereo', icon: '🎧', msg: 'Full Stereo Restored', sub: 'Playing full Left & Right channels', tone: 'neutral', platform: 'Mobile' },
+  spatialSplitApplied: { pill: 'Party Split', icon: '🎛', msg: 'Party Left/Right Active', sub: 'Assigned L/R speaker channels across squad', tone: 'good', platform: 'Mobile' },
 };
 
 export type StatusEventKey = keyof typeof STATUS_EVENTS;

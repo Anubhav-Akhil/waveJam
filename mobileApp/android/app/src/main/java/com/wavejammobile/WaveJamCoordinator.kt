@@ -1069,6 +1069,7 @@ class WaveJamCoordinator(
           roomAutoSync = room.optBoolean("autoSync", true)
           player.autoSyncEnabled = roomAutoSync
           player.masterVolume = room.optDouble("masterVolume", 1.0).toFloat()
+          syncPlayerSpatialFromRoom(room)
           val sc = room.optJSONObject("streamConfig")
           if (sc != null) {
             player.offlineSourceType = sc.optString("sourceType", "system")
@@ -1111,6 +1112,7 @@ class WaveJamCoordinator(
           roomAutoSync = room.optBoolean("autoSync", roomAutoSync)
           player.autoSyncEnabled = roomAutoSync
           player.masterVolume = room.optDouble("masterVolume", 1.0).toFloat()
+          syncPlayerSpatialFromRoom(room)
           val sc = room.optJSONObject("streamConfig")
           if (sc != null) {
             player.offlineSourceType = sc.optString("sourceType", player.offlineSourceType)
@@ -1134,6 +1136,7 @@ class WaveJamCoordinator(
         stopOfflineUdpTransport()
         resetP2pState()
         player.disable()
+        player.setSpatialMode("stereo")
         partyController.silence()
         stopCaptureService(keepRoomAlive = false)
         releaseRoomKeepAlive()
@@ -1148,6 +1151,7 @@ class WaveJamCoordinator(
         stopOfflineUdpTransport()
         resetP2pState()
         player.disable()
+        player.setSpatialMode("stereo")
         partyController.silence()
         stopCaptureService(keepRoomAlive = false)
         releaseRoomKeepAlive()
@@ -1199,6 +1203,23 @@ class WaveJamCoordinator(
         player.masterVolume = msg.optDouble("masterVolume", 1.0).toFloat()
         emitEvent("wj:room", mapOf("json" to rawText))
       }
+      "room:spatial-split" -> {
+        val myId = clientId ?: ""
+        val assignments = msg.optJSONObject("assignments")
+        val nextForMe = when {
+          myId.isNotEmpty() && assignments != null && assignments.has(myId) -> assignments.optString(myId, "stereo")
+          myId.isNotEmpty() && msg.optString("targetId", "") == myId -> msg.optString("spatialMode", "stereo")
+          else -> null
+        }
+        val effectiveMode = if (nextForMe != null) player.setSpatialMode(nextForMe) else player.spatialMode
+        emitEvent("wj:spatial", mapOf(
+          "json" to rawText,
+          "mySpatialMode" to effectiveMode,
+          "updatedMe" to (nextForMe != null),
+          "byHost" to msg.optBoolean("byHost", false),
+          "preset" to msg.optString("preset", ""),
+        ))
+      }
       "room:auto-sync" -> {
         val enabled = msg.optBoolean("autoSync", true)
         roomAutoSync = enabled
@@ -1248,6 +1269,66 @@ class WaveJamCoordinator(
     if (rtt >= 220.0) return "adpcm-low"
     if (isOnline || rtt >= 110.0) return "adpcm-eco"
     return "adpcm"
+  }
+
+  private fun syncPlayerSpatialFromRoom(room: JSONObject) {
+    val myId = clientId ?: return
+    val members = room.optJSONArray("members") ?: return
+    for (i in 0 until members.length()) {
+      val m = members.optJSONObject(i) ?: continue
+      if (m.optString("id", "") == myId) {
+        val mode = m.optString("spatialMode", m.optJSONObject("stats")?.optString("spatialMode", "stereo") ?: "stereo")
+        player.setSpatialMode(mode)
+        return
+      }
+    }
+  }
+
+  fun setHostMemberSpatialMode(targetId: String, mode: String) {
+    val sanitized = when (mode.trim().lowercase()) {
+      "left", "right", "sub" -> mode.trim().lowercase()
+      else -> "stereo"
+    }
+    if (targetId == clientId) {
+      player.setSpatialMode(sanitized)
+    }
+    sendJson(
+      JSONObject()
+        .put("type", "host:spatial-split")
+        .put("targetId", targetId)
+        .put("spatialMode", sanitized)
+    )
+  }
+
+  fun setHostSpatialBatch(assignments: Map<String, String>, preset: String = "") {
+    if (assignments.isEmpty()) return
+    val obj = JSONObject()
+    val myId = clientId ?: ""
+    for ((memberId, rawMode) in assignments) {
+      val sanitized = when (rawMode.trim().lowercase()) {
+        "left", "right", "sub" -> rawMode.trim().lowercase()
+        else -> "stereo"
+      }
+      obj.put(memberId, sanitized)
+      if (myId.isNotEmpty() && memberId == myId) {
+        player.setSpatialMode(sanitized)
+      }
+    }
+    sendJson(
+      JSONObject()
+        .put("type", "host:spatial-split")
+        .put("assignments", obj)
+        .put("preset", preset)
+    )
+  }
+
+  fun setMySpatialMode(mode: String) {
+    val normalized = player.setSpatialMode(mode)
+    sendJson(
+      JSONObject()
+        .put("type", "client:spatial-mode")
+        .put("spatialMode", normalized)
+    )
   }
 
   fun setAutoSync(enabled: Boolean, asHost: Boolean) {

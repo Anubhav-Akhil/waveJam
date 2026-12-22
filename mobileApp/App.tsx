@@ -54,6 +54,7 @@ import {
 } from './src/native/WaveJamNative';
 import {
   AppUpdateInfo,
+  buildAutoSpatialAssignments,
   ChatEntry,
   CODEC_OPTIONS,
   DARK_COLORS,
@@ -63,6 +64,7 @@ import {
   LIGHT_COLORS,
   LobbyTab,
   NetworkMode,
+  normalizeSpatialMode,
   NotificationTone,
   OFFLINE_CODEC_OPTIONS,
   OFFLINE_LATENCY_OPTIONS,
@@ -74,6 +76,8 @@ import {
   QUICK_EMOJIS,
   RoomDeckTab,
   RoomState,
+  SPATIAL_MODE_OPTIONS,
+  SpatialMode,
   STATUS_EVENTS,
   StatusEventKey,
   ThemeMode,
@@ -358,6 +362,8 @@ function WaveJamApp({
   const [eqBass, setEqBass] = useState(0);
   const [eqMid, setEqMid] = useState(0);
   const [eqTreble, setEqTreble] = useState(0);
+  const [spatialMode, setSpatialMode] = useState<SpatialMode>('stereo');
+  const mySpatialModeRef = useRef<SpatialMode>('stereo');
   const [telemetry, setTelemetry] = useState({
     status: 'waiting',
     syncErrorMs: 0,
@@ -1172,6 +1178,10 @@ function WaveJamApp({
               if (typeof msg.room.autoSync === 'boolean') {
                 setAutoSyncEnabled(msg.room.autoSync);
               }
+              const joinedMe = msg.room.members?.find((m: any) => m.id === clientIdRef.current);
+              const joinedSpatial = normalizeSpatialMode(joinedMe?.spatialMode || joinedMe?.stats?.spatialMode);
+              mySpatialModeRef.current = joinedSpatial;
+              setSpatialMode(joinedSpatial);
               desiredRef.current = {
                 role: joinedRole,
                 code: msg.room.code,
@@ -1192,6 +1202,12 @@ function WaveJamApp({
             setRoomLatency(msg.room.targetLatencyMs ?? (msg.room.offline || netModeRef.current === 'offline' ? 0 : 120));
             setMasterVol(msg.room.masterVolume ?? 1.0);
             prevMasterVolRef.current = msg.room.masterVolume ?? 1.0;
+            const stateMe = msg.room.members?.find((m: any) => m.id === clientIdRef.current);
+            if (stateMe) {
+              const nextSpatial = normalizeSpatialMode(stateMe.spatialMode || stateMe.stats?.spatialMode);
+              mySpatialModeRef.current = nextSpatial;
+              setSpatialMode(nextSpatial);
+            }
           } else if (msg.type === 'room:left') {
             WaveJamNative.setPref('wavejam_active_session', '');
             cleanupRoomLocal();
@@ -1272,6 +1288,50 @@ function WaveJamApp({
           }
         } catch {
           // ignore malformed payload
+        }
+      }),
+      WaveJamNative.addListener('wj:spatial', (p) => {
+        try {
+          const parsed = p?.json ? JSON.parse(p.json) : null;
+          const assignments: Record<string, string> | null =
+            parsed?.assignments && typeof parsed.assignments === 'object' ? parsed.assignments : null;
+          if (assignments) {
+            setRoom((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    members: prev.members.map((m) =>
+                      assignments[m.id]
+                        ? { ...m, spatialMode: normalizeSpatialMode(assignments[m.id]) }
+                        : m
+                    ),
+                  }
+                : prev
+            );
+          }
+          if (p?.updatedMe) {
+            const nextSp = normalizeSpatialMode(p.mySpatialMode);
+            const prevSp = mySpatialModeRef.current;
+            mySpatialModeRef.current = nextSp;
+            setSpatialMode(nextSp);
+            const isHostCur = roomRef.current?.hostId === clientIdRef.current;
+            if (prevSp !== nextSp && (!isHostCur || p?.byHost === false || hostFileSpeakerRef.current)) {
+              const evtKey: StatusEventKey =
+                nextSp === 'left'
+                  ? 'spatialLeft'
+                  : nextSp === 'right'
+                    ? 'spatialRight'
+                    : nextSp === 'sub'
+                      ? 'spatialSub'
+                      : 'spatialStereo';
+              showStatusEvent(evtKey);
+            }
+          }
+          if (roomRef.current?.hostId === clientIdRef.current && p?.byHost && p?.preset && p.preset !== 'reset') {
+            showStatusEvent('spatialSplitApplied');
+          }
+        } catch {
+          // ignore malformed spatial event
         }
       }),
       WaveJamNative.addListener('wj:disbanded', (p) => {
@@ -1720,6 +1780,8 @@ function WaveJamApp({
     setAutoSyncEnabled(true);
     setTrimMs(0);
     WaveJamNative.setDeviceTrim(0);
+    mySpatialModeRef.current = 'stereo';
+    setSpatialMode('stereo');
     const offParty: PartyConfig = { ...partyConfigRef.current, enabled: false };
     partyConfigRef.current = offParty;
     setPartyConfig(offParty);
@@ -2371,6 +2433,107 @@ function WaveJamApp({
     });
     setEqPreset(matched ?? 'custom');
     WaveJamNative.setEq(bass, mid, treble);
+  };
+
+  const applyMySpatialMode = (nextMode: SpatialMode) => {
+    const clean = normalizeSpatialMode(nextMode);
+    const changed = mySpatialModeRef.current !== clean;
+    mySpatialModeRef.current = clean;
+    setSpatialMode(clean);
+    WaveJamNative.setMySpatialMode(clean);
+    setRoom((prev) =>
+      prev
+        ? {
+            ...prev,
+            members: prev.members.map((m) => (m.id === clientId ? { ...m, spatialMode: clean } : m)),
+          }
+        : prev
+    );
+    if (changed) {
+      const evtKey: StatusEventKey =
+        clean === 'left'
+          ? 'spatialLeft'
+          : clean === 'right'
+            ? 'spatialRight'
+            : clean === 'sub'
+              ? 'spatialSub'
+              : 'spatialStereo';
+      showStatusEvent(evtKey);
+    }
+  };
+
+  const assignMemberSpatialMode = (targetId: string, nextMode: SpatialMode) => {
+    const clean = normalizeSpatialMode(nextMode);
+    WaveJamNative.setHostMemberSpatialMode(targetId, clean);
+    setRoom((prev) =>
+      prev
+        ? {
+            ...prev,
+            members: prev.members.map((m) => (m.id === targetId ? { ...m, spatialMode: clean } : m)),
+          }
+        : prev
+    );
+    if (targetId === clientId) {
+      const changed = mySpatialModeRef.current !== clean;
+      mySpatialModeRef.current = clean;
+      setSpatialMode(clean);
+      if (changed && hostFileSpeaker) {
+        const evtKey: StatusEventKey =
+          clean === 'left'
+            ? 'spatialLeft'
+            : clean === 'right'
+              ? 'spatialRight'
+              : clean === 'sub'
+                ? 'spatialSub'
+                : 'spatialStereo';
+        showStatusEvent(evtKey);
+      }
+    }
+  };
+
+  const applyHostSpatialPreset = (includeSub: boolean) => {
+    if (!room || role !== 'host') return;
+    if (room.members.length < 2) {
+      showToast('Connect at least 2 devices to split Left & Right speakers.', 'info');
+      return;
+    }
+    const assignments = buildAutoSpatialAssignments(room.members, includeSub);
+    WaveJamNative.setHostSpatialBatch(assignments, includeSub ? 'lr-sub' : 'auto-lr');
+    setRoom((prev) =>
+      prev
+        ? {
+            ...prev,
+            members: prev.members.map((m) =>
+              assignments[m.id] ? { ...m, spatialMode: assignments[m.id] } : m
+            ),
+          }
+        : prev
+    );
+    if (assignments[clientId]) {
+      mySpatialModeRef.current = assignments[clientId];
+      setSpatialMode(assignments[clientId]);
+    }
+    showStatusEvent('spatialSplitApplied');
+  };
+
+  const resetHostSpatialSplit = () => {
+    if (!room || role !== 'host') return;
+    const assignments: Record<string, SpatialMode> = {};
+    for (const m of room.members) {
+      assignments[m.id] = 'stereo';
+    }
+    WaveJamNative.setHostSpatialBatch(assignments, 'reset');
+    setRoom((prev) =>
+      prev
+        ? {
+            ...prev,
+            members: prev.members.map((m) => ({ ...m, spatialMode: 'stereo' })),
+          }
+        : prev
+    );
+    mySpatialModeRef.current = 'stereo';
+    setSpatialMode('stereo');
+    showStatusEvent('spatialStereo');
   };
 
   const applyThemeMode = (nextMode: ThemeMode) => {
@@ -4341,6 +4504,46 @@ function WaveJamApp({
                       theme={theme}
                       trackColor={sliderTrackTint}
                     />
+
+                    <View style={styles.subBox} testID="receiver-spatial-box">
+                      <View style={styles.sliderHead}>
+                        <Text style={styles.sliderLabel}>Speaker Channel (Party L/R)</Text>
+                        <Text style={styles.monoSm} testID="receiver-spatial-value">
+                          {SPATIAL_MODE_OPTIONS.find((o) => o.id === spatialMode)?.label || 'Full Stereo'}
+                        </Text>
+                      </View>
+                      <View style={styles.spatialChipRow}>
+                        {SPATIAL_MODE_OPTIONS.map((opt) => {
+                          const active = spatialMode === opt.id;
+                          const pillBg =
+                            !active
+                              ? undefined
+                              : opt.id === 'left'
+                                ? { backgroundColor: '#2563eb', borderColor: '#2563eb' }
+                                : opt.id === 'right'
+                                  ? { backgroundColor: '#ea580c', borderColor: '#ea580c' }
+                                  : styles.chipBtnActive;
+                          return (
+                            <Pressable
+                              key={opt.id}
+                              testID={`receiver-spatial-btn-${opt.id}`}
+                              style={[styles.chipBtn, styles.spatialChipBtn, pillBg]}
+                              onPress={() => applyMySpatialMode(opt.id)}
+                            >
+                              <Text
+                                style={[
+                                  styles.chipText,
+                                  active && styles.chipTextActive,
+                                  active && (opt.id === 'left' || opt.id === 'right') && { color: '#ffffff' },
+                                ]}
+                              >
+                                {opt.label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
                   </View>
                 )}
               </View>
@@ -4406,17 +4609,41 @@ function WaveJamApp({
                         !isMHost &&
                         m.stats?.status === 'synced' &&
                         (typeof errVal !== 'number' || Math.abs(errVal) <= 6.0);
+                      const mSpatial = normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode);
+                      const spatialBadgeLabel =
+                        mSpatial === 'left' ? 'L' : mSpatial === 'right' ? 'R' : mSpatial === 'sub' ? 'SUB' : '';
                       return (
                         <View key={m.id} style={styles.squadItem}>
-                          <View
-                            style={[
-                              styles.squadAvatar,
-                              isMHost && styles.squadAvatarHost,
-                              isMemberLocked && { borderColor: theme.green, borderWidth: 1.6 },
-                              isMemberDrifting && { borderColor: theme.amber, borderWidth: 1.6 },
-                            ]}
-                          >
-                            <Text style={[styles.squadInitials, isMHost && { color: theme.onInk }]}>{initials}</Text>
+                          <View style={styles.squadAvatarContainer}>
+                            <View
+                              style={[
+                                styles.squadAvatar,
+                                isMHost && styles.squadAvatarHost,
+                                isMemberLocked && { borderColor: theme.green, borderWidth: 1.6 },
+                                isMemberDrifting && { borderColor: theme.amber, borderWidth: 1.6 },
+                              ]}
+                            >
+                              <Text style={[styles.squadInitials, isMHost && { color: theme.onInk }]}>{initials}</Text>
+                            </View>
+                            {spatialBadgeLabel !== '' && (
+                              <View
+                                style={[
+                                  styles.squadSpatialBadge,
+                                  mSpatial === 'left' && { backgroundColor: '#2563eb' },
+                                  mSpatial === 'right' && { backgroundColor: '#ea580c' },
+                                  mSpatial === 'sub' && { backgroundColor: theme.ink },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.squadSpatialBadgeText,
+                                    mSpatial === 'sub' && { color: theme.onInk },
+                                  ]}
+                                >
+                                  {spatialBadgeLabel}
+                                </Text>
+                              </View>
+                            )}
                           </View>
                           <Text style={styles.squadName} numberOfLines={1}>
                             {m.name}
@@ -4451,6 +4678,93 @@ function WaveJamApp({
                       );
                     })}
                   </View>
+
+                  {role === 'host' && (
+                    <View style={styles.spatialHostDeck} testID="host-spatial-deck">
+                      <View style={styles.spatialHostHead}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.sliderLabel}>Party Left / Right Split</Text>
+                          <Text style={styles.mutedXs}>
+                            {room.streamConfig?.channels === 1
+                              ? 'Mono codec active — switch to Stereo for distinct L/R separation'
+                              : 'Turn phones & speakers into Left, Right, or Sub channels'}
+                          </Text>
+                        </View>
+                      </View>
+                      <View style={styles.spatialPresetRow}>
+                        <Pressable
+                          testID="host-spatial-auto-btn"
+                          style={[styles.chipBtn, styles.chipBtnActive, { marginRight: 0 }]}
+                          onPress={() => applyHostSpatialPreset(false)}
+                        >
+                          <Text style={[styles.chipText, styles.chipTextActive]}>Auto L / R</Text>
+                        </Pressable>
+                        <Pressable
+                          testID="host-spatial-sub-btn"
+                          style={[styles.chipBtn, { marginRight: 0 }]}
+                          onPress={() => applyHostSpatialPreset(true)}
+                        >
+                          <Text style={styles.chipText}>L / R + Sub</Text>
+                        </Pressable>
+                        <Pressable
+                          testID="host-spatial-reset-btn"
+                          style={[styles.chipBtn, { marginRight: 0 }]}
+                          onPress={resetHostSpatialSplit}
+                        >
+                          <Text style={styles.chipText}>All Stereo</Text>
+                        </Pressable>
+                      </View>
+                      <View style={{ gap: 8 }}>
+                        {room.members.map((m) => {
+                          const mSpatial = normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode);
+                          const isSelf = m.id === clientId;
+                          return (
+                            <View key={`sp-${m.id}`} style={styles.spatialMemberRow}>
+                              <View style={{ flex: 1, minWidth: 80 }}>
+                                <Text style={styles.squadName} numberOfLines={1}>
+                                  {m.name}
+                                </Text>
+                                <Text style={styles.mutedXs}>
+                                  {m.role === 'host' ? (isSelf ? 'Host • You' : 'Host') : isSelf ? 'You' : 'Speaker'}
+                                </Text>
+                              </View>
+                              <View style={styles.spatialMemberChips}>
+                                {SPATIAL_MODE_OPTIONS.map((opt) => {
+                                  const active = mSpatial === opt.id;
+                                  const activeBg =
+                                    !active
+                                      ? undefined
+                                      : opt.id === 'left'
+                                        ? { backgroundColor: '#2563eb', borderColor: '#2563eb' }
+                                        : opt.id === 'right'
+                                          ? { backgroundColor: '#ea580c', borderColor: '#ea580c' }
+                                          : styles.chipBtnActive;
+                                  return (
+                                    <Pressable
+                                      key={`${m.id}-${opt.id}`}
+                                      testID={`host-member-spatial-${m.id}-${opt.id}`}
+                                      style={[styles.chipBtn, styles.spatialMiniChip, activeBg]}
+                                      onPress={() => assignMemberSpatialMode(m.id, opt.id)}
+                                    >
+                                      <Text
+                                        style={[
+                                          styles.chipText,
+                                          active && styles.chipTextActive,
+                                          active && (opt.id === 'left' || opt.id === 'right') && { color: '#ffffff' },
+                                        ]}
+                                      >
+                                        {opt.shortLabel}
+                                      </Text>
+                                    </Pressable>
+                                  );
+                                })}
+                              </View>
+                            </View>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  )}
                 </View>
               );
             })()}
@@ -6070,6 +6384,7 @@ function createStyles(C: ThemePalette) {
   },
   squadGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   squadItem: { width: 72, alignItems: 'center', gap: 4 },
+  squadAvatarContainer: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
   squadAvatar: {
     width: 48,
     height: 48,
@@ -6081,6 +6396,46 @@ function createStyles(C: ThemePalette) {
     justifyContent: 'center',
   },
   squadAvatarHost: { backgroundColor: C.ink, borderColor: C.ink },
+  squadSpatialBadge: {
+    position: 'absolute',
+    bottom: -4,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: C.surface,
+  },
+  squadSpatialBadgeText: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: '#ffffff',
+    letterSpacing: 0.4,
+  },
+  spatialChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
+  spatialChipBtn: { marginRight: 0, paddingHorizontal: 10, paddingVertical: 6 },
+  spatialHostDeck: {
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: C.border,
+    gap: 10,
+  },
+  spatialHostHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  spatialPresetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  spatialMemberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: C.surfaceMuted,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  spatialMemberChips: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  spatialMiniChip: { marginRight: 0, paddingHorizontal: 9, paddingVertical: 5 },
   squadInitials: { fontSize: 15, fontWeight: '700', color: C.ink },
   squadName: { fontSize: 12, fontWeight: '600', color: C.ink },
   reactionsRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 6 },

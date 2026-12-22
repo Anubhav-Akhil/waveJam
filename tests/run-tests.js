@@ -793,10 +793,17 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/favicon-32\.png\?v=22/);
     assert.match(html, /\/apple-touch-icon\.png\?v=22/);
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
-    assert.match(html, /\/styles\.css\?v=26/);
+    assert.match(html, /\/styles\.css\?v=27/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=31/);
-    assert.match(appJs, /\.\/statusPopup\.js\?v=29/);
+    assert.match(html, /\/js\/app\.js\?v=32/);
+    assert.match(appJs, /\.\/player-engine\.js\?v=28/);
+    assert.match(appJs, /\.\/statusPopup\.js\?v=30/);
+    assert.match(html, /id="spatialModeButtons"/);
+    assert.match(html, /id="hostSpatialDeck"/);
+    assert.match(html, /id="spatialAutoSplitBtn"/);
+    assert.match(html, /id="spatialSubSplitBtn"/);
+    assert.match(html, /id="spatialResetAllBtn"/);
+    assert.match(html, /id="hostSpatialList"/);
     assert.match(appJs, /\.\/capture-engine\.js\?v=30/);
     assert.match(appJs, /notifyRoomMemberChanges/);
     assert.match(appJs, /\$\{name\} joined/);
@@ -2211,6 +2218,147 @@ test('RoomManager forwards valid base64 album artworkData and strips unsafe URIs
 
   rm.handleControlMessage(fakeHost, JSON.stringify({ type: 'host:stream-stop' }));
   assert.equal(room.streamConfig.artworkData, '');
+});
+
+test('RoomManager & SyncPlayerEngine support Real-Time Spatial / Stereo Split across Web & Cloudflare hibernation', async () => {
+  const hostMsgs = [];
+  const l1Msgs = [];
+  const l2Msgs = [];
+  const fakeHost = { id: 'host-s', sendText: (obj) => hostMsgs.push(typeof obj === 'string' ? JSON.parse(obj) : obj), isOpen: true };
+  const fakeL1 = { id: 'l1-s', sendText: (obj) => l1Msgs.push(typeof obj === 'string' ? JSON.parse(obj) : obj), isOpen: true };
+  const fakeL2 = { id: 'l2-s', sendText: (obj) => l2Msgs.push(typeof obj === 'string' ? JSON.parse(obj) : obj), isOpen: true };
+
+  const rm = new RoomManager();
+  rm.registerClient(fakeHost);
+  rm.registerClient(fakeL1);
+  rm.registerClient(fakeL2);
+
+  rm.handleControlMessage(fakeHost, JSON.stringify({
+    type: 'room:create',
+    name: 'DJ Host',
+    roomTitle: 'Stereo Split Party',
+    codec: 'adpcm',
+    targetLatencyMs: 120,
+  }));
+  const room = rm.rooms.values().next().value;
+  rm.handleControlMessage(fakeL1, JSON.stringify({ type: 'room:join', roomCode: room.code, name: 'Left Phone' }));
+  rm.handleControlMessage(fakeL2, JSON.stringify({ type: 'room:join', roomCode: room.code, name: 'Right Phone' }));
+
+  // Listener cannot invoke host:spatial-split
+  const beforeLen = l1Msgs.length;
+  rm.handleControlMessage(fakeL1, JSON.stringify({ type: 'host:spatial-split', targetId: 'l2-s', spatialMode: 'left' }));
+  assert.equal(l1Msgs.length, beforeLen);
+
+  // Host assigns batch L / R + Sub and invalid modes normalize cleanly
+  rm.handleControlMessage(fakeHost, JSON.stringify({
+    type: 'host:spatial-split',
+    preset: 'auto-lr',
+    assignments: { 'l1-s': 'left', 'l2-s': 'sub', 'host-s': 'invalid-mode' },
+  }));
+
+  const serialized = rm._serializeRoom(room);
+  const mHost = serialized.members.find((m) => m.id === 'host-s');
+  const mL1 = serialized.members.find((m) => m.id === 'l1-s');
+  const mL2 = serialized.members.find((m) => m.id === 'l2-s');
+  assert.equal(mHost.spatialMode, 'stereo');
+  assert.equal(mL1.spatialMode, 'left');
+  assert.equal(mL2.spatialMode, 'sub');
+
+  const splitEvt = l1Msgs.findLast((m) => m.type === 'room:spatial-split');
+  assert.ok(splitEvt);
+  assert.equal(splitEvt.assignments['l1-s'], 'left');
+  assert.equal(splitEvt.assignments['l2-s'], 'sub');
+  assert.equal(splitEvt.byHost, true);
+
+  // Periodic client:stats updates must preserve assigned spatialMode
+  rm.handleControlMessage(fakeL1, JSON.stringify({
+    type: 'client:stats',
+    rttMs: 22,
+    syncErrorMs: 0.4,
+    bufferMs: 120,
+    status: 'synced',
+  }));
+  assert.equal(rm.clientMeta.get('l1-s').spatialMode, 'left');
+  assert.equal(rm.clientMeta.get('l1-s').stats.spatialMode, 'left');
+
+  // Listener self-override works via client:spatial-mode
+  rm.handleControlMessage(fakeL2, JSON.stringify({ type: 'client:spatial-mode', spatialMode: 'right' }));
+  assert.equal(rm.clientMeta.get('l2-s').spatialMode, 'right');
+
+  // Snapshot / Hibernation round-trip preserves spatialMode on every client
+  const snap = rm.exportRoomsSnapshot();
+  const l1Attachment = {
+    id: 'l1-s',
+    roomCode: room.code,
+    name: 'Left Phone',
+    deviceType: 'mobile',
+    role: 'listener',
+    spatialMode: 'left',
+    stats: rm.clientMeta.get('l1-s').stats,
+  };
+  const rmRestored = new RoomManager();
+  rmRestored.restoreClientMeta(fakeHost, { id: 'host-s', roomCode: room.code, role: 'host', name: 'DJ Host', spatialMode: 'stereo' });
+  rmRestored.restoreClientMeta(fakeL1, l1Attachment);
+  rmRestored.restoreClientMeta(fakeL2, { id: 'l2-s', roomCode: room.code, role: 'listener', name: 'Right Phone', stats: { spatialMode: 'right' } });
+  rmRestored.importRoomsSnapshot(snap, new Set(['host-s', 'l1-s', 'l2-s']));
+  assert.equal(rmRestored.clientMeta.get('l1-s').spatialMode, 'left');
+  assert.equal(rmRestored.clientMeta.get('l2-s').spatialMode, 'right');
+
+  // Web SyncPlayerEngine WebAudio spatial matrix & 160Hz subwoofer low-pass verification
+  const { SyncPlayerEngine } = await import('../public/js/player-engine.js');
+  const makeParam = (initVal = 0) => ({
+    value: initVal,
+    setValueAtTime(v) { this.value = v; },
+    setTargetAtTime(v) { this.value = v; },
+  });
+  const makeGain = () => ({ gain: makeParam(1), connect(dst) { return dst; } });
+  const engine = new SyncPlayerEngine({ clockSync: new ClockSync(() => {}) });
+  engine.audioCtx = { currentTime: 10 };
+  engine.gainLL = makeGain();
+  engine.gainRL = makeGain();
+  engine.gainLR = makeGain();
+  engine.gainRR = makeGain();
+  engine.spatialDryGain = makeGain();
+  engine.spatialSubGain = makeGain();
+
+  assert.equal(engine.setSpatialMode('left'), 'left');
+  assert.equal(engine.gainLL.gain.value, 1);
+  assert.equal(engine.gainRL.gain.value, 0);
+  assert.equal(engine.gainLR.gain.value, 1);
+  assert.equal(engine.gainRR.gain.value, 0);
+  assert.equal(engine.spatialDryGain.gain.value, 1);
+  assert.equal(engine.spatialSubGain.gain.value, 0);
+
+  assert.equal(engine.setSpatialMode('right'), 'right');
+  assert.equal(engine.gainLL.gain.value, 0);
+  assert.equal(engine.gainRL.gain.value, 1);
+  assert.equal(engine.gainLR.gain.value, 0);
+  assert.equal(engine.gainRR.gain.value, 1);
+  assert.equal(engine.spatialDryGain.gain.value, 1);
+  assert.equal(engine.spatialSubGain.gain.value, 0);
+
+  assert.equal(engine.setSpatialMode('sub'), 'sub');
+  assert.equal(engine.gainLL.gain.value, 0.65);
+  assert.equal(engine.gainRL.gain.value, 0.65);
+  assert.equal(engine.gainLR.gain.value, 0.65);
+  assert.equal(engine.gainRR.gain.value, 0.65);
+  assert.equal(engine.spatialDryGain.gain.value, 0);
+  assert.equal(engine.spatialSubGain.gain.value, 1);
+
+  assert.equal(engine.setSpatialMode('unexpected'), 'stereo');
+  assert.equal(engine.gainLL.gain.value, 1);
+  assert.equal(engine.gainRL.gain.value, 0);
+  assert.equal(engine.gainLR.gain.value, 0);
+  assert.equal(engine.gainRR.gain.value, 1);
+
+  const playerSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-engine.js'), 'utf8');
+  assert.match(playerSrc, /spatialSubFilter\.type = 'lowpass'/);
+  assert.match(playerSrc, /spatialSubFilter\.frequency\.value = 160/);
+  const popupSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'statusPopup.js'), 'utf8');
+  assert.match(popupSrc, /spatialLeft:/);
+  assert.match(popupSrc, /spatialRight:/);
+  assert.match(popupSrc, /spatialSub:/);
+  assert.match(popupSrc, /spatialSplitApplied:/);
 });
 
 console.log(`\nSummary: ${passed} tests passed.\n`);

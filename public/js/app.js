@@ -1,12 +1,12 @@
 import { ClockSync } from './clock-sync.js?v=27';
 import { AudioCaptureEngine } from './capture-engine.js?v=30';
 import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=27';
-import { SyncPlayerEngine } from './player-engine.js?v=27';
+import { SyncPlayerEngine } from './player-engine.js?v=28';
 import { WaveJamRtcPeer } from './rtc-peer.js?v=30';
 import { renderQrSvg } from './qrcode.js?v=27';
 import { QrCameraScanner } from './qr-scanner.js?v=27';
 import { AudioVisualizer } from './visualizer.js?v=27';
-import { showStatus, showCustomStatus, hideStatus } from './statusPopup.js?v=29';
+import { showStatus, showCustomStatus, hideStatus } from './statusPopup.js?v=30';
 
 const $ = (id) => document.getElementById(id);
 
@@ -30,6 +30,7 @@ const state = {
   networkMode: 'online', // Website uses Online Anywhere mode exclusively
   serverOrigin: location.origin,
   onlineStatus: null,
+  mySpatialMode: 'stereo',
   lastAdaptAt: 0,
   lastPoorNetworkAt: 0,
   wsBackoffMs: 1800,
@@ -528,6 +529,23 @@ function handleServerMessage(msg) {
       }
       break;
 
+    case 'room:spatial-split': {
+      const assignments = msg.assignments && typeof msg.assignments === 'object' ? msg.assignments : null;
+      const myNext = state.clientId && assignments && assignments[state.clientId]
+        ? assignments[state.clientId]
+        : (state.clientId && msg.targetId === state.clientId ? msg.spatialMode : null);
+      if (myNext) {
+        const clean = normalizeSpatialMode(myNext);
+        const changed = clean !== state.mySpatialMode;
+        const shouldNotify = changed && (state.role !== 'host' || msg.byHost === false || state.hostMonitorEnabled);
+        applyLocalSpatialMode(clean, { notify: shouldNotify });
+      }
+      if (state.role === 'host' && msg.byHost && msg.preset && msg.preset !== 'reset') {
+        showStatus('spatialSplitApplied');
+      }
+      break;
+    }
+
     case 'host:stream-stop':
       if (state.room) {
         state.room.streamConfig.active = false;
@@ -838,6 +856,7 @@ function leaveRoomCleanup({ targetTab = null } = {}) {
   state.room = null;
   state.hostMonitorEnabled = false;
   state.inRoomHistoryEntry = false;
+  applyLocalSpatialMode('stereo', { notify: false });
   clearTimeout(deckCloseTimer);
   $('closeRoomModal').classList.add('hidden');
   $('qrModal').classList.add('hidden');
@@ -928,6 +947,15 @@ function updateRoomStateUI() {
     const li = document.createElement('li');
     const isMemberHost = m.role === 'host';
     const isSynced = m.stats?.status === 'synced';
+    const spMode = normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode);
+    const spTag =
+      spMode === 'left'
+        ? '<span class="squad-spatial-tag is-left">L</span>'
+        : spMode === 'right'
+          ? '<span class="squad-spatial-tag is-right">R</span>'
+          : spMode === 'sub'
+            ? '<span class="squad-spatial-tag is-sub">SUB</span>'
+            : '';
     li.className = `squad-bubble ${isMemberHost ? 'is-host' : ''} ${isSynced ? 'is-synced' : ''}`;
 
     const isSelf = m.id === state.clientId;
@@ -950,12 +978,19 @@ function updateRoomStateUI() {
       <div class="squad-avatar-wrap">
         <div class="squad-avatar">${escapeHtml(initials)}</div>
         ${(isMemberHost || isSynced) ? '<span class="squad-check" title="Synced">✓</span>' : ''}
+        ${spTag}
       </div>
       <div class="squad-name">${escapeHtml(m.name)}${isSelf ? ' •' : ''}</div>
       <div class="squad-meta">${escapeHtml(metaStr)}</div>
     `;
     roster.appendChild(li);
   }
+
+  const myMember = members.find((m) => m.id === state.clientId);
+  if (myMember) {
+    applyLocalSpatialMode(normalizeSpatialMode(myMember.spatialMode || myMember.stats?.spatialMode), { notify: false });
+  }
+  renderHostSpatialDeck(isHost, members);
 }
 
 function updateNowPlayingUI() {
@@ -2172,6 +2207,177 @@ document.querySelectorAll('.eq-preset').forEach((btn) => {
       treble: Number($('eqTreble').value),
     });
   });
+});
+
+const SPATIAL_LABELS = {
+  stereo: 'Full Stereo',
+  left: 'Left (L)',
+  right: 'Right (R)',
+  sub: 'Sub (<160Hz)',
+};
+
+const SPATIAL_NOTIFY_EVENTS = {
+  stereo: 'spatialStereo',
+  left: 'spatialLeft',
+  right: 'spatialRight',
+  sub: 'spatialSub',
+};
+
+function normalizeSpatialMode(raw) {
+  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : 'stereo';
+  return clean === 'left' || clean === 'right' || clean === 'sub' ? clean : 'stereo';
+}
+
+function applyLocalSpatialMode(mode, { notify = false } = {}) {
+  const clean = playerEngine.setSpatialMode(normalizeSpatialMode(mode));
+  const changed = state.mySpatialMode !== clean;
+  state.mySpatialMode = clean;
+
+  const valEl = $('spatialModeVal');
+  if (valEl) valEl.textContent = SPATIAL_LABELS[clean] || 'Full Stereo';
+  document.querySelectorAll('.spatial-btn').forEach((btn) => {
+    const isActive = btn.dataset.spatial === clean;
+    btn.classList.toggle('active', isActive);
+    btn.classList.toggle('btn-secondary', isActive);
+    btn.classList.toggle('btn-ghost', !isActive);
+  });
+
+  if (notify && changed) {
+    showStatus(SPATIAL_NOTIFY_EVENTS[clean] || 'spatialStereo');
+  }
+}
+
+function buildAutoSpatialAssignments(members = [], includeSub = false) {
+  const listeners = members.filter((m) => m && m.role !== 'host');
+  const host = members.find((m) => m && m.role === 'host');
+  const assignments = {};
+  if (listeners.length === 0) {
+    if (host?.id) assignments[host.id] = 'stereo';
+    return assignments;
+  }
+  if (listeners.length === 1) {
+    if (host?.id) assignments[host.id] = 'left';
+    assignments[listeners[0].id] = 'right';
+    return assignments;
+  }
+  if (host?.id) {
+    assignments[host.id] = includeSub && listeners.length === 2 ? 'sub' : 'stereo';
+  }
+  listeners.forEach((m, idx) => {
+    if (includeSub && listeners.length >= 3 && idx === 2) {
+      assignments[m.id] = 'sub';
+    } else {
+      assignments[m.id] = idx % 2 === 0 ? 'left' : 'right';
+    }
+  });
+  return assignments;
+}
+
+function renderHostSpatialDeck(isHost, members = []) {
+  const deck = $('hostSpatialDeck');
+  const list = $('hostSpatialList');
+  const summaryEl = $('hostSpatialSummary');
+  if (!deck || !list) return;
+  deck.classList.toggle('hidden', !isHost);
+  if (!isHost) return;
+
+  const splitMembers = members.filter((m) => normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode) !== 'stereo');
+  const activeCodec = state.room?.streamConfig?.codec || $('hostLiveCodec')?.value || 'adpcm';
+  const profile = getStreamProfile(activeCodec);
+  if (summaryEl) {
+    if (profile?.channels === 1 && splitMembers.some((m) => {
+      const sp = normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode);
+      return sp === 'left' || sp === 'right';
+    })) {
+      summaryEl.textContent = 'Mono codec active — switch to Stereo for distinct L/R separation';
+    } else if (splitMembers.length > 0) {
+      summaryEl.textContent = `${splitMembers.length} device${splitMembers.length > 1 ? 's' : ''} split (L/R/Sub active)`;
+    } else {
+      summaryEl.textContent = 'Assign connected phones or laptops as Left, Right, or Sub speakers';
+    }
+  }
+
+  const options = [
+    ['stereo', 'Full'],
+    ['left', 'L'],
+    ['right', 'R'],
+    ['sub', 'Sub'],
+  ];
+  list.innerHTML = members.map((m) => {
+    const mode = normalizeSpatialMode(m.spatialMode || m.stats?.spatialMode);
+    const isSelf = m.id === state.clientId;
+    const roleLabel = m.role === 'host' ? (isSelf ? 'Host • You' : 'Host') : (isSelf ? 'You' : 'Speaker');
+    const chipsHtml = options.map(([id, label]) => `
+      <button
+        type="button"
+        class="host-spatial-chip ${mode === id ? 'is-active' : ''}"
+        data-member-id="${escapeHtml(m.id)}"
+        data-spatial="${id}"
+      >${label}</button>
+    `).join('');
+    return `
+      <div class="host-spatial-row">
+        <div class="host-spatial-member">
+          <span>${escapeHtml(m.name || 'Speaker')}</span>
+          <span class="host-spatial-member-role">${roleLabel}</span>
+        </div>
+        <div class="host-spatial-chips">${chipsHtml}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+document.querySelectorAll('.spatial-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const mode = normalizeSpatialMode(btn.dataset.spatial);
+    applyLocalSpatialMode(mode, { notify: true });
+    if (state.ws && state.ws.readyState === WebSocket.OPEN && state.room) {
+      sendJson({ type: 'client:spatial-mode', spatialMode: mode });
+    }
+  });
+});
+
+$('hostSpatialList')?.addEventListener('click', (e) => {
+  const chip = e.target.closest('.host-spatial-chip');
+  if (!chip || state.role !== 'host') return;
+  const targetId = chip.dataset.memberId;
+  const mode = normalizeSpatialMode(chip.dataset.spatial);
+  if (!targetId) return;
+  sendJson({ type: 'host:spatial-split', targetId, spatialMode: mode });
+  if (targetId === state.clientId) {
+    applyLocalSpatialMode(mode, { notify: Boolean(state.hostMonitorEnabled) });
+  }
+});
+
+$('spatialAutoSplitBtn')?.addEventListener('click', () => {
+  if (state.role !== 'host' || !state.room) return;
+  const members = state.room.members || [];
+  if (members.length < 2) {
+    showBanner('Need at least 2 connected devices in the room to split Left & Right.', 'info');
+    return;
+  }
+  const assignments = buildAutoSpatialAssignments(members, false);
+  sendJson({ type: 'host:spatial-split', assignments, preset: 'auto-lr' });
+});
+
+$('spatialSubSplitBtn')?.addEventListener('click', () => {
+  if (state.role !== 'host' || !state.room) return;
+  const members = state.room.members || [];
+  if (members.length < 2) {
+    showBanner('Connect 2+ devices to split Left, Right & Sub channels.', 'info');
+    return;
+  }
+  const assignments = buildAutoSpatialAssignments(members, true);
+  sendJson({ type: 'host:spatial-split', assignments, preset: 'lr-sub' });
+});
+
+$('spatialResetAllBtn')?.addEventListener('click', () => {
+  if (state.role !== 'host' || !state.room) return;
+  const assignments = {};
+  for (const m of state.room.members || []) {
+    if (m?.id) assignments[m.id] = 'stereo';
+  }
+  sendJson({ type: 'host:spatial-split', assignments, preset: 'reset' });
 });
 
 $('vizBarsBtn').addEventListener('click', () => {

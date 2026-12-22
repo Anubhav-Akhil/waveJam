@@ -37,7 +37,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=26" />
+  <link rel="stylesheet" href="/styles.css?v=27" />
 </head>
 <body class="theme-host">
   <script>
@@ -756,6 +756,19 @@
                 </div>
               </div>
 
+              <div class="eq-box spatial-box">
+                <div class="eq-head">
+                  <span>Speaker Channel <small class="muted">(Party L/R)</small></span>
+                  <strong id="spatialModeVal" class="mono-sm">Full Stereo</strong>
+                </div>
+                <div id="spatialModeButtons" class="eq-presets spatial-presets">
+                  <button class="btn btn-xs btn-secondary spatial-btn active" data-spatial="stereo" type="button">Full Stereo</button>
+                  <button class="btn btn-xs btn-ghost spatial-btn" data-spatial="left" type="button">Left (L)</button>
+                  <button class="btn btn-xs btn-ghost spatial-btn" data-spatial="right" type="button">Right (R)</button>
+                  <button class="btn btn-xs btn-ghost spatial-btn" data-spatial="sub" type="button">Sub (&lt;160Hz)</button>
+                </div>
+              </div>
+
               <div class="telemetry-strip">
                 <div><span>Sync Offset</span><strong id="telSyncErr" class="mono-sm">±0.0ms</strong></div>
                 <div><span>Buffer</span><strong id="telBuffer" class="mono-sm">0ms</strong></div>
@@ -771,6 +784,20 @@
               <span id="memberCountPill" class="pill pill-muted">1 online</span>
             </div>
             <ul id="rosterList" class="roster-grid"></ul>
+            <div id="hostSpatialDeck" class="host-spatial-deck hidden">
+              <div class="host-spatial-head">
+                <div class="host-spatial-title-col">
+                  <strong>Party Left / Right Split</strong>
+                  <span id="hostSpatialSummary" class="muted tiny">Assign connected devices as Left, Right, or Sub speakers</span>
+                </div>
+                <div class="host-spatial-presets">
+                  <button id="spatialAutoSplitBtn" class="btn btn-xs btn-primary btn-pill" type="button">Auto L / R</button>
+                  <button id="spatialSubSplitBtn" class="btn btn-xs btn-secondary btn-pill" type="button">L / R + Sub</button>
+                  <button id="spatialResetAllBtn" class="btn btn-xs btn-ghost btn-pill" type="button">All Stereo</button>
+                </div>
+              </div>
+              <div id="hostSpatialList" class="host-spatial-list"></div>
+            </div>
           </section>
 
           <section id="vibesCard" class="card lyrics-card">
@@ -930,6 +957,6 @@
   </div>
 
   <div id="globalReactionOverlay" class="global-reaction-overlay" aria-hidden="true"></div>
-  <script type="module" src="/js/app.js?v=31"></script>
+  <script type="module" src="/js/app.js?v=32"></script>
 </body>
 </html>

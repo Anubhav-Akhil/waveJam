@@ -186,6 +186,7 @@ class WaveJamLocalServer(
     var role: String = "listener",
     var deviceType: String = "mobile",
     var roomCode: String? = null,
+    var spatialMode: String = "stereo",
     val stats: ClientStats = ClientStats(),
   )
 
@@ -542,6 +543,8 @@ class WaveJamLocalServer(
       "host:target-latency" -> updateTargetLatency(conn, msg)
       "host:auto-sync" -> updateAutoSync(conn, msg)
       "host:master-volume" -> updateMasterVolume(conn, msg)
+      "host:spatial-split" -> updateSpatialSplit(conn, msg)
+      "client:spatial-mode" -> updateClientSpatialMode(conn, msg)
       "client:stats" -> updateClientStats(conn, msg)
       "client:rename" -> renameClient(conn, msg)
       "udp:active" -> conn.udpConfirmed = true
@@ -622,6 +625,7 @@ class WaveJamLocalServer(
       role = "host"
       name = hostName
       deviceType = sanitizeText(msg.optString("deviceType"), 16, "mobile")
+      spatialMode = "stereo"
       stats.status = "ready"
     }
 
@@ -675,6 +679,7 @@ class WaveJamLocalServer(
       role = "listener"
       this.name = name
       deviceType = sanitizeText(msg.optString("deviceType"), 16, "mobile")
+      spatialMode = "stereo"
       stats.status = if (room.streamConfig.active) "syncing" else "waiting"
     }
 
@@ -721,6 +726,7 @@ class WaveJamLocalServer(
     val room = rooms[code]
     meta.roomCode = null
     meta.role = "listener"
+    meta.spatialMode = "stereo"
     meta.stats.status = "idle"
     if (room == null) return
 
@@ -862,6 +868,70 @@ class WaveJamLocalServer(
     broadcastRoomState(room)
   }
 
+  private fun sanitizeSpatialMode(raw: String?): String {
+    val lowered = raw?.trim()?.lowercase()
+    return if (lowered == "left" || lowered == "right" || lowered == "sub") lowered else "stereo"
+  }
+
+  private fun updateSpatialSplit(conn: ClientConn, msg: JSONObject) {
+    val room = getHostRoom(conn) ?: return
+    val applied = JSONObject()
+    val assignmentsObj = msg.optJSONObject("assignments")
+    if (assignmentsObj != null) {
+      val keys = assignmentsObj.keys()
+      while (keys.hasNext()) {
+        val rawId = keys.next()?.trim().orEmpty()
+        if (rawId.isEmpty() || !room.members.contains(rawId)) continue
+        val m = clientMeta[rawId] ?: continue
+        val mode = sanitizeSpatialMode(assignmentsObj.optString(rawId, "stereo"))
+        m.spatialMode = mode
+        applied.put(rawId, mode)
+      }
+    } else {
+      val targetId = msg.optString("targetId", "").trim()
+      if (targetId.isEmpty() || !room.members.contains(targetId)) return
+      val m = clientMeta[targetId] ?: return
+      val mode = sanitizeSpatialMode(msg.optString("spatialMode", "stereo"))
+      m.spatialMode = mode
+      applied.put(targetId, mode)
+    }
+    if (applied.length() == 0) return
+
+    val broadcastPayload = JSONObject()
+      .put("type", "room:spatial-split")
+      .put("assignments", applied)
+      .put("preset", sanitizeText(msg.optString("preset"), 24, ""))
+      .put("byHost", true)
+    if (msg.has("targetId") && !msg.isNull("targetId")) {
+      broadcastPayload.put("targetId", msg.optString("targetId", "").trim())
+    }
+    if (msg.has("spatialMode") && !msg.isNull("spatialMode")) {
+      broadcastPayload.put("spatialMode", sanitizeSpatialMode(msg.optString("spatialMode", "stereo")))
+    }
+    broadcastToRoom(room, broadcastPayload)
+    broadcastRoomState(room)
+  }
+
+  private fun updateClientSpatialMode(conn: ClientConn, msg: JSONObject) {
+    val meta = clientMeta[conn.id] ?: return
+    val room = meta.roomCode?.let { rooms[it] } ?: return
+    if (!room.members.contains(conn.id)) return
+    val mode = sanitizeSpatialMode(msg.optString("spatialMode", "stereo"))
+    meta.spatialMode = mode
+    val applied = JSONObject().put(conn.id, mode)
+    broadcastToRoom(
+      room,
+      JSONObject()
+        .put("type", "room:spatial-split")
+        .put("targetId", conn.id)
+        .put("spatialMode", mode)
+        .put("assignments", applied)
+        .put("preset", "")
+        .put("byHost", false)
+    )
+    broadcastRoomState(room)
+  }
+
   private fun updateClientStats(conn: ClientConn, msg: JSONObject) {
     val meta = clientMeta[conn.id] ?: return
     val room = meta.roomCode?.let { rooms[it] } ?: return
@@ -958,12 +1028,14 @@ class WaveJamLocalServer(
         .put("status", m.stats.status)
         .put("autoSync", m.stats.autoSync)
         .put("resyncCount", m.stats.resyncCount)
+        .put("spatialMode", m.spatialMode)
       arr.put(
         JSONObject()
           .put("id", id)
           .put("name", m.name)
           .put("role", m.role)
           .put("deviceType", m.deviceType)
+          .put("spatialMode", m.spatialMode)
           .put("stats", statsJson)
       )
     }

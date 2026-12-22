@@ -10,6 +10,7 @@ export function getServerTimeMs() {
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ALLOWED_CODECS = new Set(['auto', 'pcm16', 'adpcm', 'adpcm-eco', 'adpcm-low', 'adpcm-ultra']);
+const ALLOWED_SPATIAL_MODES = new Set(['stereo', 'left', 'right', 'sub']);
 
 function sanitizeArtworkData(raw) {
   if (typeof raw !== 'string') return '';
@@ -69,6 +70,12 @@ function sanitizeCodec(raw, fallback = 'adpcm') {
   if (typeof raw !== 'string') return fallback;
   const cleaned = raw.trim().toLowerCase();
   return ALLOWED_CODECS.has(cleaned) ? cleaned : fallback;
+}
+
+function sanitizeSpatialMode(raw, fallback = 'stereo') {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim().toLowerCase();
+  return ALLOWED_SPATIAL_MODES.has(cleaned) ? cleaned : fallback;
 }
 
 function generateRoomCode(existingRooms) {
@@ -188,6 +195,23 @@ export class RoomManager {
   }
 
   restoreClientMeta(client, metaSnapshot = null) {
+    const spatialMode = sanitizeSpatialMode(
+      metaSnapshot?.spatialMode || metaSnapshot?.stats?.spatialMode,
+      'stereo'
+    );
+    const baseStats = metaSnapshot?.stats && typeof metaSnapshot.stats === 'object'
+      ? { ...metaSnapshot.stats }
+      : {
+          rttMs: null,
+          syncErrorMs: null,
+          bufferMs: null,
+          trimMs: 0,
+          status: 'idle',
+          autoSync: true,
+          resyncCount: 0,
+          p2pActive: false,
+        };
+    baseStats.spatialMode = spatialMode;
     this.clientMeta.set(client.id, {
       client,
       roomCode: metaSnapshot?.roomCode || null,
@@ -195,16 +219,8 @@ export class RoomManager {
       deviceType: metaSnapshot?.deviceType || 'browser',
       role: metaSnapshot?.role || null,
       p2pActive: Boolean(metaSnapshot?.p2pActive),
-      stats: metaSnapshot?.stats || {
-        rttMs: null,
-        syncErrorMs: null,
-        bufferMs: null,
-        trimMs: 0,
-        status: 'idle',
-        autoSync: true,
-        resyncCount: 0,
-        p2pActive: false,
-      },
+      spatialMode,
+      stats: baseStats,
     });
   }
 
@@ -420,6 +436,14 @@ export class RoomManager {
         this._updateMasterVolume(client, msg);
         break;
 
+      case 'host:spatial-split':
+        this._updateSpatialSplit(client, msg);
+        break;
+
+      case 'client:spatial-mode':
+        this._updateClientSpatialMode(client, msg);
+        break;
+
       case 'client:stats':
         this._updateClientStats(client, msg);
         break;
@@ -526,7 +550,9 @@ export class RoomManager {
     meta.role = 'host';
     meta.name = hostName;
     meta.deviceType = sanitizeText(msg.deviceType, 16, 'desktop');
+    meta.spatialMode = 'stereo';
     meta.stats.status = 'ready';
+    meta.stats.spatialMode = 'stereo';
     this._notifyClientMeta(client.id);
     this._notifyRoomMutation(code);
 
@@ -596,6 +622,7 @@ export class RoomManager {
     meta.roomCode = code;
     meta.role = 'listener';
     meta.p2pActive = false;
+    meta.spatialMode = 'stereo';
     meta.name = sanitizeText(msg.name, 28, `Jammer-${client.id.slice(0, 4).toUpperCase()}`);
     meta.deviceType = sanitizeText(msg.deviceType, 16, 'mobile');
     meta.stats = {
@@ -607,6 +634,7 @@ export class RoomManager {
       autoSync: true,
       resyncCount: 0,
       p2pActive: false,
+      spatialMode: 'stereo',
     };
     this._notifyClientMeta(client.id);
     this._notifyRoomMutation(code);
@@ -628,6 +656,8 @@ export class RoomManager {
     const room = this.rooms.get(code);
     meta.roomCode = null;
     meta.role = null;
+    meta.spatialMode = 'stereo';
+    if (meta.stats) meta.stats.spatialMode = 'stereo';
     this._notifyClientMeta(client.id);
     if (!room) return;
 
@@ -723,7 +753,9 @@ export class RoomManager {
       if (memberMeta) {
         memberMeta.roomCode = null;
         memberMeta.role = null;
+        memberMeta.spatialMode = 'stereo';
         memberMeta.stats.status = 'idle';
+        memberMeta.stats.spatialMode = 'stereo';
         this._notifyClientMeta(memberId);
         memberMeta.client.sendText({
           type: 'room:disbanded',
@@ -738,7 +770,9 @@ export class RoomManager {
     this.rooms.delete(room.code);
     meta.roomCode = null;
     meta.role = null;
+    meta.spatialMode = 'stereo';
     meta.stats.status = 'idle';
+    meta.stats.spatialMode = 'stereo';
     this._notifyClientMeta(client.id);
     this._notifyRoomMutation(room.code);
     client.sendText({ type: 'room:left', disbanded: true, roomCode: room.code });
@@ -829,6 +863,69 @@ export class RoomManager {
     });
   }
 
+  _updateSpatialSplit(client, msg) {
+    const room = this._getHostRoom(client);
+    if (!room) return;
+
+    const applied = {};
+    if (msg.assignments && typeof msg.assignments === 'object' && !Array.isArray(msg.assignments)) {
+      for (const [rawId, rawMode] of Object.entries(msg.assignments)) {
+        const targetId = typeof rawId === 'string' ? rawId.trim() : '';
+        if (!targetId || !room.members.has(targetId)) continue;
+        const m = this.clientMeta.get(targetId);
+        if (!m) continue;
+        const mode = sanitizeSpatialMode(rawMode, 'stereo');
+        m.spatialMode = mode;
+        if (m.stats) m.stats.spatialMode = mode;
+        applied[targetId] = mode;
+        this._notifyClientMeta(targetId);
+      }
+    } else {
+      const targetId = typeof msg.targetId === 'string' ? msg.targetId.trim() : '';
+      if (!targetId || !room.members.has(targetId)) return;
+      const m = this.clientMeta.get(targetId);
+      if (!m) return;
+      const mode = sanitizeSpatialMode(msg.spatialMode, 'stereo');
+      m.spatialMode = mode;
+      if (m.stats) m.stats.spatialMode = mode;
+      applied[targetId] = mode;
+      this._notifyClientMeta(targetId);
+    }
+
+    if (Object.keys(applied).length === 0) return;
+    this._notifyRoomMutation(room.code);
+    this._broadcastToRoom(room, {
+      type: 'room:spatial-split',
+      targetId: typeof msg.targetId === 'string' ? msg.targetId.trim() : null,
+      spatialMode: msg.spatialMode !== undefined ? sanitizeSpatialMode(msg.spatialMode, 'stereo') : null,
+      assignments: applied,
+      preset: sanitizeText(msg.preset, 24, ''),
+      byHost: true,
+    });
+    this._broadcastRoomState(room);
+  }
+
+  _updateClientSpatialMode(client, msg) {
+    const meta = this.clientMeta.get(client.id);
+    if (!meta || !meta.roomCode) return;
+    const room = this.rooms.get(meta.roomCode);
+    if (!room || !room.members.has(client.id)) return;
+    const mode = sanitizeSpatialMode(msg.spatialMode, 'stereo');
+    meta.spatialMode = mode;
+    if (meta.stats) meta.stats.spatialMode = mode;
+    this._notifyClientMeta(client.id);
+    this._notifyRoomMutation(room.code);
+    this._broadcastToRoom(room, {
+      type: 'room:spatial-split',
+      targetId: client.id,
+      spatialMode: mode,
+      assignments: { [client.id]: mode },
+      preset: '',
+      byHost: false,
+    });
+    this._broadcastRoomState(room);
+  }
+
   _updateClientStats(client, msg) {
     const meta = this.clientMeta.get(client.id);
     if (!meta || !meta.roomCode) return;
@@ -851,6 +948,7 @@ export class RoomManager {
       p2pActive: Boolean(meta.p2pActive),
       autoSync: msg.autoSync !== undefined ? Boolean(msg.autoSync) : (meta.stats.autoSync ?? true),
       resyncCount: clampNumber(msg.resyncCount, 0, 999999, meta.stats.resyncCount || 0),
+      spatialMode: sanitizeSpatialMode(meta.spatialMode, 'stereo'),
       updatedAt: now,
     };
     this._notifyClientMeta(client.id, { statsOnly: true });
@@ -1004,6 +1102,7 @@ export class RoomManager {
         name: meta.name,
         role: meta.role,
         deviceType: meta.deviceType,
+        spatialMode: sanitizeSpatialMode(meta.spatialMode, 'stereo'),
         stats: meta.stats,
       });
     }
