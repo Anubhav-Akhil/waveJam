@@ -859,7 +859,7 @@ function enterRoomUI() {
     if (q === 'synth') {
       startHostCapture('synth');
     } else if (q === 'system') {
-      showBanner('Room ready! Click "Whole Device Audio" below to share Spotify / YouTube / PC speakers.', 'info');
+      showBanner('Room ready! Click "Whole Device Audio" below to share JioSaavn / YT Music / PC speakers.', 'info');
     } else if (q === 'tab') {
       showBanner('Room ready! Click "Browser Tab (Echo-Free)" below and pick your music tab.', 'info');
     } else if (q === 'file') {

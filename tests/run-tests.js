@@ -795,7 +795,9 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=35/);
+    assert.match(html, /\/js\/app\.js\?v=36/);
+    assert.ok(html.includes('JioSaavn') && !html.includes('Spotify') && !html.includes('Instagram'));
+    assert.ok(appJs.includes('JioSaavn') && !appJs.includes('Spotify') && !appJs.includes('Instagram'));
     assert.match(appJs, /\.\/player-engine\.js\?v=29/);
     assert.match(appJs, /\.\/dsp-core\.js\?v=28/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=31/);

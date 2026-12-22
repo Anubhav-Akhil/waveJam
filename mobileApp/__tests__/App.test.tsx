@@ -2769,6 +2769,11 @@ it('supports Opus codecs in CODEC_OPTIONS, Host UI selection, and Android native
     expect(captureKt).toContain('WaveJamOpusEncoder');
     expect(engineKt).toContain('opusDecoder.decodePacket');
     expect(coordKt).toContain('fun fallbackFromUnsupportedOpus');
+    const appTsx = fs.readFileSync(path.join(rootDir, 'App.tsx'), 'utf8');
+    expect(appTsx).toContain('JioSaavn');
+    expect(appTsx).toContain('YT Music');
+    expect(appTsx).not.toContain('Spotify');
+    expect(appTsx).not.toContain('Instagram');
   } finally {
     WaveJamNative.isAvailable = prevAvailable;
     WaveJamNative.addListener = origAddListener;

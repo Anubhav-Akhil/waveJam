@@ -3177,7 +3177,7 @@ function WaveJamApp({
                     <Text style={styles.fwBold}>Music</Text>
                   </Text>
                   <Text style={styles.heroSub}>
-                    Capture Spotify, YouTube Music, offline songs, or mic on Android and play tightly synced Online Anywhere or Offline on Hotspot.
+                    Capture JioSaavn, YT Music, offline songs, or mic on Android and play tightly synced Online Anywhere or Offline on Hotspot.
                   </Text>
                 </View>
 
@@ -3474,7 +3474,7 @@ function WaveJamApp({
                     style={[styles.netBtn, netMode === 'online' && styles.netBtnActive]}
                   >
                     <Text style={styles.netTitle}>Online Anywhere</Text>
-                    <Text style={styles.netSub}>Spotify, YT Music • 4G/5G</Text>
+                    <Text style={styles.netSub}>JioSaavn, YT Music • 4G/5G</Text>
                   </Pressable>
                   <Pressable
                     onPress={() => switchAppMode('offline')}
@@ -3522,7 +3522,7 @@ function WaveJamApp({
                   <View style={styles.subBox}>
                     <Text style={styles.sliderLabel}>Online Anywhere • Works on 4G/5G &amp; Any Wi-Fi</Text>
                     <Text style={styles.mutedXs}>
-                      Share Spotify, YouTube Music, or Live Mic with anyone remotely via WaveJam Cloud.
+                      Share JioSaavn, YT Music, or Live Mic with anyone remotely via WaveJam Cloud.
                     </Text>
                   </View>
                 )}
@@ -3841,7 +3841,7 @@ function WaveJamApp({
                     <Text style={styles.mutedSm}>
                       {netMode === 'offline'
                         ? 'Share offline downloaded songs, open mic, or device audio without internet'
-                        : 'Stream Spotify, YT Music, or live mic from your phone'}
+                        : 'Stream JioSaavn, YT Music, or live mic from your phone'}
                     </Text>
                   </View>
                   <View
@@ -3988,7 +3988,7 @@ function WaveJamApp({
                     >
                       <PhoneAudioIcon size={22} color={theme.tileText} />
                       <Text style={styles.tileTitle}>Whole Device</Text>
-                      <Text style={styles.tileSub}>Spotify • YT Music • System</Text>
+                      <Text style={styles.tileSub}>JioSaavn • YT Music • System</Text>
                     </Pressable>
                   )}
 
@@ -4031,7 +4031,7 @@ function WaveJamApp({
                     >
                       <PhoneAudioIcon size={19} color={theme.tileText} />
                       <Text style={styles.tileTitle}>Whole Device Audio</Text>
-                      <Text style={styles.tileSub}>Spotify • YT Music • System</Text>
+                      <Text style={styles.tileSub}>JioSaavn • YT Music • System</Text>
                     </Pressable>
                   </View>
                 )}
@@ -4050,7 +4050,7 @@ function WaveJamApp({
                         Display Real Song &amp; Artist
                       </Text>
                       <Text style={styles.mutedXs} numberOfLines={2}>
-                        Allow metadata access to show playing song titles and artists from Spotify or YouTube Music.
+                        Allow metadata access to show playing song titles and artists from JioSaavn or YT Music.
                       </Text>
                     </View>
                     <View style={[styles.chipBtn, styles.chipBtnActive, { marginRight: 0, flexShrink: 0 }]}>
@@ -4083,9 +4083,9 @@ function WaveJamApp({
                     <Text style={styles.mutedXs} numberOfLines={2}>
                       {canDrawOverlay
                         ? floatingOverlayEnabled
-                          ? 'Active • Floats controls over Spotify or YouTube Music while hosting'
+                          ? 'Active • Floats controls over JioSaavn or YT Music while hosting'
                           : 'Off • Float live Mute, Song & Listener controls over other apps'
-                        : 'Grant Display Over Other Apps to float host controls over Spotify / YT Music'}
+                        : 'Grant Display Over Other Apps to float host controls over JioSaavn / YT Music'}
                     </Text>
                   </View>
                   <View
@@ -5253,7 +5253,7 @@ function WaveJamApp({
             </View>
 
             <Text style={styles.mutedSm}>
-              Display live track names and artists from Spotify or YouTube Music across Host &amp; Listener screens in two quick steps:
+              Display live track names and artists from JioSaavn or YT Music across Host &amp; Listener screens in two quick steps:
             </Text>
 
             <View style={styles.mediaStepCard}>
