@@ -795,7 +795,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=38/);
+    assert.match(html, /\/js\/app\.js\?v=39/);
     assert.ok(html.includes('JioSaavn') && !html.includes('Spotify') && !html.includes('Instagram'));
     assert.ok(appJs.includes('JioSaavn') && !appJs.includes('Spotify') && !appJs.includes('Instagram'));
     assert.match(appJs, /\.\/player-engine\.js\?v=29/);
@@ -824,7 +824,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(stylesCss, /has-status-pill/);
     assert.match(stylesCss, /wjShimmerSweep/);
     assert.match(appJs, /\.\/visualizer\.js\?v=27/);
-    assert.match(appJs, /\.\/qr-scanner\.js\?v=27/);
+    assert.match(appJs, /\.\/qr-scanner\.js\?v=28/);
     assert.match(appJs, /\.\/rtc-peer\.js\?v=31/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
@@ -1238,7 +1238,10 @@ await test('QR Scanner decodes Host invite QR ImageData offline & Vibes broadcas
   const parsed = parseScannedQrPayload(decoded);
   assert.equal(parsed?.roomCode, 'JAM77');
   assert.equal(parsed?.origin, 'https://wavejam.onrender.com');
+  assert.equal(parseScannedQrPayload('wavejam.anubhavakhil.workers.dev/?room=xyz88')?.roomCode, 'XYZ88');
+  assert.equal(parseScannedQrPayload('wavejam://join/live42')?.roomCode, 'LIVE42');
   assert.equal(parseScannedQrPayload('room:party99')?.roomCode, 'PARTY99');
+  assert.equal(parseScannedQrPayload('code=beat22')?.roomCode, 'BEAT22');
   assert.equal(parseScannedQrPayload('javascript:alert(1)'), null);
 
   // Verify server broadcasts jam:reaction emojis cleanly with sender name intact

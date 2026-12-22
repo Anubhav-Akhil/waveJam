@@ -7,24 +7,43 @@ import jsQR from './vendor/jsqr.js';
 export function parseScannedQrPayload(rawText) {
   const text = String(rawText || '').trim();
   if (!text) return null;
+  if (/^(?:javascript|data|vbscript):/i.test(text)) return null;
 
   try {
-    if (/^https?:\/\//i.test(text)) {
-      const url = new URL(text);
-      const roomParam = (url.searchParams.get('room') || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
+    const hasHttp = /^https?:\/\//i.test(text);
+    const hasCustomScheme = /^wavejam:\/\//i.test(text);
+    const hasBareHost = !hasHttp && !hasCustomScheme && /^[^\s/?#]+\.[^\s/?#]+([/?#]|$)/i.test(text) && /[?&#]room=/i.test(text);
+    if (hasHttp || hasCustomScheme || hasBareHost) {
+      const candidate = hasHttp ? text : hasBareHost ? `https://${text}` : text;
+      const url = new URL(candidate);
+      let rawRoom = url.searchParams.get('room') || '';
+      if (!rawRoom && url.hash) {
+        const hashMatch = url.hash.match(/[?&#]room=([A-Za-z0-9_-]{2,16})/i);
+        if (hashMatch) rawRoom = hashMatch[1];
+      }
+      const roomParam = rawRoom.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
       if (roomParam.length >= 2) {
         return {
           roomCode: roomParam,
-          url: url.toString(),
-          origin: url.origin,
+          url: hasCustomScheme ? null : url.toString(),
+          origin: hasCustomScheme ? null : url.origin,
         };
       }
+      const deepMatch = candidate.match(/^wavejam:\/\/(?:room|join)\/([A-Za-z0-9_-]{2,16})/i);
+      if (deepMatch) {
+        return {
+          roomCode: deepMatch[1].toUpperCase(),
+          url: null,
+          origin: null,
+        };
+      }
+      return null;
     }
   } catch {
     // Fall through to bare code check
   }
 
-  const codeCandidate = text.toUpperCase().replace(/^ROOM[:=\s]+/, '').trim();
+  const codeCandidate = text.toUpperCase().replace(/^(?:ROOM|CODE)[:=\s]+/, '').trim();
   if (/^[A-Z0-9_-]{2,16}$/.test(codeCandidate)) {
     return {
       roomCode: codeCandidate,
@@ -89,16 +108,26 @@ export class QrCameraScanner {
 
     this.onStatus('Requesting camera permission…', 'info');
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 720 },
-          height: { ideal: 720 },
-        },
-        audio: false,
-      });
+      const attempts = [
+        { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        { video: { facingMode: { ideal: 'environment' } }, audio: false },
+        { video: true, audio: false },
+      ];
+      let lastErr = null;
+      for (const constraints of attempts) {
+        try {
+          this.stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+            throw err;
+          }
+        }
+      }
+      if (!this.stream && lastErr) throw lastErr;
     } catch (err) {
-      const msg = err?.name === 'NotAllowedError'
+      const msg = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError'
         ? 'Camera permission denied. Allow camera access or tap "Upload / Snap QR Photo" below.'
         : 'Could not open camera. Use "Upload / Snap QR Photo" below instead.';
       this.onStatus(msg, 'warn');
@@ -106,7 +135,11 @@ export class QrCameraScanner {
     }
 
     this.videoEl.srcObject = this.stream;
+    this.videoEl.muted = true;
+    this.videoEl.playsInline = true;
+    this.videoEl.autoplay = true;
     this.videoEl.setAttribute('playsinline', 'true');
+    this.videoEl.setAttribute('muted', 'true');
     await this.videoEl.play().catch(() => {});
     this.active = true;
     this.onStatus('Point camera at the Host QR code…', 'info');
@@ -133,6 +166,7 @@ export class QrCameraScanner {
 
   async scanImageFile(file) {
     if (!file) return;
+    this.stop();
     this.onStatus('Reading QR image…', 'info');
 
     let source = null;
@@ -167,15 +201,25 @@ export class QrCameraScanner {
       height = source.naturalHeight || source.height;
     }
 
-    const maxDim = 960;
+    const maxDim = 1400;
     const scale = Math.min(1, maxDim / Math.max(1, width, height));
     const targetW = Math.max(1, Math.round(width * scale));
     const targetH = Math.max(1, Math.round(height * scale));
     const ctx = this._ensureCanvas(targetW, targetH);
     ctx.drawImage(source, 0, 0, targetW, targetH);
+
+    let raw = await this._decodeCanvas(targetW, targetH);
+    if (!raw && width >= 300 && height >= 300) {
+      const side = Math.round(Math.min(width, height) * 0.72);
+      const sx = Math.round((width - side) / 2);
+      const sy = Math.round((height - side) / 2);
+      const cropDim = Math.min(960, Math.max(480, side));
+      const cropCtx = this._ensureCanvas(cropDim, cropDim);
+      cropCtx.drawImage(source, sx, sy, side, side, 0, 0, cropDim, cropDim);
+      raw = await this._decodeCanvas(cropDim, cropDim);
+    }
     if (typeof source.close === 'function') source.close();
 
-    const raw = await this._decodeCanvas(targetW, targetH);
     if (raw) {
       this._handleRawText(raw);
     } else {
@@ -218,13 +262,22 @@ export class QrCameraScanner {
         try {
           const vw = this.videoEl.videoWidth;
           const vh = this.videoEl.videoHeight;
-          const maxDim = 640;
+          const maxDim = 960;
           const scale = Math.min(1, maxDim / Math.max(1, vw, vh));
           const w = Math.max(1, Math.round(vw * scale));
           const h = Math.max(1, Math.round(vh * scale));
           const ctx = this._ensureCanvas(w, h);
           ctx.drawImage(this.videoEl, 0, 0, w, h);
-          const raw = await this._decodeCanvas(w, h);
+          let raw = await this._decodeCanvas(w, h);
+          if (!raw && vw >= 320 && vh >= 320) {
+            const side = Math.round(Math.min(vw, vh) * 0.68);
+            const sx = Math.round((vw - side) / 2);
+            const sy = Math.round((vh - side) / 2);
+            const cropSize = Math.min(720, side);
+            const cropCtx = this._ensureCanvas(cropSize, cropSize);
+            cropCtx.drawImage(this.videoEl, sx, sy, side, side, 0, 0, cropSize, cropSize);
+            raw = await this._decodeCanvas(cropSize, cropSize);
+          }
           if (raw && this._handleRawText(raw)) {
             return;
           }

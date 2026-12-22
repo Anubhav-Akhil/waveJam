@@ -16,7 +16,9 @@
     native <methods>;
 }
 -keep class org.webrtc.** { *; }
+-keep class com.google.zxing.** { *; }
 -dontwarn org.webrtc.**
+-dontwarn com.google.zxing.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**

@@ -14,20 +14,43 @@ export function parseScannedQrPayload(rawText: string): ParsedQrPayload | null {
   const text = String(rawText || '').trim();
   if (!text) return null;
 
-  const urlMatch = text.match(/^(https?:\/\/[^/?#\s]+)([^#\s]*)/i);
-  if (urlMatch) {
-    const origin = urlMatch[1];
-    const queryMatch = text.match(/[?&]room=([A-Za-z0-9_-]{2,16})/i);
+  if (/^javascript:/i.test(text) || /^data:/i.test(text) || /^vbscript:/i.test(text)) {
+    return null;
+  }
+
+  const normalizedUrl =
+    /^https?:\/\//i.test(text) || /^wavejam:\/\//i.test(text)
+      ? text
+      : /^[^\s/?#]+\.[^\s/?#]+([/?#]|$)/i.test(text) && /[?&]room=/i.test(text)
+        ? `https://${text}`
+        : null;
+
+  if (normalizedUrl) {
+    const queryMatch = normalizedUrl.match(/[?&#]room=([A-Za-z0-9_-]{2,16})/i);
     if (queryMatch) {
+      let origin: string | null = null;
+      const httpMatch = normalizedUrl.match(/^(https?:\/\/[^/?#\s]+)/i);
+      if (httpMatch) {
+        origin = httpMatch[1];
+      }
       return {
         roomCode: queryMatch[1].toUpperCase(),
-        url: text,
+        url: /^https?:\/\//i.test(normalizedUrl) ? normalizedUrl : null,
         origin,
       };
     }
+    const deepMatch = normalizedUrl.match(/^wavejam:\/\/(?:room|join)\/([A-Za-z0-9_-]{2,16})/i);
+    if (deepMatch) {
+      return {
+        roomCode: deepMatch[1].toUpperCase(),
+        url: null,
+        origin: null,
+      };
+    }
+    return null;
   }
 
-  const bare = text.toUpperCase().replace(/^ROOM[:=\s]+/, '').trim();
+  const bare = text.toUpperCase().replace(/^(?:ROOM|CODE)[:=\s]+/, '').trim();
   if (/^[A-Z0-9_-]{2,16}$/.test(bare)) {
     return {
       roomCode: bare,

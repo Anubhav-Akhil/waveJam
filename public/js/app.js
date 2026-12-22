@@ -4,7 +4,7 @@ import { ADAPTIVE_PROFILE_LADDER, OPUS_ADAPTIVE_LADDER, getStreamProfile } from 
 import { SyncPlayerEngine } from './player-engine.js?v=29';
 import { WaveJamRtcPeer } from './rtc-peer.js?v=31';
 import { renderQrSvg } from './qrcode.js?v=27';
-import { QrCameraScanner } from './qr-scanner.js?v=27';
+import { QrCameraScanner } from './qr-scanner.js?v=28';
 import { AudioVisualizer } from './visualizer.js?v=27';
 import { showStatus, showCustomStatus, hideStatus } from './statusPopup.js?v=31';
 
@@ -24,6 +24,7 @@ const state = {
   playlistIndex: 0,
   reconnectTimer: null,
   desiredSession: null, // persists across transient WebSocket drops for auto-rejoin
+  pendingQrJoin: null,
   inRoomHistoryEntry: false,
   autoAdaptMode: false,
   autoSyncEnabled: true,
@@ -350,7 +351,16 @@ function handleServerMessage(msg) {
   switch (msg.type) {
     case 'hello':
       state.clientId = msg.clientId;
-      if (state.desiredSession) {
+      if (state.pendingQrJoin) {
+        const pj = state.pendingQrJoin;
+        state.pendingQrJoin = null;
+        sendJson({
+          type: 'room:join',
+          roomCode: pj.roomCode,
+          name: pj.name,
+          deviceType: isMobile ? 'mobile' : 'desktop',
+        });
+      } else if (state.desiredSession) {
         const s = state.desiredSession;
         if (s.role === 'host') {
           sendJson({
@@ -2628,8 +2638,8 @@ function handleScannedQr(parsed) {
     return;
   }
   showBanner(`QR scanned! Joining room ${parsed.roomCode}…`, 'info');
+  localStorage.setItem('wavejam_listener_name', name);
   if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-    localStorage.setItem('wavejam_listener_name', name);
     sendJson({
       type: 'room:join',
       roomCode: parsed.roomCode,
@@ -2637,7 +2647,10 @@ function handleScannedQr(parsed) {
       deviceType: isMobile ? 'mobile' : 'desktop',
     });
   } else {
-    $('joinCodeInput').focus();
+    state.pendingQrJoin = { roomCode: parsed.roomCode, name };
+    if (!state.ws || state.ws.readyState === WebSocket.CLOSED || state.ws.readyState === WebSocket.CLOSING) {
+      connectWebSocket();
+    }
   }
 }
 

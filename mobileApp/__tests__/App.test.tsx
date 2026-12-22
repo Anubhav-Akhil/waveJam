@@ -79,7 +79,18 @@ test('parseScannedQrPayload and normalizeServerUrl handle invite links and LAN I
     url: 'https://wavejam.onrender.com/?room=jam77',
     origin: 'https://wavejam.onrender.com',
   });
+  expect(parseScannedQrPayload('wavejam.anubhavakhil.workers.dev/?room=xyz88')).toEqual({
+    roomCode: 'XYZ88',
+    url: 'https://wavejam.anubhavakhil.workers.dev/?room=xyz88',
+    origin: 'https://wavejam.anubhavakhil.workers.dev',
+  });
+  expect(parseScannedQrPayload('wavejam://join/live42')).toEqual({
+    roomCode: 'LIVE42',
+    url: null,
+    origin: null,
+  });
   expect(parseScannedQrPayload('room:party99')?.roomCode).toBe('PARTY99');
+  expect(parseScannedQrPayload('code=beat22')?.roomCode).toBe('BEAT22');
   expect(parseScannedQrPayload('javascript:alert(1)')).toBeNull();
 
   expect(normalizeServerUrl('192.168.1.5')).toBe('http://192.168.1.5:3000');
@@ -2759,6 +2770,17 @@ it('supports Opus codecs in CODEC_OPTIONS, Host UI selection, and Android native
     const captureKt = fs.readFileSync(path.join(androidDir, 'WaveJamCaptureService.kt'), 'utf8');
     const engineKt = fs.readFileSync(path.join(androidDir, 'WaveJamPlayerEngine.kt'), 'utf8');
     const coordKt = fs.readFileSync(path.join(androidDir, 'WaveJamCoordinator.kt'), 'utf8');
+    const qrScannerKt = fs.readFileSync(path.join(androidDir, 'WaveJamQrScannerActivity.kt'), 'utf8');
+    const moduleKt = fs.readFileSync(path.join(androidDir, 'WaveJamModule.kt'), 'utf8');
+    const manifestXml = fs.readFileSync(path.join(rootDir, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+    const buildGradle = fs.readFileSync(path.join(rootDir, 'android/app/build.gradle'), 'utf8');
+
+    expect(manifestXml).toContain('android.permission.CAMERA');
+    expect(manifestXml).toContain('.WaveJamQrScannerActivity');
+    expect(buildGradle).toContain('com.google.zxing:core');
+    expect(moduleKt).toContain('WaveJamQrScannerActivity::class.java');
+    expect(qrScannerKt).toContain('CameraManager');
+    expect(qrScannerKt).toContain('MultiFormatReader');
 
     expect(jamProtoKt).toContain('const val CODEC_OPUS: Int = 3');
     expect(jamProtoKt).toContain('OPUS_ADAPTIVE_LADDER');

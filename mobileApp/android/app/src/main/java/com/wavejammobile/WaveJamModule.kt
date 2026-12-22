@@ -28,9 +28,6 @@ import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.modules.core.PermissionAwareActivity
 import com.facebook.react.modules.core.PermissionListener
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -47,6 +44,7 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
     const val REQ_PICK_AUDIO_FILES = 8043
     const val REQ_PICK_AUDIO_FOLDER = 8044
     const val REQ_INSTALL_UNKNOWN_APPS = 8045
+    const val REQ_SCAN_QR = 8046
     const val PREF_OFFLINE_FOLDER_URI = "wavejam_offline_folder_uri"
     private const val DEFAULT_RELEASE_MANIFEST_URL =
       "https://github.com/Anubhav-Akhil/waveJam/releases/latest/download/waveJam-release.json"
@@ -60,6 +58,7 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   private var pendingMicPromise: Promise? = null
   private var pendingFilePickerPromise: Promise? = null
   private var pendingFolderPickerPromise: Promise? = null
+  private var pendingQrPromise: Promise? = null
   private var pendingInstallApkUri: Uri? = null
   private var pendingInstallFilePath: String = ""
   private var pendingSysCodec: String = "adpcm"
@@ -213,6 +212,24 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
               "filePath" to apkPath,
               "message" to "Allow 'Install unknown apps' for waveJam to complete installation.",
             ))
+          }
+        }
+      } else if (requestCode == REQ_SCAN_QR) {
+        val promise = pendingQrPromise
+        pendingQrPromise = null
+        if (resultCode == Activity.RESULT_OK) {
+          val raw = data?.getStringExtra(WaveJamQrScannerActivity.EXTRA_QR_TEXT)?.trim().orEmpty()
+          if (raw.isNotEmpty()) {
+            promise?.resolve(raw)
+          } else {
+            promise?.reject("SCAN_FAILED", "QR code was empty.")
+          }
+        } else {
+          val errMsg = data?.getStringExtra(WaveJamQrScannerActivity.EXTRA_QR_ERROR)
+          if (!errMsg.isNullOrBlank()) {
+            promise?.reject("SCAN_FAILED", errMsg)
+          } else {
+            promise?.reject("CANCELLED", "QR scan cancelled")
           }
         }
       }
@@ -665,24 +682,16 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
       promise.reject("NO_ACTIVITY", "Activity unavailable")
       return
     }
-    try {
-      val options = GmsBarcodeScannerOptions.Builder()
-        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-        .enableAutoZoom()
-        .build()
-      val scanner = GmsBarcodeScanning.getClient(activity, options)
-      scanner.startScan()
-        .addOnSuccessListener { barcode ->
-          promise.resolve(barcode.rawValue ?: "")
-        }
-        .addOnCanceledListener {
-          promise.reject("CANCELLED", "QR scan cancelled")
-        }
-        .addOnFailureListener { err ->
-          promise.reject("SCAN_FAILED", err.localizedMessage ?: "QR scanner unavailable on this device")
-        }
-    } catch (err: Exception) {
-      promise.reject("SCAN_FAILED", err.localizedMessage ?: "QR scanner error")
+    activity.runOnUiThread {
+      try {
+        pendingQrPromise?.reject("CANCELLED", "QR scan cancelled")
+        pendingQrPromise = promise
+        val intent = Intent(activity, WaveJamQrScannerActivity::class.java)
+        activity.startActivityForResult(intent, REQ_SCAN_QR)
+      } catch (err: Exception) {
+        pendingQrPromise = null
+        promise.reject("SCAN_FAILED", err.localizedMessage ?: "QR scanner unavailable on this device")
+      }
     }
   }
 

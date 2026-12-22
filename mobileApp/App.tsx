@@ -2066,17 +2066,40 @@ function WaveJamApp({
         return;
       }
 
-      if (parsed.origin && parsed.origin !== serverUrl) {
-        const nextUrl = normalizeServerUrl(parsed.origin);
-        setServerUrl(nextUrl);
-        setServerDraft(nextUrl);
-        WaveJamNative.setPref('wavejam_server_url', nextUrl);
-        WaveJamNative.connect(nextUrl);
-        showToast(`Switched server & loaded room ${parsed.roomCode}. Tap Join once connected!`, 'info');
+      const currentNorm = normalizeServerUrl(serverUrl);
+      const scannedNorm = parsed.origin ? normalizeServerUrl(parsed.origin) : '';
+      const cleanName = listenerName.trim();
+      if (scannedNorm && scannedNorm.toLowerCase() !== currentNorm.toLowerCase()) {
+        setServerUrl(scannedNorm);
+        setServerDraft(scannedNorm);
+        WaveJamNative.setPref('wavejam_server_url', scannedNorm);
+        if (cleanName) {
+          WaveJamNative.setPref('wavejam_listener_name', cleanName);
+          pendingConnectActionRef.current = {
+            kind: 'join',
+            roomCode: parsed.roomCode,
+            name: cleanName,
+          };
+          showToast(`Connecting & joining room ${parsed.roomCode}…`, 'info');
+        } else {
+          showToast(`Switched server & loaded room ${parsed.roomCode}. Enter your name & tap Join!`, 'info');
+        }
+        WaveJamNative.connect(scannedNorm);
         return;
       }
-      if (listenerName.trim()) {
-        handleJoinRoom(parsed.roomCode);
+      if (cleanName) {
+        if (connStatus !== 'connected') {
+          WaveJamNative.setPref('wavejam_listener_name', cleanName);
+          pendingConnectActionRef.current = {
+            kind: 'join',
+            roomCode: parsed.roomCode,
+            name: cleanName,
+          };
+          WaveJamNative.connect(currentNorm);
+          showToast(`Scanned room ${parsed.roomCode} — joining once connected…`, 'info');
+        } else {
+          handleJoinRoom(parsed.roomCode);
+        }
       } else {
         showToast(`Scanned room ${parsed.roomCode}! Enter your name below and tap Join.`, 'info');
       }
