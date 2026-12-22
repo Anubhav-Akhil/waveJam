@@ -365,7 +365,7 @@ export class RoomManager {
       if (drops >= 4 || maxRttMs >= 380 || maxCushionMs >= 90 || anyBuffering) {
         quality = 'poor';
         suggestedCodec = 'adpcm-ultra';
-      } else if (drops >= 1 || maxRttMs >= 190 || maxBufferedBytes > 16384 || maxCushionMs >= 35) {
+      } else if (drops >= 2 || maxRttMs >= 260 || maxBufferedBytes > 24576 || maxCushionMs >= 65) {
         quality = 'moderate';
         suggestedCodec = 'adpcm-low';
       }

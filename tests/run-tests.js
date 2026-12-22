@@ -795,7 +795,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=34/);
+    assert.match(html, /\/js\/app\.js\?v=35/);
     assert.match(appJs, /\.\/player-engine\.js\?v=29/);
     assert.match(appJs, /\.\/dsp-core\.js\?v=28/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=31/);
@@ -812,7 +812,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /id="spatialSubSplitBtn"/);
     assert.match(html, /id="spatialResetAllBtn"/);
     assert.match(html, /id="hostSpatialList"/);
-    assert.match(appJs, /\.\/capture-engine\.js\?v=31/);
+    assert.match(appJs, /\.\/capture-engine\.js\?v=32/);
     assert.match(appJs, /OPUS_ADAPTIVE_LADDER/);
     assert.match(appJs, /onCodecFallback/);
     assert.match(appJs, /onUnsupportedCodec/);
@@ -823,7 +823,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(stylesCss, /wjShimmerSweep/);
     assert.match(appJs, /\.\/visualizer\.js\?v=27/);
     assert.match(appJs, /\.\/qr-scanner\.js\?v=27/);
-    assert.match(appJs, /\.\/rtc-peer\.js\?v=30/);
+    assert.match(appJs, /\.\/rtc-peer\.js\?v=31/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
     assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
@@ -2634,6 +2634,97 @@ await test('Opus codec JAM1 framing, OpusHead pre-skip compensation, WebCodecs r
   assert.match(peSrc, /player-worklet\.js\?v=29/);
   assert.match(peSrc, /decodedPacket/);
   assert.match(pwSrc, /decodedPacket/);
+
+  // Multi-frame Opus batch must advance captureServerTimeMs by exact +20.0ms per frame without double-adding
+  const batchPackets = [];
+  let bSeq = 0;
+  const batchEnc = new OpusWebEncoder({
+    EncoderCtor: MockAudioEncoder,
+    AudioDataCtor: MockAudioData,
+    onPacket: (buf) => batchPackets.push(buf),
+  });
+  batchEnc.encodeFrames(new Float32Array(2400).fill(0.25), new Float32Array(2400).fill(0.25), 48000, 10000, {
+    generation: 5,
+    channels: 2,
+    bitrateBps: 128000,
+    getNextSeq: () => bSeq++,
+  });
+  batchEnc.encodeFrames(new Float32Array(960).fill(0.25), new Float32Array(960).fill(0.25), 48000, 10050, {
+    generation: 5,
+    channels: 2,
+    bitrateBps: 128000,
+    getNextSeq: () => bSeq++,
+  });
+  assert.equal(batchPackets.length, 3);
+  const bt0 = unpackRawAudioPacketHeader(batchPackets[0]).captureServerTimeMs;
+  const bt1 = unpackRawAudioPacketHeader(batchPackets[1]).captureServerTimeMs;
+  const bt2 = unpackRawAudioPacketHeader(batchPackets[2]).captureServerTimeMs;
+  assert.ok(Math.abs((bt1 - bt0) - 20.0) < 0.05, `Frame 1 delta expected 20ms, got ${bt1 - bt0}`);
+  assert.ok(Math.abs((bt2 - bt1) - 20.0) < 0.05, `Frame 2 delta expected 20ms, got ${bt2 - bt1}`);
+});
+
+await test('Web host capture hardware-clock anchoring & WebRTC Opus fastDc routing prevent tab-batch glitches', async () => {
+  const { AudioCaptureEngine } = await import('../public/js/capture-engine.js');
+  const { WaveJamRtcPeer } = await import('../public/js/rtc-peer.js');
+  const { CODEC_OPUS, packRawAudioPacket, unpackRawAudioPacketHeader } = await import('../public/js/dsp-core.js');
+
+  const emitted = [];
+  const pNow = performance.now();
+  const cap = new AudioCaptureEngine({
+    clockSync: { offsetMs: 1000, nowServerMs: () => pNow + 1000 },
+    onPacket: (buf) => emitted.push(buf),
+  });
+  cap.isCapturing = true;
+  cap.sampleRate = 48000;
+  cap.generation = 1;
+  cap.setCodec('adpcm');
+  cap.audioCtx = {
+    currentTime: 10.16,
+    baseLatency: 0.015,
+    getOutputTimestamp: () => ({ contextTime: 10.16, performanceTime: pNow }),
+  };
+
+  // Simulate 10 chunks batched in a single delayed main-thread callback while audioTimeSec steps 16ms each
+  for (let i = 0; i < 10; i++) {
+    const l = new Float32Array(768).fill(0.1);
+    const r = new Float32Array(768).fill(0.1);
+    cap._handleCapturedChunk(l, r, 768, 10.016 + i * 0.016);
+  }
+  assert.equal(emitted.length, 10);
+  for (let i = 1; i < emitted.length; i++) {
+    const prevMs = unpackRawAudioPacketHeader(emitted[i - 1]).captureServerTimeMs;
+    const curMs = unpackRawAudioPacketHeader(emitted[i]).captureServerTimeMs;
+    assert.ok(Math.abs((curMs - prevMs) - 16.0) < 0.05, `Expected smooth 16.0ms spacing under batch delivery, got ${curMs - prevMs}`);
+  }
+
+  // Verify CODEC_OPUS prefers zero-retransmit fastDc with 64KB cap (never head-of-line stalled by OOO=28ms)
+  const fastSent = [];
+  const slowSent = [];
+  const peer = new WaveJamRtcPeer({ sendSignal: () => {}, getServerNowMs: () => 5000 });
+  peer.peers.set('p-opus', {
+    peerId: 'p-opus',
+    closed: false,
+    iceHealthy: true,
+    dc: { readyState: 'open', bufferedAmount: 0, send: (b) => slowSent.push(b) },
+    fastDc: { readyState: 'open', bufferedAmount: 0, send: (b) => fastSent.push(b) },
+    ctrlDc: null,
+  });
+  const opusPkt = packRawAudioPacket({
+    codec: CODEC_OPUS,
+    channels: 2,
+    generation: 1,
+    seq: 1,
+    sampleRate: 48000,
+    frameCount: 960,
+    captureServerTimeMs: 5000,
+    payload: new Uint8Array([0xfc, 1, 2, 3]),
+  });
+  peer.broadcastBinary(opusPkt);
+  assert.equal(fastSent.length, 1, 'CODEC_OPUS should route via fastDc (maxRetransmits=0)');
+  assert.equal(slowSent.length, 0);
+
+  const rtcSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'rtc-peer.js'), 'utf8');
+  assert.match(rtcSrc, /OOO_HOLD_MS = 10/);
 });
 
 console.log(`\nSummary: ${passed} tests passed.\n`);

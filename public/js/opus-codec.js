@@ -212,11 +212,11 @@ export class OpusWebEncoder {
 
     const fTarget = this.frameTarget;
     let consumed = 0;
-    const blockDurMs = (fTarget / OPUS_SAMPLE_RATE) * 1000;
     const blockDurUs = Math.round((fTarget / OPUS_SAMPLE_RATE) * 1_000_000);
+    const baseStartMs = this._stageStartMs ?? captureServerTimeMs;
 
     while (this._stageCount - consumed >= fTarget) {
-      const blockCapMs = (this._stageStartMs ?? captureServerTimeMs) + (consumed / OPUS_SAMPLE_RATE) * 1000;
+      const blockCapMs = baseStartMs + (consumed / OPUS_SAMPLE_RATE) * 1000;
       const ptsUs = this._ptsUs;
       this._ptsUs += blockDurUs;
 
@@ -256,9 +256,6 @@ export class OpusWebEncoder {
       }
 
       consumed += fTarget;
-      if (this._stageStartMs !== null) {
-        this._stageStartMs = blockCapMs + blockDurMs;
-      }
     }
 
     if (consumed > 0) {
@@ -266,6 +263,7 @@ export class OpusWebEncoder {
       if (rem > 0) {
         this._stageL.copyWithin(0, consumed, this._stageCount);
         this._stageR.copyWithin(0, consumed, this._stageCount);
+        this._stageStartMs = baseStartMs + (consumed / OPUS_SAMPLE_RATE) * 1000;
       } else {
         this._stageStartMs = null;
       }

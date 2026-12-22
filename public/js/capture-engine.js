@@ -366,11 +366,16 @@ export class AudioCaptureEngine {
     await this.stop(null, { silentCallback: true });
 
     const ctx = new (window.AudioContext || window.webkitAudioContext)({
-      latencyHint: 'interactive',
+      latencyHint: 'balanced',
     });
     if (ctx.state === 'suspended') {
       await ctx.resume();
     }
+    ctx.onstatechange = () => {
+      if (this.isCapturing && this.audioCtx === ctx && ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+    };
 
     this.audioCtx = ctx;
     this.stream = stream;
@@ -440,7 +445,7 @@ export class AudioCaptureEngine {
         });
         worklet.port.onmessage = (e) => {
           if (e.data?.type === 'chunk') {
-            this._handleCapturedChunk(e.data.left, e.data.right, e.data.frameCount);
+            this._handleCapturedChunk(e.data.left, e.data.right, e.data.frameCount, e.data.audioTimeSec);
           }
         };
         limiterNode.connect(worklet);
@@ -462,7 +467,7 @@ export class AudioCaptureEngine {
           inBuf.numberOfChannels > 1
             ? new Float32Array(inBuf.getChannelData(1))
             : new Float32Array(left);
-        this._handleCapturedChunk(left, right, left.length);
+        this._handleCapturedChunk(left, right, left.length, ctx.currentTime);
       };
       limiterNode.connect(scriptNode);
       scriptNode.connect(silentGain);
@@ -470,12 +475,34 @@ export class AudioCaptureEngine {
     }
   }
 
-  _handleCapturedChunk(left, right, frameCount) {
+  _handleCapturedChunk(left, right, frameCount, audioTimeSec = null) {
     if (!this.isCapturing) return;
 
     const chunkDurMs = (frameCount / this.sampleRate) * 1000;
-    const captureBaseLatMs = Math.min(35, Math.max(0, (this.audioCtx?.baseLatency || 0) * 1000));
-    const measuredStartMs = this.clockSync.nowServerMs() - chunkDurMs - captureBaseLatMs;
+    const captureBaseLatMs = Math.min(60, Math.max(0, (this.audioCtx?.baseLatency || 0) * 1000));
+    let chunkEndServerMs = this.clockSync.nowServerMs();
+    if (Number.isFinite(audioTimeSec) && audioTimeSec > 0 && this.audioCtx) {
+      const ts =
+        typeof this.audioCtx.getOutputTimestamp === 'function'
+          ? this.audioCtx.getOutputTimestamp()
+          : null;
+      const perfNow = typeof performance !== 'undefined' ? performance.now() : 0;
+      const offsetMs = Number.isFinite(this.clockSync?.offsetMs) ? this.clockSync.offsetMs : 0;
+      if (
+        ts &&
+        Number.isFinite(ts.contextTime) &&
+        ts.contextTime > 0 &&
+        Number.isFinite(ts.performanceTime) &&
+        ts.performanceTime > 0 &&
+        Math.abs(ts.performanceTime - perfNow) < 1000
+      ) {
+        chunkEndServerMs = ts.performanceTime + offsetMs + (audioTimeSec - ts.contextTime) * 1000;
+      } else if (Number.isFinite(this.audioCtx.currentTime)) {
+        chunkEndServerMs =
+          perfNow + offsetMs - Math.max(0, (this.audioCtx.currentTime - audioTimeSec) * 1000);
+      }
+    }
+    const measuredStartMs = chunkEndServerMs - chunkDurMs - captureBaseLatMs;
 
     if (this.captureOriginServerMs === null) {
       this.captureOriginServerMs = measuredStartMs;

@@ -17,7 +17,7 @@ const CTRL_CHANNEL_OPTIONS = { ordered: false, maxRetransmits: 0 };
 const MAX_DC_BUFFER_BYTES = 64 * 1024;
 const MAX_PCM_DC_BUFFER_BYTES = 16 * 1024;
 const RETRY_DELAY_MS = 6000;
-const OOO_HOLD_MS = 28;
+const OOO_HOLD_MS = 10;
 
 /**
  * WebRTC DataChannel peer manager for low-latency direct P2P audio & P2P clock sync.
@@ -130,14 +130,16 @@ export class WaveJamRtcPeer {
 
   broadcastBinary(arrayBuffer) {
     const view = arrayBuffer instanceof ArrayBuffer ? new Uint8Array(arrayBuffer) : null;
-    const isPcm16 = Boolean(view && view.byteLength >= 5 && view[4] === 1);
+    const codecId = view && view.byteLength >= 5 ? view[4] : 0;
+    const isPcm16 = codecId === 1;
+    const preferFast = isPcm16 || codecId === 3;
     const maxBufferBytes = isPcm16 ? MAX_PCM_DC_BUFFER_BYTES : MAX_DC_BUFFER_BYTES;
     let openCount = 0;
     let sentCount = 0;
     for (const entry of this.peers.values()) {
       const fastOpen = entry.fastDc && entry.fastDc.readyState === 'open';
       const dcOpen = entry.dc && entry.dc.readyState === 'open';
-      const targetDc = isPcm16 && fastOpen ? entry.fastDc : dcOpen ? entry.dc : fastOpen ? entry.fastDc : null;
+      const targetDc = preferFast && fastOpen ? entry.fastDc : dcOpen ? entry.dc : fastOpen ? entry.fastDc : null;
       if (!targetDc) continue;
       openCount++;
       if (targetDc.bufferedAmount > maxBufferBytes) continue;
@@ -423,6 +425,8 @@ export class WaveJamRtcPeer {
       if (entry.closed) return;
       if (this.role === 'listener') {
         this._emitListenerP2pState();
+      } else if (this.role === 'host') {
+        this.onPeerStats?.();
       }
     };
 

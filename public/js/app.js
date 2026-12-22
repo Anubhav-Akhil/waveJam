@@ -1,8 +1,8 @@
 import { ClockSync } from './clock-sync.js?v=27';
-import { AudioCaptureEngine } from './capture-engine.js?v=31';
+import { AudioCaptureEngine } from './capture-engine.js?v=32';
 import { ADAPTIVE_PROFILE_LADDER, OPUS_ADAPTIVE_LADDER, getStreamProfile } from './dsp-core.js?v=28';
 import { SyncPlayerEngine } from './player-engine.js?v=29';
-import { WaveJamRtcPeer } from './rtc-peer.js?v=30';
+import { WaveJamRtcPeer } from './rtc-peer.js?v=31';
 import { renderQrSvg } from './qrcode.js?v=27';
 import { QrCameraScanner } from './qr-scanner.js?v=27';
 import { AudioVisualizer } from './visualizer.js?v=27';
@@ -173,7 +173,7 @@ const captureEngine = new AudioCaptureEngine({
       const isPcm16 = Boolean(hdr && hdr.byteLength >= 5 && hdr[4] === 1);
       const maxWsQueued = isPcm16 ? 12 * 1024 : 64 * 1024;
       const queued = state.ws.bufferedAmount;
-      if (queued > 12 * 1024) {
+      if (queued > 24 * 1024) {
         maybeAdaptStreamQuality(queued > 48 * 1024 ? 'poor' : 'moderate', 'adpcm-low');
       }
       if (queued <= maxWsQueued) {
@@ -1286,7 +1286,7 @@ function maybeAdaptStreamQuality(quality, suggestedCodec) {
 
   if (quality === 'poor' || quality === 'moderate') {
     state.lastPoorNetworkAt = now;
-    if (now - state.lastAdaptAt < 4000) return;
+    if (now - state.lastAdaptAt < 6000) return;
 
     let nextIdx = Math.min(ladder.length - 1, idx + 1);
     if (quality === 'poor' && suggestedCodec) {
@@ -1305,7 +1305,7 @@ function maybeAdaptStreamQuality(quality, suggestedCodec) {
       });
     }
   } else if (quality === 'good' && idx > 0) {
-    if (now - state.lastPoorNetworkAt > 18000 && now - state.lastAdaptAt > 12000) {
+    if (now - state.lastPoorNetworkAt > 45000 && now - state.lastAdaptAt > 30000) {
       state.lastAdaptAt = now;
       const targetProfile = ladder[idx - 1];
       const meta = captureEngine.setCodec(targetProfile);
