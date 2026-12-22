@@ -2543,6 +2543,13 @@ body.theme-receiver .receiver-mini-dock {
   .landing-hero-card,
   .app-download-card,
   .room-layout { grid-template-columns: 1fr; }
+  .stage-col,
+  .side-col { display: contents; }
+  #stageCard { order: 1; }
+  #hostDeck { order: 2; }
+  #playerDeck { order: 3; }
+  #squadCard { order: 4; }
+  #vibesCard { order: 5; }
   .lobby-two-col { grid-template-columns: minmax(0, 1.18fr) minmax(220px, 0.88fr); }
   .roster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .arvo-dock-right, .arvo-dock-track { display: none; }

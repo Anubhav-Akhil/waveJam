@@ -654,7 +654,6 @@ function syncRoomCardPlacement(isHost) {
   const stageCard = $('stageCard');
   const vibesCard = $('vibesCard');
   const hostDeck = $('hostDeck');
-  const squadCard = $('squadCard');
   if (!stageCol || !sideCol || !stageCard || !vibesCard) return;
 
   if (isHost) {
@@ -666,12 +665,12 @@ function syncRoomCardPlacement(isHost) {
       sideCol.prepend(stageCard);
     }
   } else {
-    // Receiver: keep Visualizer Stage first on left/top and Vibes & Notes (chat) at bottom of right column
+    // Receiver: keep Visualizer Stage first on left/top and Vibes & Notes (chat) directly below it in the left column
     if (stageCard.parentElement !== stageCol) {
       hostDeck ? hostDeck.after(stageCard) : stageCol.appendChild(stageCard);
     }
-    if (vibesCard.parentElement !== sideCol || (squadCard && squadCard.nextElementSibling !== vibesCard)) {
-      sideCol.appendChild(vibesCard);
+    if (vibesCard.parentElement !== stageCol || stageCard.nextElementSibling !== vibesCard) {
+      stageCard.after(vibesCard);
     }
   }
 }

@@ -793,9 +793,9 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/favicon-32\.png\?v=22/);
     assert.match(html, /\/apple-touch-icon\.png\?v=22/);
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
-    assert.match(html, /\/styles\.css\?v=25/);
+    assert.match(html, /\/styles\.css\?v=26/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=30/);
+    assert.match(html, /\/js\/app\.js\?v=31/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=29/);
     assert.match(appJs, /\.\/capture-engine\.js\?v=30/);
     assert.match(appJs, /notifyRoomMemberChanges/);
@@ -854,6 +854,9 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(appJs, /wavejam_active_session/);
     assert.match(appJs, /primeRestoredRoomUI/);
     assert.match(appJs, /syncRoomCardPlacement/);
+    assert.match(appJs, /function syncRoomCardPlacement[\s\S]*?stageCard\.after\(vibesCard\)/);
+    assert.match(stylesCss, /@media\s*\(max-width:\s*960px\)[\s\S]*?\.stage-col,\s*\.side-col\s*\{\s*display:\s*contents;/);
+    assert.match(stylesCss, /#vibesCard\s*\{\s*order:\s*5;\s*\}/);
     assert.match(appJs, /appendVibeMessage/);
     assert.match(appJs, /QrCameraScanner/);
     assert.match(appJs, /updateHostGuides/);
