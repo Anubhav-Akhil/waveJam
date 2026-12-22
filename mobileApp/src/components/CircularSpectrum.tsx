@@ -168,6 +168,6 @@ const styles = StyleSheet.create({
   },
   vinylInnerRing: {
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.20)',
+    borderColor: 'rgba(255,255,255,0.34)',
   },
 });

@@ -2283,3 +2283,164 @@ test('Party Mode opens settings dropdown when turned ON and configures Beat-Sync
     });
   }
 });
+
+test('Mic off, codec changed, and mute broadcast trigger pills; Capture Boost is 0.5x; Online copy card & monochrome UI work', async () => {
+  const prevAvailable = WaveJamNative.isAvailable;
+  const listeners: Record<string, (p: any) => void> = {};
+  const origAddListener = WaveJamNative.addListener;
+  const origConnect = WaveJamNative.connect;
+  const origGetPref = WaveJamNative.getPref;
+  const origSetPref = WaveJamNative.setPref;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const origSetCodec = WaveJamNative.setCodec;
+  const origSetCaptureMuted = WaveJamNative.setCaptureMuted;
+  const origCopyText = WaveJamNative.copyText;
+  const origSetInputGain = WaveJamNative.setInputGain;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.addListener = jest.fn((event, cb) => {
+    listeners[event] = cb;
+    return { remove: () => {} };
+  });
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
+  WaveJamNative.setPref = jest.fn();
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 80,
+    versionName: '1.0.80',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.setCodec = jest.fn();
+  WaveJamNative.setCaptureMuted = jest.fn();
+  WaveJamNative.copyText = jest.fn();
+  WaveJamNative.setInputGain = jest.fn();
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Home shows 'Dark' label (not 'OLED Dark') and capture boost defaults to 0.5x
+    expect(WaveJamNative.setInputGain).toHaveBeenCalledWith(0.5);
+    expect(JSON.stringify(tree!.toJSON())).not.toContain('OLED Dark');
+    const homeLabel = tree!.root.findAll((n) => n.props?.children === 'Home')[0];
+    let homeBtn: any = homeLabel;
+    while (homeBtn && typeof homeBtn.props?.onPress !== 'function') homeBtn = homeBtn.parent;
+    await ReactTestRenderer.act(async () => {
+      homeBtn.props.onPress();
+    });
+    const darkThemeBtn = tree!.root.findByProps({ testID: 'home-theme-dark' });
+    expect(darkThemeBtn.findAll((n) => n.props?.children === 'Dark').length).toBeGreaterThanOrEqual(1);
+
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:room']?.({
+        json: JSON.stringify({
+          type: 'room:joined',
+          role: 'host',
+          room: {
+            code: 'HOST9',
+            title: 'Studio Live',
+            hostId: 'h-1',
+            targetLatencyMs: 260,
+            masterVolume: 1,
+            streamConfig: {
+              active: false,
+              generation: 1,
+              codec: 'adpcm',
+              sampleRate: 48000,
+              channels: 2,
+              sourceType: 'none',
+              nowPlaying: '',
+            },
+            members: [{ id: 'h-1', name: 'Anubhav', role: 'host', deviceType: 'android' }],
+          },
+        }),
+      });
+    });
+
+    // Online Room Share & Copy card present in Studio + Ready to Share badge + 0.5x Capture Boost
+    expect(tree!.root.findByProps({ testID: 'online-share-copy-card' })).toBeDefined();
+    const roomJson = JSON.stringify(tree!.toJSON());
+    expect(roomJson).toContain('Ready to Share');
+    expect(roomJson).toContain('0.5x');
+    expect(roomJson).not.toContain('Live (system)');
+
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'online-copy-code-btn' }).props.onPress();
+    });
+    expect(WaveJamNative.copyText).toHaveBeenCalledWith('HOST9');
+    expect(
+      tree!.root.findByProps({ testID: 'toast-pill-popup' }).findAll((n) => n.props?.children === 'Copied HOST9').length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Changing codec triggers notification pill
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'codec-chip-pcm16' }).props.onPress();
+    });
+    expect(WaveJamNative.setCodec).toHaveBeenCalledWith('pcm16', true);
+    expect(
+      tree!.root.findByProps({ testID: 'toast-pill-popup' }).findAll((n) => n.props?.children === 'Hi-Fi PCM 1.5M').length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Whole Device broadcast mute -> notification pill pops
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:capture']?.({ active: true, muted: false, sourceType: 'system', nowPlaying: 'Track' });
+    });
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'host-mute-broadcast-btn' }).props.onPress();
+    });
+    expect(WaveJamNative.setCaptureMuted).toHaveBeenCalledWith(true);
+    expect(
+      tree!.root.findByProps({ testID: 'toast-pill-popup' }).findAll((n) => n.props?.children === 'Broadcast muted').length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Mic on -> mic muted -> mic off triggers notification pills
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:capture']?.({ active: true, muted: false, sourceType: 'mic', nowPlaying: 'Live Microphone' });
+    });
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:capture']?.({ active: true, muted: true, sourceType: 'mic', nowPlaying: 'Live Microphone' });
+    });
+    expect(
+      tree!.root.findByProps({ testID: 'toast-pill-popup' }).findAll((n) => n.props?.children === 'Mic muted').length,
+    ).toBeGreaterThanOrEqual(1);
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:capture']?.({ active: false, muted: false, sourceType: 'none', nowPlaying: '' });
+    });
+    expect(
+      tree!.root.findByProps({ testID: 'toast-pill-popup' }).findAll((n) => n.props?.children === 'Mic off').length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Monochrome Party Mode contains zero purple hex (#9333EA / #7E22CE)
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'room-tab-vibes' }).props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'party-mode-toggle' }).props.onPress();
+    });
+    const fullPartyDump = JSON.stringify(tree!.toJSON());
+    expect(fullPartyDump.toLowerCase()).not.toContain('#9333ea');
+    expect(fullPartyDump.toLowerCase()).not.toContain('#7e22ce');
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.setPref = origSetPref;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
+    WaveJamNative.setCodec = origSetCodec;
+    WaveJamNative.setCaptureMuted = origSetCaptureMuted;
+    WaveJamNative.copyText = origCopyText;
+    WaveJamNative.setInputGain = origSetInputGain;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});

@@ -197,7 +197,7 @@ class WaveJamCoordinator(
       }
     }
   }
-  @Volatile var inputGain: Float = 1.4f
+  @Volatile var inputGain: Float = 0.5f
   @Volatile var selectedCodec: String = "adpcm"
   @Volatile var effectiveCodec: String = "adpcm"
   @Volatile var autoAdaptMode: Boolean = false

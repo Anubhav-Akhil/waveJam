@@ -314,7 +314,13 @@ function WaveJamApp({
   } | null>(null);
   const prevOfflineHandlerRef = useRef<() => void>(() => {});
   const nextOfflineHandlerRef = useRef<() => void>(() => {});
-  const [inputGain, setInputGain] = useState(1.4);
+  const prevCaptureMetaRef = useRef<{ active: boolean; muted: boolean; source: string }>({
+    active: false,
+    muted: false,
+    source: 'none',
+  });
+  const lastCaptureNoticeRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
+  const [inputGain, setInputGain] = useState(0.5);
   const [roomLatency, setRoomLatency] = useState(260);
   const [masterVol, setMasterVol] = useState(1.0);
   const lastNonZeroMaster = useRef(1.0);
@@ -1014,6 +1020,8 @@ function WaveJamApp({
         } catch {
         }
       }
+      WaveJamNative.setFloatingOverlayTheme(isDarkTheme);
+      WaveJamNative.setInputGain(0.5);
       WaveJamNative.getPartyCapabilities()
         .then((caps) => {
           if (mounted && caps) setPartyCaps(caps);
@@ -1289,9 +1297,65 @@ function WaveJamApp({
       }),
       WaveJamNative.addListener('wj:capture', (p) => {
         const active = Boolean(p.active);
+        const mutedFlag = Boolean(p.muted);
         const source = p.sourceType || 'none';
+        const prev = prevCaptureMetaRef.current;
+        prevCaptureMetaRef.current = { active, muted: mutedFlag, source };
+
+        const nowMs = Date.now();
+        const noticeKey = `${active ? 1 : 0}:${mutedFlag ? 1 : 0}:${source}`;
+        const recentlyNotified =
+          lastCaptureNoticeRef.current.key === noticeKey && nowMs - lastCaptureNoticeRef.current.at < 350;
+        if (!recentlyNotified) {
+          if (!prev.active && active) {
+            lastCaptureNoticeRef.current = { key: noticeKey, at: nowMs };
+            if (source === 'mic') {
+              showStatusEvent('micOn');
+            } else if (source === 'file') {
+              showStatusEvent('trackChanged', {
+                pill: String(p.nowPlaying || 'Offline Song').slice(0, 22),
+                text: String(p.nowPlaying || 'Offline Song'),
+                sub: 'Now playing',
+              });
+            } else {
+              showStatusEvent('started');
+            }
+          } else if (prev.active && !active) {
+            lastCaptureNoticeRef.current = { key: noticeKey, at: nowMs };
+            if (prev.source === 'mic') {
+              showStatusEvent('micOff', {
+                pill: 'Mic off',
+                text: 'Microphone turned off',
+                sub: 'Live microphone broadcast stopped',
+              });
+            } else {
+              showStatusEvent('stopped');
+            }
+          } else if (prev.active && active && prev.muted !== mutedFlag) {
+            lastCaptureNoticeRef.current = { key: noticeKey, at: nowMs };
+            if (source === 'mic') {
+              showStatusEvent(mutedFlag ? 'micOff' : 'micUnmuted');
+            } else {
+              showStatusEvent(
+                mutedFlag ? 'muted' : 'resumed',
+                mutedFlag
+                  ? {
+                      pill: 'Broadcast muted',
+                      text: 'Broadcast muted',
+                      sub: 'Host muted outbound audio stream',
+                    }
+                  : {
+                      pill: 'Audio live',
+                      text: 'Broadcast resumed',
+                      sub: 'Host resumed outbound audio stream',
+                    },
+              );
+            }
+          }
+        }
+
         setCapturing(active);
-        setCaptureMuted(Boolean(p.muted));
+        setCaptureMuted(mutedFlag);
         setCaptureSource(source);
         if (source === 'file') {
           setOfflineSongsSelected(true);
@@ -1346,9 +1410,12 @@ function WaveJamApp({
         } else if (act === 'next') {
           nextOfflineHandlerRef.current();
         } else if (act === 'toggle-file-pause') {
-          setFileProgress((prev) => ({ ...prev, playing: !p?.paused }));
+          const pausedFlag = Boolean(p?.paused);
+          setFileProgress((prev) => ({ ...prev, playing: !pausedFlag }));
+          showStatusEvent(pausedFlag ? 'paused' : 'resumed');
         } else if (act === 'toggle-capture-mute') {
-          setCaptureMuted(Boolean(p?.muted));
+          const mutedFlag = Boolean(p?.muted);
+          setCaptureMuted(mutedFlag);
         } else if (act === 'toggle-receiver-mute') {
           setPlayerMuted(Boolean(p?.muted));
         } else if (act === 'resync') {
@@ -1635,6 +1702,9 @@ function WaveJamApp({
     setCapturing(false);
     setCaptureMuted(false);
     setCaptureSource('none');
+    prevCaptureMetaRef.current = { active: false, muted: false, source: 'none' };
+    setInputGain(0.5);
+    WaveJamNative.setInputGain(0.5);
     setOfflineSongsSelected(false);
     setPlaylistDrawerOpen(false);
     setFileProgress({ title: '', positionSec: 0, durationSec: 0, playing: false });
@@ -2249,6 +2319,33 @@ function WaveJamApp({
     showStatusEvent(nextMuted ? 'speakerMuted' : 'speakerUnmuted');
   };
 
+  const handleToggleCaptureMute = () => {
+    const next = !captureMuted;
+    const noticeKey = `${capturing ? 1 : 0}:${next ? 1 : 0}:${captureSource}`;
+    lastCaptureNoticeRef.current = { key: noticeKey, at: Date.now() };
+    prevCaptureMetaRef.current = { active: capturing, muted: next, source: captureSource };
+    setCaptureMuted(next);
+    WaveJamNative.setCaptureMuted(next);
+    if (captureSource === 'mic') {
+      showStatusEvent(next ? 'micOff' : 'micUnmuted');
+    } else {
+      showStatusEvent(
+        next ? 'muted' : 'resumed',
+        next
+          ? {
+              pill: 'Broadcast muted',
+              text: 'Broadcast muted',
+              sub: 'Host muted outbound audio stream',
+            }
+          : {
+              pill: 'Audio live',
+              text: 'Broadcast resumed',
+              sub: 'Host resumed outbound audio stream',
+            },
+      );
+    }
+  };
+
   const applyTrim = (next: number) => {
     const clamped = Math.max(-300, Math.min(300, Math.round(next)));
     setTrimMs(clamped);
@@ -2664,7 +2761,7 @@ function WaveJamApp({
             testID="topbar-theme-toggle"
             onPress={cycleThemeMode}
             style={[styles.themeIconPill, isDarkTheme && { borderColor: 'rgba(200,243,60,0.34)' }]}
-            accessibilityLabel={isDarkTheme ? 'Switch to Light Mode' : 'Switch to OLED Dark Mode'}
+            accessibilityLabel={isDarkTheme ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
           >
             {isDarkTheme ? (
               <SunIcon size={14} color={theme.accentLime} />
@@ -2799,7 +2896,7 @@ function WaveJamApp({
                 [
                   { id: 'system', label: 'Auto' },
                   { id: 'light', label: 'Light' },
-                  { id: 'dark', label: 'OLED Dark' },
+                  { id: 'dark', label: 'Dark' },
                 ] as const
               ).map((opt) => (
                 <Pressable
@@ -2962,7 +3059,7 @@ function WaveJamApp({
                     <View style={{ flex: 1 }}>
                       <Text style={styles.cardSubTitle}>Appearance</Text>
                       <Text style={styles.mutedXs}>
-                        {isDarkTheme ? 'OLED Night • Pure black surface & adaptive glow' : 'Warm Studio • High contrast daylight palette'}
+                        {isDarkTheme ? 'Dark Mode • Pure black surface & adaptive glow' : 'Warm Studio • High contrast daylight palette'}
                       </Text>
                     </View>
                     <View style={[styles.adaptiveDotPill, { borderColor: theme.borderStrong }]}>
@@ -2975,7 +3072,7 @@ function WaveJamApp({
                       [
                         { id: 'system', label: 'System Auto' },
                         { id: 'light', label: 'Light' },
-                        { id: 'dark', label: 'OLED Dark' },
+                        { id: 'dark', label: 'Dark' },
                       ] as const
                     ).map((opt) => (
                       <Pressable
@@ -3452,7 +3549,7 @@ function WaveJamApp({
                   mode={vizMode}
                   paused={!appActive}
                   inkColor={theme.ink}
-                  accentColor={hasActiveStageGlow ? adaptiveAccent : undefined}
+                  accentColor={isDarkTheme ? '#ffffff' : undefined}
                 />
                 <View pointerEvents="none" style={styles.stageReactionOverlay}>
                   {stageBursts.map((b) => (
@@ -3468,6 +3565,12 @@ function WaveJamApp({
                     (capturing && captureSource === 'system' ? detectedMedia?.artworkUri : '') ||
                     ''
                   : '';
+                const stageSrcLabel =
+                  room.streamConfig.sourceType === 'file'
+                    ? 'OFFLINE SONG'
+                    : room.streamConfig.sourceType === 'mic'
+                      ? 'LIVE MIC'
+                      : 'DEVICE AUDIO';
                 return (
                   <View style={styles.stageTrackRow}>
                     {Boolean(activeStageArtUri) && (
@@ -3478,13 +3581,21 @@ function WaveJamApp({
                         resizeMode="cover"
                       />
                     )}
-                    <View style={{ flex: activeStageArtUri ? 1 : undefined, minWidth: 0, alignItems: activeStageArtUri ? 'flex-start' : 'center' }}>
+                    <View
+                      style={{
+                        flex: activeStageArtUri ? 1 : undefined,
+                        flexShrink: 1,
+                        maxWidth: '100%',
+                        minWidth: 0,
+                        alignItems: activeStageArtUri ? 'flex-start' : 'center',
+                      }}
+                    >
                       <Text style={styles.trackTitle} numberOfLines={1}>
                         {streamActive ? (room.streamConfig.nowPlaying || 'LIVE DEVICE AUDIO').toUpperCase() : 'NO AUDIO CAPTURING YET'}
                       </Text>
                       <Text style={styles.mutedSm} numberOfLines={1}>
                         {streamActive
-                          ? `${room.streamConfig.codec.toUpperCase()} • ${room.streamConfig.sourceType.toUpperCase()}`
+                          ? `${room.streamConfig.codec.toUpperCase()} • ${stageSrcLabel}`
                           : 'Waiting for host stream'}
                       </Text>
                     </View>
@@ -3577,12 +3688,20 @@ function WaveJamApp({
                     ]}
                   >
                     <Text style={styles.pillText}>
-                      {!capturing ? 'Idle' : captureMuted ? 'Muted' : `Live (${captureSource})`}
+                      {!capturing
+                        ? 'Ready to Share'
+                        : captureMuted
+                          ? 'Broadcast Muted'
+                          : captureSource === 'system'
+                            ? 'Device Audio Live'
+                            : captureSource === 'file'
+                              ? 'Offline Song Live'
+                              : 'Live Mic On'}
                     </Text>
                   </View>
                 </View>
 
-                {netMode === 'offline' && (
+                {netMode === 'offline' ? (
                   <View style={styles.subBox}>
                     <View style={styles.sectionHead}>
                       <Text style={[styles.sliderLabel, { flex: 1, flexShrink: 1 }]}>Host IP</Text>
@@ -3598,11 +3717,15 @@ function WaveJamApp({
                         {(offlineIps.length > 0 ? offlineIps : [{ name: 'Connected', address: offlineHostIp }]).map((i) => (
                           <Pressable
                             key={i.address}
-                            style={[styles.ipCardBtn, offlineHostIp === i.address && styles.ipCardBtnActive]}
+                            style={[styles.ipCardBtn, { width: '100%' }, offlineHostIp === i.address && styles.ipCardBtnActive]}
                             onPress={() => {
                               setOfflineHostIp(i.address);
                               WaveJamNative.copyText(i.address);
-                              showToast(`Copied Host IP ${i.address}`, 'info');
+                              showStatusEvent('copied', {
+                                pill: 'IP copied',
+                                text: `Copied ${i.address}`,
+                                sub: 'Share this Host IP with listeners',
+                              });
                             }}
                           >
                             <Text style={[styles.monoSm, offlineHostIp === i.address && { color: theme.onInk, fontWeight: '700' }]}>
@@ -3617,6 +3740,54 @@ function WaveJamApp({
                     ) : (
                       <Text style={styles.mutedXs}>Connect Hotspot or Wi-Fi</Text>
                     )}
+                  </View>
+                ) : (
+                  <View style={styles.subBox} testID="online-share-copy-card">
+                    <View style={styles.sectionHead}>
+                      <Text style={[styles.sliderLabel, { flex: 1, flexShrink: 1 }]}>Room Share &amp; Copy</Text>
+                      <Pressable
+                        style={[styles.chipBtn, { flexShrink: 0, marginRight: 0 }]}
+                        onPress={() => setQrModalOpen(true)}
+                      >
+                        <Text style={styles.chipText}>QR Code</Text>
+                      </Pressable>
+                    </View>
+                    <View style={styles.ipPillWrap}>
+                      <Pressable
+                        testID="online-copy-code-btn"
+                        style={[styles.ipCardBtn, styles.ipCardBtnActive, { width: '100%' }]}
+                        onPress={() => {
+                          WaveJamNative.copyText(room.code);
+                          showStatusEvent('copied', {
+                            pill: `Copied ${room.code}`,
+                            text: `Room code ${room.code} copied`,
+                            sub: 'Share this code with friends to join',
+                          });
+                        }}
+                      >
+                        <Text style={[styles.monoSm, { color: theme.onInk, fontWeight: '700' }]}>
+                          {room.code}
+                        </Text>
+                        <Text style={[styles.mutedXs, { color: theme.onInk, opacity: 0.78 }]}>
+                          Room Code • Copy
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        testID="online-copy-link-btn"
+                        style={[styles.ipCardBtn, { width: '100%' }]}
+                        onPress={() => {
+                          WaveJamNative.copyText(inviteUrl);
+                          showStatusEvent('copied');
+                        }}
+                      >
+                        <Text style={[styles.monoSm, { flex: 1 }]} numberOfLines={1}>
+                          {inviteUrl}
+                        </Text>
+                        <Text style={styles.mutedXs}>
+                          Invite Link • Copy
+                        </Text>
+                      </Pressable>
+                    </View>
                   </View>
                 )}
 
@@ -3645,9 +3816,7 @@ function WaveJamApp({
                       ]}
                       onPress={() => {
                         if (capturing && captureSource === 'system') {
-                          const next = !captureMuted;
-                          setCaptureMuted(next);
-                          WaveJamNative.setCaptureMuted(next);
+                          handleToggleCaptureMute();
                         } else {
                           handleStartSystemAudio();
                         }
@@ -3667,9 +3836,7 @@ function WaveJamApp({
                     ]}
                     onPress={() => {
                       if (capturing && captureSource === 'mic') {
-                        const next = !captureMuted;
-                        setCaptureMuted(next);
-                        WaveJamNative.setCaptureMuted(next);
+                        handleToggleCaptureMute();
                       } else {
                         handleStartMic();
                       }
@@ -3692,9 +3859,7 @@ function WaveJamApp({
                       ]}
                       onPress={() => {
                         if (capturing && captureSource === 'system') {
-                          const next = !captureMuted;
-                          setCaptureMuted(next);
-                          WaveJamNative.setCaptureMuted(next);
+                          handleToggleCaptureMute();
                         } else {
                           handleStartSystemAudio();
                         }
@@ -3871,20 +4036,18 @@ function WaveJamApp({
                 {capturing && (
                   <View style={[styles.rowGap, { marginTop: 10 }]}>
                     <Pressable
+                      testID="host-mute-broadcast-btn"
                       style={[styles.btnSecondary, { flex: 1 }]}
-                      onPress={() => {
-                        const next = !captureMuted;
-                        setCaptureMuted(next);
-                        WaveJamNative.setCaptureMuted(next);
-                      }}
+                      onPress={handleToggleCaptureMute}
                     >
                       <Text style={styles.btnSecondaryText}>{captureMuted ? '▶ Resume Audio' : '❚❚ Mute Broadcast'}</Text>
                     </Pressable>
                     <Pressable
+                      testID="host-stop-capture-btn"
                       style={[styles.btnDanger, { flex: 1 }]}
                       onPress={() => WaveJamNative.stopCapture()}
                     >
-                      <Text style={styles.btnDangerText}>Stop Capture</Text>
+                      <Text style={styles.btnDangerText}>{captureSource === 'mic' ? 'Turn Off Mic' : 'Stop Capture'}</Text>
                     </Pressable>
                   </View>
                 )}
@@ -3940,9 +4103,19 @@ function WaveJamApp({
                     {(netMode === 'offline' ? OFFLINE_CODEC_OPTIONS : CODEC_OPTIONS).map((c) => (
                       <Pressable
                         key={c.id}
+                        testID={`codec-chip-${c.id}`}
                         onPress={() => {
+                          const prevCodec = hostCodec;
                           setHostCodec(c.id);
                           WaveJamNative.setCodec(c.id, netMode === 'online');
+                          if (prevCodec !== c.id) {
+                            const shortName = c.label.split(' (')[0];
+                            showStatusEvent('qualityAdapted', {
+                              pill: shortName,
+                              text: `Codec: ${shortName}`,
+                              sub: `Stream quality switched to ${c.label}`,
+                            });
+                          }
                         }}
                         style={[styles.chipBtn, hostCodec === c.id && styles.chipBtnActive]}
                       >
@@ -3983,21 +4156,10 @@ function WaveJamApp({
                   />
                   <View style={styles.sliderHead}>
                     <Text style={styles.sliderLabel}>Capture Boost</Text>
-                    <Text style={styles.monoSm}>{inputGain.toFixed(1)}x</Text>
+                    <View style={[styles.pill, styles.pillMuted, { marginRight: 0 }]}>
+                      <Text style={styles.monoSm}>0.5x</Text>
+                    </View>
                   </View>
-                  <TouchSlider
-                    value={inputGain}
-                    min={0.5}
-                    max={4.0}
-                    step={0.1}
-                    trackColor={sliderTrackTint}
-                    fillColor={sliderFillTint}
-                    thumbColor={sliderThumbTint}
-                    onChange={(v) => {
-                      setInputGain(v);
-                      WaveJamNative.setInputGain(v);
-                    }}
-                  />
                 </View>
 
                 <View style={styles.subBox}>
@@ -4451,7 +4613,7 @@ function WaveJamApp({
                         mini
                         paused={!appActive}
                         inkColor={theme.ink}
-                        accentColor={hasActiveStageGlow ? adaptiveAccent : undefined}
+                        accentColor={isDarkTheme ? '#ffffff' : undefined}
                       />
                     ) : (
                       <View style={{ width: 42, height: 42 }} />
@@ -4464,7 +4626,7 @@ function WaveJamApp({
                       </Text>
                       <Text style={styles.mutedXs} numberOfLines={1}>
                         {capturing && captureSource !== 'file'
-                          ? `Live (${captureSource}) • Tap ▶ for Songs`
+                          ? `${captureSource === 'system' ? 'Device Audio Live' : 'Live Mic On'} • Tap ▶ for Songs`
                           : `Track ${offlinePlaylist.length > 0 ? Math.min(offlineTrackIdx + 1, offlinePlaylist.length) : 1}/${Math.max(1, offlinePlaylist.length)} • ${fmtDuration(fileProgress.positionSec)} / ${fmtDuration(fileProgress.durationSec)}`}
                       </Text>
                     </View>
@@ -4483,9 +4645,7 @@ function WaveJamApp({
                     ]}
                     onPress={() => {
                       if (capturing && captureSource !== 'file') {
-                        const next = !captureMuted;
-                        setCaptureMuted(next);
-                        WaveJamNative.setCaptureMuted(next);
+                        handleToggleCaptureMute();
                       } else {
                         const next = !hostFileSpeaker;
                         setHostFileSpeaker(next);
@@ -4522,7 +4682,7 @@ function WaveJamApp({
                       mini
                       paused={!appActive}
                       inkColor={theme.ink}
-                      accentColor={hasActiveStageGlow ? adaptiveAccent : undefined}
+                      accentColor={isDarkTheme ? '#ffffff' : undefined}
                     />
                   ) : (
                     <View style={{ width: 44, height: 44 }} />
@@ -4534,10 +4694,10 @@ function WaveJamApp({
                     <Text style={styles.mutedXs} numberOfLines={1}>
                       {role === 'host'
                         ? !capturing
-                          ? 'Ready to capture • Tap to scroll up'
+                          ? 'Ready to share • Tap to scroll up'
                           : captureMuted
                             ? 'Broadcast muted • Tap ▶ to resume'
-                            : `Live (${captureSource}) • ${roomLatency}ms`
+                            : `${captureSource === 'system' ? 'Device Audio Live' : captureSource === 'file' ? 'Offline Song Live' : 'Live Mic On'} • ${roomLatency}ms`
                         : playerMuted
                           ? 'Muted • Tap ▶ to resume'
                           : readoutText}
@@ -4555,9 +4715,7 @@ function WaveJamApp({
                             handleStartSystemAudio();
                             return;
                           }
-                          const next = !captureMuted;
-                          setCaptureMuted(next);
-                          WaveJamNative.setCaptureMuted(next);
+                          handleToggleCaptureMute();
                         }}
                       >
                         <SpeakerIcon size={18} color={captureMuted ? theme.danger : theme.ink} muted={captureMuted} />
@@ -4569,9 +4727,7 @@ function WaveJamApp({
                             handleStartSystemAudio();
                             return;
                           }
-                          const next = !captureMuted;
-                          setCaptureMuted(next);
-                          WaveJamNative.setCaptureMuted(next);
+                          handleToggleCaptureMute();
                         }}
                       >
                         {capturing && !captureMuted ? (
@@ -5213,21 +5369,27 @@ function WaveJamApp({
 
                   <Pressable
                     testID="swipe-close-handle"
-                    style={styles.islandSwipeHandle}
+                    style={[
+                      styles.islandSwipeHandle,
+                      {
+                        backgroundColor: isDarkTheme ? 'rgba(30, 32, 38, 0.94)' : 'rgba(24, 24, 26, 0.92)',
+                        borderColor: isDarkTheme ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.14)',
+                      },
+                    ]}
                     onPress={triggerSwipeCloseCard}
                     accessibilityLabel="Swipe up to close"
                   >
                     <View
                       style={[
                         styles.islandSwipeBar,
-                        { backgroundColor: notifSurfaceColors.swipeBar },
+                        { backgroundColor: 'rgba(255,255,255,0.48)' },
                       ]}
                     />
                     <Animated.Text
                       style={[
                         styles.islandSwipeHint,
                         {
-                          color: notifSurfaceColors.muted,
+                          color: '#ffffff',
                           transform: [{ translateY: swipeNudgeTranslateY }],
                         },
                       ]}
@@ -5607,15 +5769,18 @@ function createStyles(C: ThemePalette) {
   islandSwipeHandle: {
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
-    marginTop: 14,
-    paddingHorizontal: 20,
-    paddingVertical: 4,
+    gap: 5,
+    marginTop: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    elevation: 6,
   },
   islandSwipeBar: {
-    width: 44,
-    height: 5,
-    borderRadius: 3,
+    width: 36,
+    height: 4,
+    borderRadius: 2,
   },
   islandSwipeHint: {
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
@@ -5824,8 +5989,12 @@ function createStyles(C: ThemePalette) {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 12,
+    gap: 11,
+    width: '100%',
     maxWidth: '100%',
+    paddingHorizontal: 2,
+    marginTop: 4,
+    overflow: 'hidden',
   },
   stageAlbumArt: {
     width: 44,

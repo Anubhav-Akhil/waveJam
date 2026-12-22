@@ -32,11 +32,6 @@ interface PartyModeCardProps {
   thumbColor: string;
 }
 
-const PARTY_PURPLE = '#9333EA';
-const PARTY_PURPLE_DARK = '#7E22CE';
-const PARTY_PURPLE_SOFT = 'rgba(147, 51, 234, 0.14)';
-const PARTY_PURPLE_BORDER = 'rgba(147, 51, 234, 0.34)';
-
 const PATTERN_OPTIONS: Array<{ id: PartyPattern; label: string }> = [
   { id: 'beat', label: 'Beat' },
   { id: 'drop', label: 'Drop' },
@@ -67,7 +62,13 @@ function PartyToggleSwitch({ testID, value, onPress, isDark, disabled }: PartyTo
     outputRange: [3, 33],
   });
 
-  const offTrack = isDark ? '#52525B' : '#9498A0';
+  // Strict Black & White switch contrast for both Light and Dark themes
+  const onTrack = isDark ? '#FFFFFF' : '#121212';
+  const onText = isDark ? '#111111' : '#FFFFFF';
+  const onThumb = isDark ? '#111111' : '#FFFFFF';
+  const offTrack = isDark ? '#3F3F46' : '#A1A1AA';
+  const offText = '#FFFFFF';
+  const offThumb = '#FFFFFF';
 
   return (
     <Pressable
@@ -78,8 +79,8 @@ function PartyToggleSwitch({ testID, value, onPress, isDark, disabled }: PartyTo
       style={[
         styles.switchTrack,
         {
-          backgroundColor: value ? PARTY_PURPLE : offTrack,
-          borderColor: value ? PARTY_PURPLE_DARK : 'transparent',
+          backgroundColor: value ? onTrack : offTrack,
+          borderColor: value ? (isDark ? '#E4E4E7' : '#121212') : 'transparent',
           opacity: disabled ? 0.5 : 1,
         },
       ]}
@@ -87,6 +88,7 @@ function PartyToggleSwitch({ testID, value, onPress, isDark, disabled }: PartyTo
       <Text
         style={[
           styles.switchLabel,
+          { color: value ? onText : offText },
           value ? styles.switchLabelOn : styles.switchLabelOff,
         ]}
       >
@@ -96,7 +98,10 @@ function PartyToggleSwitch({ testID, value, onPress, isDark, disabled }: PartyTo
         pointerEvents="none"
         style={[
           styles.switchThumb,
-          { transform: [{ translateX: thumbTranslateX }] },
+          {
+            backgroundColor: value ? onThumb : offThumb,
+            transform: [{ translateX: thumbTranslateX }],
+          },
         ]}
       />
     </Pressable>
@@ -116,12 +121,19 @@ export function PartyModeCard({
 }: PartyModeCardProps) {
   const flashAvailable = capabilities.hasFlash !== false;
   const hapticsAvailable = capabilities.hasHaptics !== false;
+  const isDark = theme.isDark;
+
+  // Monochrome Black & White tokens across both Light and Dark themes
+  const monoPrimary = isDark ? '#FFFFFF' : '#121212';
+  const monoOnPrimary = isDark ? '#111111' : '#FFFFFF';
+  const monoSoft = isDark ? 'rgba(255,255,255,0.10)' : 'rgba(18,18,18,0.07)';
+  const monoBorder = isDark ? 'rgba(255,255,255,0.26)' : 'rgba(18,18,18,0.22)';
 
   const haloScale = config.enabled
     ? beatAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 1.12] })
     : 1;
   const haloOpacity = config.enabled
-    ? beatAnim.interpolate({ inputRange: [0, 1], outputRange: [0.16, 0.45] })
+    ? beatAnim.interpolate({ inputRange: [0, 1], outputRange: [0.14, 0.36] })
     : 0;
 
   return (
@@ -131,12 +143,12 @@ export function PartyModeCard({
         styles.card,
         {
           backgroundColor: theme.surface,
-          borderColor: config.enabled ? PARTY_PURPLE : theme.border,
+          borderColor: config.enabled ? monoPrimary : theme.border,
           borderWidth: config.enabled ? 1.4 : 1,
         },
       ]}
     >
-      {/* Compact Header */}
+      {/* Clean Monochrome Header */}
       <View style={styles.headerRow}>
         <Pressable
           testID="party-mode-header-press"
@@ -156,7 +168,7 @@ export function PartyModeCard({
                 style={[
                   styles.logoHalo,
                   {
-                    backgroundColor: PARTY_PURPLE,
+                    backgroundColor: monoPrimary,
                     opacity: haloOpacity,
                     transform: [{ scale: haloScale }],
                   },
@@ -167,15 +179,15 @@ export function PartyModeCard({
               style={[
                 styles.logoBadge,
                 {
-                  backgroundColor: config.enabled ? PARTY_PURPLE : PARTY_PURPLE_SOFT,
-                  borderColor: config.enabled ? PARTY_PURPLE_DARK : PARTY_PURPLE_BORDER,
+                  backgroundColor: config.enabled ? monoPrimary : monoSoft,
+                  borderColor: config.enabled ? monoPrimary : monoBorder,
                 },
               ]}
             >
               <PartyDiscoIcon
                 size={21}
-                color={config.enabled ? '#FFFFFF' : PARTY_PURPLE}
-                accent={config.enabled ? '#FDE047' : PARTY_PURPLE}
+                color={config.enabled ? monoOnPrimary : monoPrimary}
+                accent={config.enabled ? monoOnPrimary : monoPrimary}
               />
             </View>
           </View>
@@ -199,7 +211,7 @@ export function PartyModeCard({
                 styles.dropBtn,
                 {
                   backgroundColor: theme.surfaceMuted,
-                  borderColor: dropdownOpen ? PARTY_PURPLE : theme.borderStrong,
+                  borderColor: dropdownOpen ? monoPrimary : theme.borderStrong,
                 },
               ]}
               onPress={onToggleDropdown}
@@ -211,12 +223,12 @@ export function PartyModeCard({
             testID="party-mode-toggle"
             value={config.enabled}
             onPress={onToggleParty}
-            isDark={theme.isDark}
+            isDark={isDark}
           />
         </View>
       </View>
 
-      {/* Simple Compact Settings Dropdown when ON */}
+      {/* Monochrome Settings Dropdown when ON */}
       {config.enabled && dropdownOpen && (
         <View
           testID="party-mode-dropdown"
@@ -232,8 +244,8 @@ export function PartyModeCard({
           <View style={[styles.rowCard, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
             <View style={styles.toggleItemRow}>
               <View style={styles.toggleLeft}>
-                <View style={[styles.miniIconBox, { backgroundColor: PARTY_PURPLE_SOFT }]}>
-                  <FlashlightStrobeIcon size={16} color={PARTY_PURPLE} />
+                <View style={[styles.miniIconBox, { backgroundColor: monoSoft }]}>
+                  <FlashlightStrobeIcon size={16} color={monoPrimary} />
                 </View>
                 <Text style={[styles.controlLabel, { color: theme.ink }]}>
                   {flashAvailable ? 'Flashlight Strobe' : 'No Camera Flash'}
@@ -243,7 +255,7 @@ export function PartyModeCard({
                 testID="party-torch-toggle"
                 value={config.torchEnabled}
                 onPress={() => onUpdateConfig({ torchEnabled: !config.torchEnabled })}
-                isDark={theme.isDark}
+                isDark={isDark}
                 disabled={!flashAvailable}
               />
             </View>
@@ -252,8 +264,8 @@ export function PartyModeCard({
 
             <View style={styles.toggleItemRow}>
               <View style={styles.toggleLeft}>
-                <View style={[styles.miniIconBox, { backgroundColor: PARTY_PURPLE_SOFT }]}>
-                  <HapticPulseIcon size={16} color={PARTY_PURPLE} />
+                <View style={[styles.miniIconBox, { backgroundColor: monoSoft }]}>
+                  <HapticPulseIcon size={16} color={monoPrimary} />
                 </View>
                 <Text style={[styles.controlLabel, { color: theme.ink }]}>
                   {hapticsAvailable ? 'Haptic Pulse' : 'No Haptic Motor'}
@@ -263,17 +275,17 @@ export function PartyModeCard({
                 testID="party-haptic-toggle"
                 value={config.hapticsEnabled}
                 onPress={() => onUpdateConfig({ hapticsEnabled: !config.hapticsEnabled })}
-                isDark={theme.isDark}
+                isDark={isDark}
                 disabled={!hapticsAvailable}
               />
             </View>
           </View>
 
-          {/* Compact Pattern Pills */}
+          {/* Pattern Selector Pills */}
           <View style={styles.patternRow}>
             {PATTERN_OPTIONS.map((opt) => {
               const selected = config.pattern === opt.id;
-              const iconColor = selected ? '#FFFFFF' : theme.ink;
+              const iconColor = selected ? monoOnPrimary : theme.ink;
               return (
                 <Pressable
                   key={opt.id}
@@ -281,8 +293,8 @@ export function PartyModeCard({
                   style={[
                     styles.patternBtn,
                     {
-                      backgroundColor: selected ? PARTY_PURPLE : theme.inputBg,
-                      borderColor: selected ? PARTY_PURPLE_DARK : theme.borderStrong,
+                      backgroundColor: selected ? monoPrimary : theme.inputBg,
+                      borderColor: selected ? monoPrimary : theme.borderStrong,
                     },
                   ]}
                   onPress={() => onUpdateConfig({ pattern: opt.id })}
@@ -297,7 +309,7 @@ export function PartyModeCard({
                   <Text
                     style={[
                       styles.patternBtnText,
-                      { color: selected ? '#FFFFFF' : theme.ink },
+                      { color: selected ? monoOnPrimary : theme.ink },
                     ]}
                     numberOfLines={1}
                   >
@@ -308,14 +320,14 @@ export function PartyModeCard({
             })}
           </View>
 
-          {/* Clean Sliders */}
+          {/* Monochrome Sliders */}
           <View style={[styles.sliderCard, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
             <View style={styles.sliderHead}>
               <View style={styles.sliderLeft}>
-                <BeatWaveIcon size={14} color={PARTY_PURPLE} />
+                <BeatWaveIcon size={14} color={monoPrimary} />
                 <Text style={[styles.sliderLabel, { color: theme.ink }]}>Sensitivity</Text>
               </View>
-              <Text style={[styles.valText, { color: PARTY_PURPLE }]}>{config.sensitivity}%</Text>
+              <Text style={[styles.valText, { color: monoPrimary }]}>{config.sensitivity}%</Text>
             </View>
             <TouchSlider
               testID="party-sensitivity-slider"
@@ -324,8 +336,8 @@ export function PartyModeCard({
               max={100}
               step={5}
               trackColor={trackColor}
-              fillColor={PARTY_PURPLE}
-              thumbColor={PARTY_PURPLE}
+              fillColor={monoPrimary}
+              thumbColor={monoPrimary}
               onChange={(v) => onUpdateConfig({ sensitivity: Math.round(v) })}
             />
           </View>
@@ -334,10 +346,10 @@ export function PartyModeCard({
             <View style={[styles.sliderCard, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
               <View style={styles.sliderHead}>
                 <View style={styles.sliderLeft}>
-                  <FlashlightStrobeIcon size={14} color={PARTY_PURPLE} />
+                  <FlashlightStrobeIcon size={14} color={monoPrimary} />
                   <Text style={[styles.sliderLabel, { color: theme.ink }]}>Flash Speed</Text>
                 </View>
-                <Text style={[styles.valText, { color: PARTY_PURPLE }]}>{config.pulseDurationMs}ms</Text>
+                <Text style={[styles.valText, { color: monoPrimary }]}>{config.pulseDurationMs}ms</Text>
               </View>
               <TouchSlider
                 testID="party-pulse-slider"
@@ -346,8 +358,8 @@ export function PartyModeCard({
                 max={130}
                 step={5}
                 trackColor={trackColor}
-                fillColor={PARTY_PURPLE}
-                thumbColor={PARTY_PURPLE}
+                fillColor={monoPrimary}
+                thumbColor={monoPrimary}
                 onChange={(v) => onUpdateConfig({ pulseDurationMs: Math.round(v) })}
               />
             </View>
@@ -357,10 +369,10 @@ export function PartyModeCard({
             <View style={[styles.sliderCard, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
               <View style={styles.sliderHead}>
                 <View style={styles.sliderLeft}>
-                  <HapticPulseIcon size={14} color={PARTY_PURPLE} />
+                  <HapticPulseIcon size={14} color={monoPrimary} />
                   <Text style={[styles.sliderLabel, { color: theme.ink }]}>Haptic Strength</Text>
                 </View>
-                <Text style={[styles.valText, { color: PARTY_PURPLE }]}>{config.hapticStrength}%</Text>
+                <Text style={[styles.valText, { color: monoPrimary }]}>{config.hapticStrength}%</Text>
               </View>
               <TouchSlider
                 testID="party-haptic-slider"
@@ -369,8 +381,8 @@ export function PartyModeCard({
                 max={100}
                 step={5}
                 trackColor={trackColor}
-                fillColor={PARTY_PURPLE}
-                thumbColor={PARTY_PURPLE}
+                fillColor={monoPrimary}
+                thumbColor={monoPrimary}
                 onChange={(v) => onUpdateConfig({ hapticStrength: Math.round(v) })}
               />
             </View>
@@ -457,7 +469,6 @@ const styles = StyleSheet.create({
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: '#FFFFFF',
     elevation: 2,
     shadowColor: '#000',
     shadowOpacity: 0.25,
@@ -467,7 +478,6 @@ const styles = StyleSheet.create({
   switchLabel: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#FFFFFF',
   },
   switchLabelOn: {
     alignSelf: 'flex-start',
