@@ -110,7 +110,6 @@ class WaveJamQrScannerActivity : Activity() {
       val hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java)
       hints[DecodeHintType.POSSIBLE_FORMATS] = listOf(BarcodeFormat.QR_CODE)
       hints[DecodeHintType.TRY_HARDER] = java.lang.Boolean.TRUE
-      hints[DecodeHintType.ALSO_INVERTED] = java.lang.Boolean.TRUE
       setHints(hints)
     }
   }
@@ -744,11 +743,7 @@ class WaveJamQrScannerActivity : Activity() {
   }
 
   private fun decodeLuminance(source: LuminanceSource): String? {
-    decodeLuminanceSingle(source)?.let { return it }
-    if (source.isInvertSupported) {
-      decodeLuminanceSingle(source.invert())?.let { return it }
-    }
-    return null
+    return decodeLuminanceSingle(source) ?: decodeLuminanceSingle(source.invert())
   }
 
   private fun toggleTorch() {
