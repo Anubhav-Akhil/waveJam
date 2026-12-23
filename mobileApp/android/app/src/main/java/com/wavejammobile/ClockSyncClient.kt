@@ -13,9 +13,10 @@ import kotlin.math.min
  * Runs on a dedicated high-priority background looper so UI rendering never skews RTT or clock phase.
  */
 class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
-  private data class Sample(val rtt: Double, val offset: Double)
+  private data class Sample(val rtt: Double, val offset: Double, val atMonoMs: Double)
 
   private val samples = ArrayList<Sample>(40)
+  private var lastPongMonoMs: Double = 0.0
   private val clockThread = HandlerThread("WaveJamClockSync", Process.THREAD_PRIORITY_AUDIO).apply {
     isDaemon = true
     start()
@@ -128,6 +129,7 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
   @Synchronized
   fun clearSamplesForUdpLock() {
     samples.clear()
+    lastPongMonoMs = 0.0
     initialized = false
   }
 
@@ -147,9 +149,19 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     val rtt = max(0.0, clientRecvMs - clientSendMs - (serverSendMs - serverRecvMs))
     val offset = ((serverRecvMs - clientSendMs) + (serverSendMs - clientRecvMs)) / 2.0
 
-    samples.add(Sample(rtt, offset))
+    val hadLongGap = lastPongMonoMs > 0.0 && (clientRecvMs - lastPongMonoMs) > 3000.0
+    lastPongMonoMs = clientRecvMs
+    if (hadLongGap) {
+      samples.removeAll { (clientRecvMs - it.atMonoMs) > 3000.0 }
+      recalibrateBurst(resetSamples = false)
+    }
+
+    samples.add(Sample(rtt, offset, clientRecvMs))
     val maxCap = if (lowLatencyLanMode) 32 else 24
     while (samples.size > maxCap) {
+      samples.removeAt(0)
+    }
+    while (samples.size > 4 && (clientRecvMs - samples.first().atMonoMs) > 18_000.0) {
       samples.removeAt(0)
     }
 
@@ -192,18 +204,23 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
       return
     }
 
-    if (!initialized || abs(targetOffset - offsetMs) > 120.0) {
+    if (!initialized || hadLongGap || abs(targetOffset - offsetMs) > 120.0) {
       offsetMs = targetOffset
       initialized = true
     } else {
       val alpha = if (lowLatencyLanMode) {
         when {
           samples.size <= 16 -> 0.40
+          bestRtt < 25.0 && abs(targetOffset - offsetMs) > 6.0 && rtt <= bestRtt * 1.45 + 1.5 -> 0.22
           bestRtt < 20.0 && rtt <= bestRtt * 1.30 + 1.0 -> 0.08
           else -> 0.04
         }
       } else {
-        if (samples.size <= 8) 0.35 else 0.08
+        when {
+          samples.size <= 8 -> 0.35
+          abs(targetOffset - offsetMs) > 14.0 -> 0.20
+          else -> 0.08
+        }
       }
       offsetMs = offsetMs * (1.0 - alpha) + targetOffset * alpha
     }

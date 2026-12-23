@@ -218,9 +218,6 @@ export const CODEC_OPTIONS = [
 ] as const;
 
 export const OFFLINE_CODEC_OPTIONS = [
-  { id: 'opus', label: 'Opus 128k' },
-  { id: 'opus-hd', label: 'Opus 192k' },
-  { id: 'opus-eco', label: 'Opus 64k' },
   { id: 'adpcm', label: 'ADPCM 398k' },
   { id: 'auto', label: 'Smart Auto (77k–398k)' },
   { id: 'adpcm-eco', label: 'Stereo 206k' },

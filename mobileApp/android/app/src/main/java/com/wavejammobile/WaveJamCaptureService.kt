@@ -14,6 +14,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.AudioTimestamp
@@ -35,6 +36,7 @@ import androidx.core.app.NotificationCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -739,9 +741,22 @@ class WaveJamCaptureService : Service() {
       var lastLevelEmit = 0L
       var readErrors = 0
       val recTs = AudioTimestamp()
+      val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+      var wasInCallMode = false
+      var settledNormalSinceMonoMs = 0.0
+      var pendingObstacleReset = false
+      var lastObstacleResetMonoMs = 0.0
+      var consecutiveFastBurstReads = 0
       val opusEncoder = WaveJamOpusEncoder { pkt ->
         val coordNow = WaveJamCoordinator.shared ?: return@WaveJamOpusEncoder
         coordNow.sendBinaryPacket(pkt)
+      }
+
+      fun isCallAudioMode(m: Int): Boolean {
+        return m == AudioManager.MODE_RINGTONE ||
+          m == AudioManager.MODE_IN_CALL ||
+          m == AudioManager.MODE_IN_COMMUNICATION ||
+          (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && m == AudioManager.MODE_COMMUNICATION_REDIRECT)
       }
 
       try {
@@ -779,6 +794,21 @@ class WaveJamCaptureService : Service() {
         val readDoneMonoMs = System.nanoTime() / 1_000_000.0
         val readElapsedMs = readDoneMonoMs - prevReadEndMonoMs
         prevReadEndMonoMs = readDoneMonoMs
+        val chunkDurMsNow = (framesRead * 1000.0) / sampleRate
+
+        val curAudioMode = try { am?.mode ?: AudioManager.MODE_NORMAL } catch (_: Exception) { AudioManager.MODE_NORMAL }
+        if (isCallAudioMode(curAudioMode)) {
+          wasInCallMode = true
+          settledNormalSinceMonoMs = 0.0
+        } else if (wasInCallMode) {
+          if (settledNormalSinceMonoMs == 0.0) {
+            settledNormalSinceMonoMs = readDoneMonoMs
+          } else if (readDoneMonoMs - settledNormalSinceMonoMs >= 160.0) {
+            wasInCallMode = false
+            settledNormalSinceMonoMs = 0.0
+            pendingObstacleReset = true
+          }
+        }
 
         if (warmupFlushing) {
           flushedChunks++
@@ -800,7 +830,48 @@ class WaveJamCaptureService : Service() {
           continue
         }
 
+        if (readElapsedMs > 160.0) {
+          pendingObstacleReset = true
+        } else if (readElapsedMs < max(1.0, chunkDurMsNow * 0.25)) {
+          consecutiveFastBurstReads++
+          if (consecutiveFastBurstReads >= 4) {
+            pendingObstacleReset = true
+          }
+        } else {
+          consecutiveFastBurstReads = 0
+        }
+
         val c = WaveJamCoordinator.shared ?: continue
+        if (pendingObstacleReset && (readDoneMonoMs - lastObstacleResetMonoMs) >= 600.0) {
+          pendingObstacleReset = false
+          consecutiveFastBurstReads = 0
+          lastObstacleResetMonoMs = readDoneMonoMs
+          try {
+            record.stop()
+            try { Thread.sleep(12) } catch (_: InterruptedException) {}
+            record.startRecording()
+          } catch (_: Exception) {
+          }
+          // Discard any stale backed-up kernel PCM chunks so only fresh live audio flows
+          for (drainStep in 0 until 8) {
+            if (!capturing.get()) break
+            val d0 = System.nanoTime() / 1_000_000.0
+            val drained = record.read(readBuf, 0, readBuf.size)
+            val dMs = (System.nanoTime() / 1_000_000.0) - d0
+            if (drained <= 0 || dMs >= max(1.8, chunkDurMsNow * 0.4)) break
+          }
+          originServerMs = null
+          totalSrcFrames = 0L
+          totalHardwareFrames = 0L
+          lockChunks = 0
+          adpcmState[0] = 0
+          adpcmState[1] = 0
+          opusEncoder.release()
+          generation = c.onHostObstacleRecovered()
+          prevReadEndMonoMs = System.nanoTime() / 1_000_000.0
+          continue
+        }
+        pendingObstacleReset = false
         val monoNowMs = readDoneMonoMs
         val clockNowMs = monoNowMs + c.clockSync.offsetMs
         val chunkDurMs = (framesRead * 1000.0) / sampleRate
@@ -1145,9 +1216,15 @@ class WaveJamCaptureService : Service() {
         refreshMediaFromCoordinator(force = true)
         coord.emitFileProgress(title = title, posSec = 0.0, durationSec = durSec, playing = true, ended = false)
       },
-      onChunk = { stereoInterleaved, framesRead, chunkCaptureServerMs, _, isSilent, emitLvl ->
+      onChunk = { stereoInterleaved, framesRead, chunkCaptureServerMs, obstacleReset, isSilent, emitLvl ->
         val c = WaveJamCoordinator.shared
         if (c != null) {
+          if (obstacleReset) {
+            adpcmState[0] = 0
+            adpcmState[1] = 0
+            fileOpusEncoder.release()
+            generation = c.onHostObstacleRecovered()
+          }
           val profile = JamProtocol.getProfile(c.effectiveCodec)
           if (c.consumeGenerationReset()) {
             generation = c.currentGeneration

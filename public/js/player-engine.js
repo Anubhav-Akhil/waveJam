@@ -450,6 +450,7 @@ export class SyncPlayerEngine {
     this._lastPacketAt = 0;
     this._lastUnderrunAt = 0;
     this._lastBufferDecayAt = Date.now();
+    this._wasCtxInterrupted = false;
 
     this.latestStats = {
       syncErrorMs: 0,
@@ -476,6 +477,17 @@ export class SyncPlayerEngine {
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
+      ctx.onstatechange = () => {
+        if (!this.enabled || this.audioCtx !== ctx) return;
+        if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+          this._wasCtxInterrupted = true;
+          ctx.resume().catch(() => {});
+        } else if (ctx.state === 'running' && this._wasCtxInterrupted) {
+          this._wasCtxInterrupted = false;
+          this.clockSync?.recalibrateBurst?.();
+          this.resyncNow(true);
+        }
+      };
 
       // Music chain: Source -> 3-Band EQ -> Boost Gain (0..2.5x) -> Safety Limiter (-1dB) -> Mute -> Analyser -> Output
       this.lowShelf = ctx.createBiquadFilter();
@@ -722,9 +734,15 @@ export class SyncPlayerEngine {
 
   pushPacketBuffer(arrayBuffer) {
     if (!this.enabled || !this.audioCtx) return;
-    this._lastPacketAt = Date.now();
-    if (this.audioCtx.state === 'suspended') {
+    const nowWall = Date.now();
+    const packetGapMs = this._lastPacketAt > 0 ? nowWall - this._lastPacketAt : 0;
+    this._lastPacketAt = nowWall;
+    if (this.audioCtx.state === 'suspended' || this.audioCtx.state === 'interrupted') {
+      this._wasCtxInterrupted = true;
       this.audioCtx.resume().catch(() => {});
+    } else if (packetGapMs > 2200) {
+      this.clockSync?.recalibrateBurst?.();
+      this.resyncNow(true);
     }
 
     if (this.clockSync && !this.clockSync.initialized && this.clockSync.offsetMs === 0) {

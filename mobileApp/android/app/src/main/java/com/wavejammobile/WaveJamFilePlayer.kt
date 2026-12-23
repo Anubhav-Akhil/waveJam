@@ -2,6 +2,7 @@ package com.wavejammobile
 
 import android.content.Context
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -106,10 +107,15 @@ class WaveJamFilePlayer(
       var originServerMs: Double? = null
       var lastProgressWall = 0L
       var lastLevelsWall = 0L
+      val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+      var wasInCallMode = false
+      var callSettledSinceMonoMs = 0L
+      var prevChunkLoopMonoMs = 0L
 
       fun paceAndSendChunk(silentChunk: Boolean) {
         val targetNs = startMonoNs + emittedChunks * chunkDurNs
         val nowNs = System.nanoTime()
+        var needsObstacleReset = false
         val waitNs = targetNs - nowNs
         if (waitNs > 1_500_000L) {
           val waitMs = waitNs / 1_000_000L
@@ -124,6 +130,33 @@ class WaveJamFilePlayer(
           // Re-align wall pacing cleanly if CPU stalled >120ms so chunks never flood burst
           startMonoNs = System.nanoTime() - emittedChunks * chunkDurNs
           originServerMs = null
+          needsObstacleReset = true
+        }
+        val afterSleepMonoMs = System.nanoTime() / 1_000_000L
+        if (prevChunkLoopMonoMs > 0L && (afterSleepMonoMs - prevChunkLoopMonoMs) > 180L) {
+          startMonoNs = System.nanoTime() - emittedChunks * chunkDurNs
+          originServerMs = null
+          needsObstacleReset = true
+        }
+        prevChunkLoopMonoMs = afterSleepMonoMs
+        val curMode = try { am?.mode ?: AudioManager.MODE_NORMAL } catch (_: Exception) { AudioManager.MODE_NORMAL }
+        val inCallNow = curMode == AudioManager.MODE_RINGTONE ||
+          curMode == AudioManager.MODE_IN_CALL ||
+          curMode == AudioManager.MODE_IN_COMMUNICATION ||
+          (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && curMode == AudioManager.MODE_COMMUNICATION_REDIRECT)
+        if (inCallNow) {
+          wasInCallMode = true
+          callSettledSinceMonoMs = 0L
+        } else if (wasInCallMode) {
+          if (callSettledSinceMonoMs == 0L) {
+            callSettledSinceMonoMs = afterSleepMonoMs
+          } else if (afterSleepMonoMs - callSettledSinceMonoMs >= 180L) {
+            wasInCallMode = false
+            callSettledSinceMonoMs = 0L
+            startMonoNs = System.nanoTime() - emittedChunks * chunkDurNs
+            originServerMs = null
+            needsObstacleReset = true
+          }
         }
 
         val c = WaveJamCoordinator.shared
@@ -142,7 +175,14 @@ class WaveJamFilePlayer(
         val emitLvl = nowWall - lastLevelsWall >= 45L
         if (emitLvl) lastLevelsWall = nowWall
 
-        onChunk(outInterleaved, chunkFrames, captureServerMs, false, silentChunk || (c?.captureMuted == true), emitLvl)
+        onChunk(
+          outInterleaved,
+          chunkFrames,
+          captureServerMs,
+          needsObstacleReset,
+          silentChunk || inCallNow || (c?.captureMuted == true),
+          emitLvl
+        )
         emittedChunks++
 
         if (nowWall - lastProgressWall >= 250L) {
@@ -162,6 +202,10 @@ class WaveJamFilePlayer(
           outputDone = false
           fillFrames = 0
           resampleCarry = 0.0
+          startMonoNs = System.nanoTime() - emittedChunks * chunkDurNs
+          originServerMs = null
+          prevChunkLoopMonoMs = 0L
+          WaveJamCoordinator.shared?.onHostObstacleRecovered(reopenStream = false)
           currentPosUs = extractor.sampleTime.coerceAtLeast(seekTarget)
           onProgress(currentPosUs / 1_000_000.0, durationSec, !paused.get(), false)
         }

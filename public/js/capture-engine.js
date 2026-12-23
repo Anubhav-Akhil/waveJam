@@ -371,9 +371,24 @@ export class AudioCaptureEngine {
     if (ctx.state === 'suspended') {
       await ctx.resume();
     }
+    let captureInterrupted = false;
     ctx.onstatechange = () => {
-      if (this.isCapturing && this.audioCtx === ctx && ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
+      if (this.isCapturing && this.audioCtx === ctx) {
+        if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+          captureInterrupted = true;
+          ctx.resume().catch(() => {});
+        } else if (ctx.state === 'running' && captureInterrupted) {
+          captureInterrupted = false;
+          this.captureOriginServerMs = null;
+          this.captureSampleCount = 0;
+          this._coalesceLeft = [];
+          this._coalesceRight = [];
+          this._coalesceFrames = 0;
+          this._coalesceStartMs = null;
+          this.adpcmState.fill(0);
+          this._opusEncoder?.reset();
+          this.clockSync?.recalibrateBurst?.();
+        }
       }
     };
 

@@ -3,6 +3,8 @@ package com.wavejammobile
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -10,6 +12,8 @@ import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.atomic.AtomicBoolean
@@ -55,6 +59,12 @@ class WaveJamPlayerEngine(
   private var audioFocusRequest: AudioFocusRequest? = null
   @Suppress("DEPRECATION")
   private var legacyFocusListener: AudioManager.OnAudioFocusChangeListener? = null
+  private var audioDeviceCallback: AudioDeviceCallback? = null
+  @Volatile private var focusInterrupted: Boolean = false
+  @Volatile private var clearCushionRequested: Boolean = false
+  @Volatile private var streamReopenRequested: Boolean = false
+  @Volatile private var enableStartedMonoMs: Double = 0.0
+  @Volatile private var lastDeviceChangeRecoveryMonoMs: Double = 0.0
   @Volatile private var listenerServiceStarted: Boolean = false
   private var trackSampleRate: Int = 48000
 
@@ -175,18 +185,28 @@ class WaveJamPlayerEngine(
     lastResyncAtMs = 0L
     autoCushionMs = 0.0
     lastUnderrunAtMs = 0L
+    focusInterrupted = false
+    clearCushionRequested = false
+    streamReopenRequested = false
+    enableStartedMonoMs = activeClockSync.monoMs()
+    lastDeviceChangeRecoveryMonoMs = 0.0
     acquireWakeLock()
     acquireWifiLock()
     requestMediaAudioFocus()
+    registerAudioRouteCallback()
     startListenerForegroundService()
     startAudioThread()
   }
 
   fun disable() {
     enabledFlag.set(false)
+    unregisterAudioRouteCallback()
     stopAudioThread()
     stopListenerForegroundService()
     abandonMediaAudioFocus()
+    focusInterrupted = false
+    clearCushionRequested = false
+    streamReopenRequested = false
     releaseWifiLock()
     releaseWakeLock()
     resetBuffer()
@@ -209,6 +229,45 @@ class WaveJamPlayerEngine(
     if (enabledFlag.get()) {
       manualResyncRequested = true
     }
+  }
+
+  fun onStreamGenerationRestarted() {
+    if (!enabledFlag.get()) return
+    offlineArrivalEnvelopeMs = 8.5
+    clearCushionRequested = true
+    manualResyncRequested = true
+  }
+
+  fun recoverAfterObstacle(reopenStream: Boolean = true) {
+    if (!enabledFlag.get()) return
+    val cs = activeClockSync
+    val keepWindowMs = max(55.0, targetLatencyMs * 0.45 + 35.0)
+    synchronized(pushLock) {
+      if (cs.initialized) {
+        val nowMs = cs.nowServerMs()
+        while (queue.isNotEmpty()) {
+          val head = queue.peekFirst() ?: break
+          val headEndMs = head.captureServerTimeMs + (head.frameCount * 1000.0) / head.sampleRate
+          if (headEndMs < nowMs - keepWindowMs) {
+            queue.pollFirst()
+          } else {
+            break
+          }
+        }
+      } else {
+        while (queue.size > 4) {
+          queue.pollFirst()
+        }
+      }
+    }
+    offlineArrivalEnvelopeMs = 8.5
+    clearCushionRequested = true
+    resetRequested = true
+    manualResyncRequested = true
+    if (reopenStream) {
+      streamReopenRequested = true
+    }
+    cs.recalibrateBurst(resetSamples = false)
   }
 
   fun resetBuffer() {
@@ -285,11 +344,68 @@ class WaveJamPlayerEngine(
     wifiLock = null
   }
 
+  private fun isCallAudioMode(mode: Int): Boolean {
+    return mode == AudioManager.MODE_RINGTONE ||
+      mode == AudioManager.MODE_IN_CALL ||
+      mode == AudioManager.MODE_IN_COMMUNICATION ||
+      (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && mode == AudioManager.MODE_COMMUNICATION_REDIRECT)
+  }
+
+  private fun registerAudioRouteCallback() {
+    if (audioDeviceCallback != null) return
+    try {
+      val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+      val cb = object : AudioDeviceCallback() {
+        private fun handleRouteChange(devices: Array<out AudioDeviceInfo>?) {
+          if (!enabledFlag.get() || devices == null || devices.isEmpty()) return
+          val nowM = activeClockSync.monoMs()
+          if (nowM - enableStartedMonoMs < 650.0) return
+          if (isCallAudioMode(try { am.mode } catch (_: Exception) { AudioManager.MODE_NORMAL })) return
+          if (nowM - lastDeviceChangeRecoveryMonoMs < 900.0) return
+          lastDeviceChangeRecoveryMonoMs = nowM
+          recoverAfterObstacle(reopenStream = true)
+        }
+
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+          handleRouteChange(addedDevices)
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+          handleRouteChange(removedDevices)
+        }
+      }
+      audioDeviceCallback = cb
+      am.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper()))
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun unregisterAudioRouteCallback() {
+    val cb = audioDeviceCallback ?: return
+    audioDeviceCallback = null
+    try {
+      val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+      am.unregisterAudioDeviceCallback(cb)
+    } catch (_: Exception) {
+    }
+  }
+
   private fun requestMediaAudioFocus() {
     try {
       val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-      val listener = AudioManager.OnAudioFocusChangeListener {
-        // Maintain continuous synced room playback across transient notification ducks
+      val listener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+          AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+            focusInterrupted = true
+          }
+          AudioManager.AUDIOFOCUS_GAIN -> {
+            val wasInterrupted = focusInterrupted
+            focusInterrupted = false
+            if (wasInterrupted && enabledFlag.get()) {
+              recoverAfterObstacle(reopenStream = true)
+            }
+          }
+        }
       }
       legacyFocusListener = listener
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -426,13 +542,13 @@ class WaveJamPlayerEngine(
         }
         return
       }
-      if (offlineDirectSync) {
+      if (offlineDirectSync && !focusInterrupted) {
         val cs = activeClockSync
         if (cs.initialized) {
           val ageMs = cs.nowServerMs() - pkt.captureServerTimeMs
           val envCap = if (pkt.codec == JamProtocol.CODEC_OPUS) 38.0 else 22.0
-          if (ageMs in 0.5..85.0) {
-            val envAlpha = if (ageMs > offlineArrivalEnvelopeMs) 0.14 else 0.02
+          if (ageMs in 0.5..65.0) {
+            val envAlpha = if (ageMs > offlineArrivalEnvelopeMs) 0.14 else 0.045
             offlineArrivalEnvelopeMs = (offlineArrivalEnvelopeMs * (1.0 - envAlpha) + ageMs * envAlpha).coerceIn(5.0, envCap)
           }
         }
@@ -744,17 +860,66 @@ class WaveJamPlayerEngine(
         }
       } else -1
 
+      val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+      var wasCallMode = false
+      var callSettledSinceMonoMs = 0.0
+      var prevLoopMonoMs = 0.0
+
       if (aaudioRate > 0) {
         activeOutputEngine = "AAudio"
         trackSampleRate = aaudioRate
+        val streamOpenedMonoMs = activeClockSync.monoMs()
+        var highHalSinceMonoMs = 0.0
+        var lastHalReopenMonoMs = 0.0
+        var halReopenCount = 0
         while (runningFlag.get() && enabledFlag.get()) {
           if (useUltraLow != (offlineDirectSync && offlineSourceType != "file")) {
             break
           }
           val cs = activeClockSync
           val nowMonoMs = cs.monoMs()
+          val loopGapMs = if (prevLoopMonoMs > 0.0) nowMonoMs - prevLoopMonoMs else 0.0
+          prevLoopMonoMs = nowMonoMs
+          val curAudioMode = try { am?.mode ?: AudioManager.MODE_NORMAL } catch (_: Exception) { AudioManager.MODE_NORMAL }
+          val inCallNow = isCallAudioMode(curAudioMode)
+          if (inCallNow) {
+            wasCallMode = true
+            callSettledSinceMonoMs = 0.0
+          } else if (wasCallMode) {
+            if (callSettledSinceMonoMs == 0.0) {
+              callSettledSinceMonoMs = nowMonoMs
+            } else if (nowMonoMs - callSettledSinceMonoMs >= 180.0) {
+              wasCallMode = false
+              callSettledSinceMonoMs = 0.0
+              recoverAfterObstacle(reopenStream = true)
+            }
+          }
+          if (loopGapMs > 180.0) {
+            recoverAfterObstacle(reopenStream = true)
+          }
+          if (streamReopenRequested && !inCallNow && !focusInterrupted) {
+            streamReopenRequested = false
+            break
+          }
           val nowServerMs = nowMonoMs + cs.offsetMs
           val rawHwMs = WaveJamAAudioBridge.nativeGetDelayMs()
+          if (!inCallNow && !focusInterrupted) {
+            val highHalThresh = if (useUltraLow) 68.0 else 190.0
+            if (rawHwMs > highHalThresh && (nowMonoMs - streamOpenedMonoMs) > 600.0) {
+              if (highHalSinceMonoMs == 0.0) {
+                highHalSinceMonoMs = nowMonoMs
+              } else if (nowMonoMs - highHalSinceMonoMs >= 1200.0 && (nowMonoMs - lastHalReopenMonoMs) >= 3500.0 && halReopenCount < 4) {
+                highHalSinceMonoMs = 0.0
+                lastHalReopenMonoMs = nowMonoMs
+                halReopenCount++
+                recoverAfterObstacle(reopenStream = true)
+                streamReopenRequested = false
+                break
+              }
+            } else {
+              highHalSinceMonoMs = 0.0
+            }
+          }
           val hwDelayMs = if (!offlineDirectSync) {
             if (!smoothedOnlineHwDelayMs.isFinite()) {
               smoothedOnlineHwDelayMs = rawHwMs
@@ -767,6 +932,21 @@ class WaveJamPlayerEngine(
           }
           latestHwDelayMs = hwDelayMs
           val speakerOutServerMs = nowServerMs + hwDelayMs
+
+          if (inCallNow || focusInterrupted) {
+            outPcm.fill(0)
+            floatL.fill(0f)
+            synchronized(pushLock) {
+              while (queue.size > 4) {
+                queue.pollFirst()
+              }
+            }
+            if (!WaveJamAAudioBridge.nativeWrite(outPcm, aaudioBlockFrames)) {
+              break
+            }
+            emitTelemetryTick(floatL, aaudioBlockFrames, 0f)
+            continue
+          }
 
           renderBlock(floatL, floatR, aaudioBlockFrames, speakerOutServerMs, nowServerMs, hwDelayMs)
           val blockPeak = processDspToPcm(floatL, floatR, outPcm, aaudioBlockFrames)
@@ -809,6 +989,29 @@ class WaveJamPlayerEngine(
         // Compute exact server time when the *next* sample written to AudioTrack reaches speakers
         val cs = activeClockSync
         val nowMonoMs = cs.monoMs()
+        val loopGapMs = if (prevLoopMonoMs > 0.0) nowMonoMs - prevLoopMonoMs else 0.0
+        prevLoopMonoMs = nowMonoMs
+        val curAudioMode = try { am?.mode ?: AudioManager.MODE_NORMAL } catch (_: Exception) { AudioManager.MODE_NORMAL }
+        val inCallNow = isCallAudioMode(curAudioMode)
+        if (inCallNow) {
+          wasCallMode = true
+          callSettledSinceMonoMs = 0.0
+        } else if (wasCallMode) {
+          if (callSettledSinceMonoMs == 0.0) {
+            callSettledSinceMonoMs = nowMonoMs
+          } else if (nowMonoMs - callSettledSinceMonoMs >= 180.0) {
+            wasCallMode = false
+            callSettledSinceMonoMs = 0.0
+            recoverAfterObstacle(reopenStream = true)
+          }
+        }
+        if (loopGapMs > 180.0) {
+          recoverAfterObstacle(reopenStream = true)
+        }
+        if (streamReopenRequested && !inCallNow && !focusInterrupted) {
+          streamReopenRequested = false
+          break
+        }
         val nowServerMs = nowMonoMs + cs.offsetMs
 
         if (totalFramesWritten >= track.bufferSizeInFrames) {
@@ -845,6 +1048,22 @@ class WaveJamPlayerEngine(
 
         val speakerOutServerMs = nowServerMs + lastHwDelayMs
         latestHwDelayMs = lastHwDelayMs
+        if (inCallNow || focusInterrupted) {
+          fallbackOutPcm.fill(0)
+          fallbackFloatL.fill(0f)
+          synchronized(pushLock) {
+            while (queue.size > 4) {
+              queue.pollFirst()
+            }
+          }
+          try {
+            track.write(fallbackOutPcm, 0, fallbackOutPcm.size, AudioTrack.WRITE_BLOCKING)
+          } catch (_: Exception) {
+            break
+          }
+          emitTelemetryTick(fallbackFloatL, BLOCK_FRAMES, 0f)
+          continue
+        }
         renderBlock(fallbackFloatL, fallbackFloatR, BLOCK_FRAMES, speakerOutServerMs, nowServerMs, lastHwDelayMs)
         val blockPeak = processDspToPcm(fallbackFloatL, fallbackFloatR, fallbackOutPcm, BLOCK_FRAMES)
 
@@ -892,6 +1111,15 @@ class WaveJamPlayerEngine(
     outL.fill(0f)
     outR.fill(0f)
 
+    if (clearCushionRequested) {
+      clearCushionRequested = false
+      autoCushionMs = 0.0
+      latestAutoCushionMs = 0.0
+      filteredErrorMs = 0.0
+      lateStreaks = 0
+      lastUnderrunAtMs = 0L
+      holdFramesRemaining = 0
+    }
     if (resetRequested) {
       resetRequested = false
       currPacket = null
@@ -1262,9 +1490,10 @@ class WaveJamPlayerEngine(
           targetPkt = queue.pollFirst()
         }
       } else {
-        if (!isOfflineDirect && autoSyncEnabled && autoCushionMs > 0.0) {
+        if (autoSyncEnabled && autoCushionMs > 0.0) {
           // Excess cushion blocked catching up -> trim softly so desiredCaptureMs returns toward stream
-          autoCushionMs = max(0.0, autoCushionMs - 4.0)
+          val trimAmt = if (isOfflineDirect) min(autoCushionMs, 1.5) else 4.0
+          autoCushionMs = max(0.0, autoCushionMs - trimAmt)
           latestAutoCushionMs = autoCushionMs
         } else {
           lateStreaks++

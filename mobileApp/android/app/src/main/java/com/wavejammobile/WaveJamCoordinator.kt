@@ -601,6 +601,12 @@ class WaveJamCoordinator(
     if (foreground) {
       overlayDismissedThisBg = false
       floatingOverlay.hide()
+      if (roomCode != null && !isLocalHostMode()) {
+        activeClock().recalibrateBurst()
+      }
+      if (role != "host" && player.isEnabled()) {
+        player.requestRealtimeAudit()
+      }
     } else {
       syncFloatingOverlay()
     }
@@ -930,7 +936,13 @@ class WaveJamCoordinator(
               ds.receive(pkt)
               val len = pkt.length
               if (len <= 0) continue
-              lastUdpRxWallMs = System.currentTimeMillis()
+              val nowUdpWallMs = System.currentTimeMillis()
+              val udpGapMs = if (lastUdpRxWallMs > 0L) nowUdpWallMs - lastUdpRxWallMs else 0L
+              lastUdpRxWallMs = nowUdpWallMs
+              if (udpGapMs > 1500L && role != "host" && player.isEnabled()) {
+                player.recoverAfterObstacle(reopenStream = false)
+                clockSync.recalibrateBurst()
+              }
               if (len >= 4 && buf[0] == 0x57.toByte() && buf[1] == 0x4A.toByte()) {
                 if (buf[2] == 0x44.toByte() && buf[3] == 0x33.toByte() && len >= 8) {
                   val len1 = ((buf[4].toInt() and 0xff) shl 8) or (buf[5].toInt() and 0xff)
@@ -1185,6 +1197,9 @@ class WaveJamCoordinator(
           remoteNowPlaying = nextNp
           if (role != "host") refreshCaptureServiceMedia()
         }
+        if (wasActive && genChanged && role != "host" && player.isEnabled()) {
+          player.onStreamGenerationRestarted()
+        }
         val cfgUdp = msg.optInt("udpPort", remoteUdpPort)
         if (offlineFlag && role != "host") {
           if (cfgUdp > 0) startOfflineUdpTransport(cfgUdp)
@@ -1264,6 +1279,9 @@ class WaveJamCoordinator(
 
   fun resolveInitialCodec(selection: String, isOnline: Boolean): String {
     autoAdaptMode = selection == "auto"
+    if (!isOnline && selection.startsWith("opus")) {
+      return "adpcm"
+    }
     if (selection == "opus" || selection == "opus-hd" || selection == "opus-eco") {
       if (WaveJamOpusSupport.isEncoderSupported()) return selection
       return "adpcm"
@@ -1273,6 +1291,22 @@ class WaveJamCoordinator(
     if (rtt >= 220.0) return "adpcm-low"
     if (isOnline || rtt >= 110.0) return "adpcm-eco"
     return "adpcm"
+  }
+
+  private fun isLocalHostMode(): Boolean = !isOnlineMode && role == "host"
+
+  fun onHostObstacleRecovered(reopenStream: Boolean = true): Int {
+    val nextGen = nextCaptureGeneration()
+    if (!isLocalHostMode()) {
+      clockSync.recalibrateBurst(resetSamples = false)
+    }
+    if (player.isEnabled()) {
+      player.recoverAfterObstacle(reopenStream = reopenStream)
+    }
+    if (isCapturing) {
+      broadcastStreamConfig()
+    }
+    return nextGen
   }
 
   fun fallbackFromUnsupportedOpus(reason: String = "Opus encoding requires Android 10+; switched to ADPCM 398k") {
@@ -1401,9 +1435,10 @@ class WaveJamCoordinator(
   fun setCodec(codecSelection: String, isOnline: Boolean = false) {
     isOnlineMode = isOnline
     player.offlineDirectSync = !isOnline
-    selectedCodec = codecSelection
-    val nextEffective = resolveInitialCodec(codecSelection, isOnline)
-    if (codecSelection.startsWith("opus") && nextEffective != codecSelection) {
+    val sanitizedSelection = if (!isOnline && codecSelection.startsWith("opus")) "adpcm" else codecSelection
+    selectedCodec = sanitizedSelection
+    val nextEffective = resolveInitialCodec(sanitizedSelection, isOnline)
+    if (sanitizedSelection.startsWith("opus") && nextEffective != sanitizedSelection) {
       emitEvent("wj:advisory", mapOf("message" to "Opus encoding requires Android 10+; using ADPCM 398k"))
     }
     if (nextEffective != effectiveCodec) {

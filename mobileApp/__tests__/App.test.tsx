@@ -150,6 +150,7 @@ test('App switches cleanly between Online Anywhere and Offline Hotspot / Wi-Fi i
   expect(offlineBroadcastDump).toContain('Refresh');
   expect(offlineBroadcastDump).toContain('ADPCM 398k');
   expect(offlineBroadcastDump).toContain('Smart Auto (77k–398k)');
+  expect(offlineBroadcastDump).not.toContain('Opus');
   expect(offlineBroadcastDump).not.toContain('(Smooth Wi-Fi)');
   expect(offlineBroadcastDump).not.toContain('Custom Code (Optional)');
 
@@ -2692,12 +2693,15 @@ test('Real-Time Spatial / Stereo Split (Party Left/Right Mode) works on Receiver
   }
 });
 
-it('supports Opus codecs in CODEC_OPTIONS, Host UI selection, and Android native MediaCodec wiring', async () => {
+it('supports Opus codecs in CODEC_OPTIONS (online only), removes Opus from offline, and wires post-obstacle sync recovery', async () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const { CODEC_OPTIONS, OFFLINE_CODEC_OPTIONS } = require('../src/types/jam');
   expect(CODEC_OPTIONS.map((c: any) => c.id)).toEqual(expect.arrayContaining(['opus', 'opus-hd', 'opus-eco', 'adpcm']));
-  expect(OFFLINE_CODEC_OPTIONS.map((c: any) => c.id)).toEqual(expect.arrayContaining(['opus', 'opus-hd', 'opus-eco', 'adpcm']));
+  expect(OFFLINE_CODEC_OPTIONS.map((c: any) => c.id)).not.toEqual(expect.arrayContaining(['opus']));
+  expect(OFFLINE_CODEC_OPTIONS.map((c: any) => c.id)).not.toContain('opus-hd');
+  expect(OFFLINE_CODEC_OPTIONS.map((c: any) => c.id)).not.toContain('opus-eco');
+  expect(OFFLINE_CODEC_OPTIONS.map((c: any) => c.id)).toEqual(expect.arrayContaining(['adpcm', 'auto', 'pcm16']));
 
   const listeners: Record<string, (payload: any) => void> = {};
   const prevAvailable = WaveJamNative.isAvailable;
@@ -2793,6 +2797,12 @@ it('supports Opus codecs in CODEC_OPTIONS, Host UI selection, and Android native
     expect(captureKt).toContain('val opusTargetFrames = 960');
     expect(engineKt).toContain('opusDecoder.decodePackets');
     expect(engineKt).toContain('val envCap = if (pkt.codec == JamProtocol.CODEC_OPUS) 38.0 else 22.0');
+    expect(engineKt).toContain('fun recoverAfterObstacle');
+    expect(engineKt).toContain('AudioDeviceCallback');
+    expect(engineKt).toContain('AUDIOFOCUS_GAIN');
+    expect(captureKt).toContain('onHostObstacleRecovered()');
+    expect(coordKt).toContain('fun onHostObstacleRecovered(');
+    expect(coordKt).toContain('if (!isOnline && selection.startsWith("opus"))');
     expect(opusKt).toContain('fun decodePackets');
     expect(rtcKt).toContain('val preferFast = isPcm16 || codecId == 3');
     expect(coordKt).toContain('fun fallbackFromUnsupportedOpus');

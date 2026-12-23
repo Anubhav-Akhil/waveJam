@@ -1,7 +1,7 @@
 import { ClockSync } from './clock-sync.js?v=27';
-import { AudioCaptureEngine } from './capture-engine.js?v=32';
+import { AudioCaptureEngine } from './capture-engine.js?v=33';
 import { ADAPTIVE_PROFILE_LADDER, OPUS_ADAPTIVE_LADDER, getStreamProfile } from './dsp-core.js?v=28';
-import { SyncPlayerEngine } from './player-engine.js?v=29';
+import { SyncPlayerEngine } from './player-engine.js?v=30';
 import { WaveJamRtcPeer } from './rtc-peer.js?v=31';
 import { renderQrSvg } from './qrcode.js?v=27';
 import { QrCameraScanner } from './qr-scanner.js?v=28';

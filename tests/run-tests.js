@@ -798,7 +798,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/js\/app\.js\?v=39/);
     assert.ok(html.includes('JioSaavn') && !html.includes('Spotify') && !html.includes('Instagram'));
     assert.ok(appJs.includes('JioSaavn') && !appJs.includes('Spotify') && !appJs.includes('Instagram'));
-    assert.match(appJs, /\.\/player-engine\.js\?v=29/);
+    assert.match(appJs, /\.\/player-engine\.js\?v=30/);
     assert.match(appJs, /\.\/dsp-core\.js\?v=28/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=31/);
     assert.match(html, /data-codec="opus"/);
@@ -814,7 +814,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /id="spatialSubSplitBtn"/);
     assert.match(html, /id="spatialResetAllBtn"/);
     assert.match(html, /id="hostSpatialList"/);
-    assert.match(appJs, /\.\/capture-engine\.js\?v=32/);
+    assert.match(appJs, /\.\/capture-engine\.js\?v=33/);
     assert.match(appJs, /OPUS_ADAPTIVE_LADDER/);
     assert.match(appJs, /onCodecFallback/);
     assert.match(appJs, /onUnsupportedCodec/);
@@ -2848,6 +2848,35 @@ await test('Web host capture hardware-clock anchoring & WebRTC Opus fastDc routi
 
   const rtcSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'rtc-peer.js'), 'utf8');
   assert.match(rtcSrc, /OOO_HOLD_MS = 10/);
+});
+
+await test('Web host & receiver engines reset timelines after call/context interruption or packet gap', async () => {
+  const { AudioCaptureEngine } = await import('../public/js/capture-engine.js');
+  const { SyncPlayerEngine } = await import('../public/js/player-engine.js');
+
+  let burstCalls = 0;
+  const cap = new AudioCaptureEngine({
+    clockSync: { nowServerMs: () => 2000, recalibrateBurst: () => { burstCalls++; } },
+    onPacket: () => {},
+  });
+  // Verify interruption source check exists in capture-engine and player-engine
+  const capSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'capture-engine.js'), 'utf8');
+  const playerSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-engine.js'), 'utf8');
+  assert.match(capSrc, /captureInterrupted/);
+  assert.match(capSrc, /recalibrateBurst/);
+  assert.match(playerSrc, /_wasCtxInterrupted/);
+  assert.match(playerSrc, /packetGapMs > 2200/);
+
+  const pe = new SyncPlayerEngine({ clockSync: { offsetMs: 0, initialized: true, nowServerMs: () => 1000, recalibrateBurst: () => { burstCalls++; } } });
+  let resynced = false;
+  pe.enabled = true;
+  pe.audioCtx = { state: 'running', resume: async () => {}, currentTime: 5 };
+  pe.resyncNow = () => { resynced = true; };
+  pe._lastPacketAt = Date.now() - 3500;
+  pe.pushPacketBuffer(new ArrayBuffer(8));
+  assert.equal(burstCalls, 1);
+  assert.equal(resynced, true);
+  cap.stop();
 });
 
 console.log(`\nSummary: ${passed} tests passed.\n`);
