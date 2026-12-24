@@ -242,7 +242,8 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
 
   const int32_t rate = (preferredSampleRate == 44100 || preferredSampleRate == 48000) ? preferredSampleRate : 48000;
 
-  // Use FastMixer SHARED LOW_LATENCY USAGE_GAME for break-free 8ms HAL buffering without fragile EXCLUSIVE DMA dropouts.
+  // In ultraLowLatency offline mode, use SHARED LOW_LATENCY USAGE_GAME first to bypass OEM deep_buffer/Dolby
+  // queues cleanly without fragile EXCLUSIVE MMAP hardware DMA dropouts.
   AAudioStream* s = nullptr;
   if (ultraLowLatency) {
     AAudioStream* shGame = openSingleStream(rate, 14, 2, AAUDIO_SHARING_MODE_SHARED);
@@ -282,7 +283,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   const bool exclusive = (gState.lib.getSharingMode != nullptr) &&
                          (gState.lib.getSharingMode(s) == AAUDIO_SHARING_MODE_EXCLUSIVE);
   const int32_t targetHal = ultraLowLatency
-    ? std::min(cap, std::max<int32_t>(burst * 2, actualRate / 120))
+    ? std::min(cap, std::max<int32_t>(burst * 3, actualRate / 100))
     : std::min(cap, std::max<int32_t>(burst * 2, actualRate / 55));
   gState.lib.setBufferSizeInFrames(s, targetHal);
 
@@ -293,7 +294,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
   gState.burstFrames = burst;
   gState.halBufferFrames = std::max(1, gState.lib.getBufferSizeInFrames(s));
   gState.targetLeadFrames = ultraLowLatency
-    ? std::max<int32_t>(burst * 2, gState.sampleRate / 100) // ~10ms SPSC ring protects Kotlin thread without CFS dropouts
+    ? std::max<int32_t>(burst * 2, gState.sampleRate / 100) // ~10ms shared ring headroom prevents JVM scheduling underruns
     : std::max<int32_t>(burst * 2, gState.sampleRate / 65); // ~15ms SPSC ring headroom for Online Anywhere
   gState.smoothedHalMs = (static_cast<double>(gState.halBufferFrames) * 1000.0) / gState.sampleRate;
   gState.smoothedRingMs = ultraLowLatency
@@ -392,7 +393,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeGetDelayMs(JNIEnv* /*env*/, jcl
   }
 
   // Keep SmartPA DAC offset tight & return smoothed ring delay so callback burst sawtooth never triggers false snaps
-  const double dacBiasMs = gState.isExclusive ? 1.5 : (gState.ultraLow ? 2.0 : 5.0);
+  const double dacBiasMs = gState.isExclusive ? 1.5 : (gState.ultraLow ? 3.0 : 5.0);
   return gState.smoothedRingMs + gState.smoothedHalMs + dacBiasMs;
 }
 

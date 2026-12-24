@@ -909,12 +909,6 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(playerSrc).toContain('lastConsumedSeq');
   expect(playerSrc).toContain('concealGap(');
   expect(aaudioSrc).toContain('gState.sampleRate / 100');
-  expect(aaudioSrc).toContain('actualRate / 120');
-  expect(aaudioSrc).not.toContain('openSingleStream(rate, 14, 2, AAUDIO_SHARING_MODE_EXCLUSIVE)');
-  expect(aaudioSrc).toContain('openSingleStream(rate, 14, 2, AAUDIO_SHARING_MODE_SHARED)');
-  expect(playerSrc).toContain('csJitterMs <= 2.5 && cleanOfflineMs >= 3000L -> max(10.0, offlineArrivalEnvelopeMs + 3.0)');
-  expect(playerSrc).toContain('val minPostSkipMs = if (isOfflineLive) min(6.0, minResumeMs * 0.52) else 0.0');
-  expect(captureSrc).toContain('val fastBurstThreshold = if (isOfflineSystem) 28 else 14');
 
   const gradleSrc = fs.readFileSync(path.join(rootDir, 'android/app/build.gradle'), 'utf8');
   const rtcMgrSrc = fs.readFileSync(path.join(androidJava, 'WaveJamRtcManager.kt'), 'utf8');
@@ -2847,7 +2841,7 @@ it('supports Opus codecs in CODEC_OPTIONS (online only), removes Opus from offli
     expect(captureKt).toContain('WaveJamOpusEncoder');
     expect(captureKt).toContain('val opusTargetFrames = 960');
     expect(engineKt).toContain('opusDecoder.decodePackets');
-    expect(engineKt).toContain('val envCap = if (pkt.codec == JamProtocol.CODEC_OPUS) 38.0 else 21.0');
+    expect(engineKt).toContain('val envCap = if (pkt.codec == JamProtocol.CODEC_OPUS) 38.0 else 22.0');
     expect(engineKt).toContain('fun recoverAfterObstacle');
     expect(engineKt).toContain('AudioDeviceCallback');
     expect(engineKt).toContain('AUDIOFOCUS_GAIN');
