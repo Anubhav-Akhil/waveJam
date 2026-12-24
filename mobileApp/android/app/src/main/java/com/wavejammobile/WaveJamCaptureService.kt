@@ -758,7 +758,6 @@ class WaveJamCaptureService : Service() {
           (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && m == AudioManager.MODE_COMMUNICATION_REDIRECT)
       }
 
-      try {
       while (capturing.get()) {
         val readShorts = record.read(readBuf, 0, readBuf.size)
         if (readShorts < 0) {
