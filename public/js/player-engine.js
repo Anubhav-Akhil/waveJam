@@ -100,11 +100,32 @@ export class ScheduledAudioEngine {
   pushPacket(packet, audioEpochServerMs) {
     if (!packet || !Number.isFinite(audioEpochServerMs)) return;
 
-    if (packet.generation !== this.generation || (this.lastSeq >= 0 && packet.seq + 8 < this.lastSeq)) {
-      this.reset(packet.generation);
+    const genChanged = packet.generation !== this.generation;
+    const seqWrappedSameGen = !genChanged && this.lastSeq >= 0 && packet.seq + 8 < this.lastSeq;
+    const prevEndMs = this._lastPacketEndServerMs;
+    const contiguousTransition =
+      this.status !== 'waiting' &&
+      this.lastSeq >= 0 &&
+      !seqWrappedSameGen &&
+      Number.isFinite(prevEndMs) &&
+      Number.isFinite(packet.captureServerTimeMs) &&
+      packet.captureServerTimeMs >= prevEndMs - 140 &&
+      packet.captureServerTimeMs <= prevEndMs + 420;
+
+    if (genChanged || seqWrappedSameGen) {
+      if (genChanged && contiguousTransition) {
+        this.generation = packet.generation;
+        this.lastSeq = packet.seq - 1;
+      } else {
+        this.reset(packet.generation);
+      }
     }
     if (packet.seq <= this.lastSeq) return;
     this.lastSeq = packet.seq;
+    if (Number.isFinite(packet.captureServerTimeMs)) {
+      const durMs = ((packet.frameCount || packet.left?.length || 0) * 1000) / Math.max(8000, packet.sampleRate || 48000);
+      this._lastPacketEndServerMs = packet.captureServerTimeMs + durMs;
+    }
 
     this.queue.push(packet);
     while (this.queue.length > 60) {
@@ -254,17 +275,21 @@ export class ScheduledAudioEngine {
     const snapLimitMs = doManual
       ? 6.0
       : isOnlineLatency
-        ? (this.autoSync ? 10 : 22)
+        ? (this.autoSync ? 55 : 68)
         : wantResync
           ? 6.5
           : this.autoSync
             ? 16
             : 28;
-    const minLeadSec = doManual || this.autoSync ? 0.010 : 0.022;
+    const isLargeStepJump = Math.abs(syncErrorMs) >= 120;
+    const minLeadSec =
+      doManual || !isOnlineLatency || isLargeStepJump
+        ? (doManual || this.autoSync ? 0.010 : 0.022)
+        : 0.042;
     const shouldHardSnap = doManual
       ? Math.abs(syncErrorMs) > snapLimitMs
       : isOnlineLatency
-        ? (syncErrorMs > snapLimitMs || syncErrorMs < -40)
+        ? (syncErrorMs > snapLimitMs || syncErrorMs < -65)
         : Math.abs(syncErrorMs) > snapLimitMs;
 
     if (shouldHardSnap && targetCtxTime >= nowCtx + minLeadSec) {
@@ -1062,7 +1087,7 @@ export class SyncPlayerEngine {
       if (!this.enabled || !this.autoSync) return;
       this._updateAudioEpoch(false);
       const err = Math.abs(this.latestStats?.syncErrorMs || 0);
-      const auditLimitMs = this.targetLatencyMs >= 150 ? 10 : 6.5;
+      const auditLimitMs = this.targetLatencyMs >= 150 ? 55 : 6.5;
       if (err >= auditLimitMs && this.latestStats?.status !== 'waiting') {
         this.resyncNow(false);
       }

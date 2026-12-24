@@ -168,7 +168,11 @@ const captureEngine = new AudioCaptureEngine({
     if (state.networkMode === 'online' && state.role === 'host') {
       rtcPeer.broadcastBinary(buffer);
     }
-    const needWs = state.networkMode !== 'online' || rtcPeer.needsWsFallback(members);
+    const listenerNeedsWs = state.networkMode === 'online' && members.some((m) => (
+      m.role !== 'host' &&
+      (m.stats?.status === 'buffering' || !m.stats?.p2pActive)
+    ));
+    const needWs = state.networkMode !== 'online' || listenerNeedsWs || rtcPeer.needsWsFallback(members);
     if (needWs && state.ws && state.ws.readyState === WebSocket.OPEN) {
       const hdr = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : null;
       const isPcm16 = Boolean(hdr && hdr.byteLength >= 5 && hdr[4] === 1);
@@ -563,7 +567,7 @@ function handleServerMessage(msg) {
       state.autoSyncEnabled = Boolean(msg.autoSync);
       syncAutoSyncUI();
       playerEngine.setAutoSync(state.autoSyncEnabled);
-      if (state.autoSyncEnabled && playerEngine.enabled) {
+      if (state.autoSyncEnabled && playerEngine.enabled && (playerEngine.targetLatencyMs || 0) < 150) {
         playerEngine.resyncNow();
       }
       break;
@@ -1296,7 +1300,7 @@ function maybeAdaptStreamQuality(quality, suggestedCodec) {
 
   if (quality === 'poor' || quality === 'moderate') {
     state.lastPoorNetworkAt = now;
-    if (now - state.lastAdaptAt < 6000) return;
+    if (now - state.lastAdaptAt < 8000) return;
 
     let nextIdx = Math.min(ladder.length - 1, idx + 1);
     if (quality === 'poor' && suggestedCodec) {

@@ -295,20 +295,29 @@ class WaveJamCoordinator(
       },
       onP2pClockPong = { cs, sr, ss ->
         p2pClockSync.handlePong(cs, sr, ss)
-        if (p2pActive && (isOnlineMode || !udpVerified) && p2pClockSync.initialized && p2pClockSync.sampleCount() >= 4) {
+        val p2pChannelOpen = ::rtcManager.isInitialized && rtcManager.isListenerP2pOpen()
+        if (p2pChannelOpen && (isOnlineMode || !udpVerified) && p2pClockSync.initialized && p2pClockSync.sampleCount() >= 4) {
+          if (!p2pActive) {
+            p2pActive = true
+            sendJson(JSONObject().put("type", "rtc:state").put("p2p", true))
+          }
           player.p2pTransportActive = true
           player.setActiveClockSync(p2pClockSync)
         }
         emitClockSnapshotIfDue()
       },
       onListenerP2pStateChange = { active ->
-        p2pActive = active
-        sendJson(JSONObject().put("type", "rtc:state").put("p2p", active))
         if (active && (isOnlineMode || !udpVerified)) {
           p2pClockSync.lowLatencyLanMode = !isOnlineMode
           p2pClockSync.backgroundIdleMode = !isUiForeground
           p2pClockSync.start()
+          if (!isOnlineMode) {
+            p2pActive = true
+            sendJson(JSONObject().put("type", "rtc:state").put("p2p", true))
+          }
         } else {
+          p2pActive = false
+          sendJson(JSONObject().put("type", "rtc:state").put("p2p", false))
           p2pClockSync.stop()
           p2pClockSync.clearSamplesForUdpLock()
           player.p2pTransportActive = false
@@ -459,6 +468,18 @@ class WaveJamCoordinator(
     override fun run() {
       val code = roomCode
       if (ws != null && code != null) {
+        if (isOnlineMode && role != "host" && p2pActive && remoteStreamActive && ::rtcManager.isInitialized) {
+          val p2pStalled =
+            !rtcManager.isListenerP2pHealthy(1400L) ||
+              (player.latestStatus == "buffering" && !rtcManager.hasRecentBinaryRx(950L))
+          if (p2pStalled) {
+            p2pActive = false
+            player.p2pTransportActive = false
+            player.setActiveClockSync(clockSync)
+            sendJson(JSONObject().put("type", "rtc:state").put("p2p", false))
+            emitClockSnapshotIfDue(force = true)
+          }
+        }
         val msg = JSONObject().put("type", "client:stats")
         displayedRttMs()?.let { msg.put("rttMs", it) }
         msg.put("p2pActive", isOnlineMode && p2pActive)
@@ -1191,6 +1212,7 @@ class WaveJamCoordinator(
         player.offlineSourceType = sc?.optString("sourceType") ?: msg.optString("sourceType", player.offlineSourceType)
         val nextGen = sc?.optInt("generation", lastConfigGeneration) ?: msg.optInt("generation", lastConfigGeneration)
         val nextNp = sc?.optString("nowPlaying") ?: msg.optString("nowPlaying", remoteNowPlaying)
+        val cfgReason = msg.optString("reason", sc?.optString("reason", "") ?: "")
         val genChanged = !wasActive || nextGen != lastConfigGeneration
         lastConfigGeneration = nextGen
         if (nextNp != remoteNowPlaying || genChanged) {
@@ -1198,7 +1220,7 @@ class WaveJamCoordinator(
           if (role != "host") refreshCaptureServiceMedia()
         }
         if (wasActive && genChanged && role != "host" && player.isEnabled()) {
-          player.onStreamGenerationRestarted()
+          player.onStreamGenerationRestarted(clearCushion = !isOnlineMode || cfgReason != "adapt")
         }
         val cfgUdp = msg.optInt("udpPort", remoteUdpPort)
         if (offlineFlag && role != "host") {
@@ -1241,7 +1263,9 @@ class WaveJamCoordinator(
         player.autoSyncEnabled = enabled
         if (enabled && player.isEnabled()) {
           activeClock().ping()
-          player.requestRealtimeAudit()
+          if (!isOnlineMode) {
+            player.requestRealtimeAudit()
+          }
         }
         emitEvent("wj:room", mapOf("json" to rawText))
       }
@@ -1385,7 +1409,9 @@ class WaveJamCoordinator(
     player.autoSyncEnabled = enabled
     if (enabled && player.isEnabled()) {
       activeClock().ping()
-      player.requestRealtimeAudit()
+      if (!isOnlineMode) {
+        player.requestRealtimeAudit()
+      }
     }
     if (asHost && role == "host") {
       roomAutoSync = enabled
@@ -1460,7 +1486,7 @@ class WaveJamCoordinator(
 
     if (quality == "poor" || quality == "moderate") {
       lastPoorNetworkAt = now
-      if (now - lastAdaptAt < 4000L) return
+      if (now - lastAdaptAt < 6500L) return
       var nextIdx = (idx + 1).coerceAtMost(ladder.lastIndex)
       if (quality == "poor" && suggested != null) {
         val sugIdx = ladder.indexOf(suggested)
@@ -1472,18 +1498,18 @@ class WaveJamCoordinator(
         currentGeneration = generationGen.incrementAndGet() and 0xffff
         if (currentGeneration == 0) currentGeneration = 1
         generationDirty.set(true)
-        broadcastStreamConfig()
+        broadcastStreamConfig(reason = "adapt")
         val p = JamProtocol.getProfile(effectiveCodec)
         emitEvent("wj:advisory", mapOf("message" to "Auto-adapted stream to ${p.label} for smooth sync"))
       }
     } else if (quality == "good" && idx > 0) {
-      if (now - lastPoorNetworkAt > 18000L && now - lastAdaptAt > 12000L) {
+      if (now - lastPoorNetworkAt > 36000L && now - lastAdaptAt > 24000L) {
         lastAdaptAt = now
         effectiveCodec = ladder[idx - 1]
         currentGeneration = generationGen.incrementAndGet() and 0xffff
         if (currentGeneration == 0) currentGeneration = 1
         generationDirty.set(true)
-        broadcastStreamConfig()
+        broadcastStreamConfig(reason = "adapt")
       }
     }
   }
@@ -1707,7 +1733,7 @@ class WaveJamCoordinator(
     emitEvent("wj:error", mapOf("code" to "CAPTURE_ERROR", "message" to message))
   }
 
-  fun broadcastStreamConfig(baseRate: Int = 48000) {
+  fun broadcastStreamConfig(baseRate: Int = 48000, reason: String = "") {
     if (!isCapturing) return
     val p = JamProtocol.getProfile(effectiveCodec)
     val effRate = (baseRate.toDouble() / p.downsampleFactor).toInt().coerceAtLeast(8000)
@@ -1721,6 +1747,9 @@ class WaveJamCoordinator(
       .put("nowPlaying", captureNowPlaying)
       .put("artworkData", captureArtworkData)
       .put("targetLatencyMs", targetLatencyMs)
+    if (reason.isNotEmpty()) {
+      msg.put("reason", reason)
+    }
     sendJson(msg)
   }
 

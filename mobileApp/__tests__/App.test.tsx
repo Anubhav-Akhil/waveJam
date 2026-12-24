@@ -876,7 +876,7 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(playerSrc).toContain('else -> 160.0');
   expect(playerSrc).toContain('crossfadeBlend = true');
   expect(playerSrc).toContain('remAfterSkipMs < minResumeMs');
-  expect(playerSrc).toContain('!isOfflineDirect -> 45.0');
+  expect(playerSrc).toContain('!isOfflineDirect -> 65.0');
   expect(playerSrc).toContain('smoothedOnlineHwDelayMs');
   expect(playerSrc).toContain('if (doAudit && isOfflineDirect && autoCushionMs > trimFloor');
   expect(aaudioSrc).toContain('actualRate / 55');
@@ -2852,7 +2852,13 @@ it('supports Opus codecs in CODEC_OPTIONS (online only), removes Opus from offli
     expect(coordKt).toContain('fun onHostObstacleRecovered(');
     expect(coordKt).toContain('if (!isOnline && selection.startsWith("opus"))');
     expect(opusKt).toContain('fun decodePackets');
-    expect(rtcKt).toContain('val preferFast = isPcm16 || codecId == 3');
+    expect(rtcKt).toContain('val preferFast = isPcm16 || codecId == 2 || codecId == 3');
+    expect(rtcKt).toContain('fun isListenerP2pHealthy');
+    expect(rtcKt).toContain('lastP2pHeartbeatWallMs');
+    expect(engineKt).toContain('lastOnlineBumpAtMs');
+    expect(engineKt).toContain('continuousGenChange');
+    expect(engineKt).toContain('!isOfflineDirect -> if (autoSyncEnabled) 55.0 else 68.0');
+    expect(coordKt).toContain('cfgReason != "adapt"');
     expect(coordKt).toContain('fun fallbackFromUnsupportedOpus');
     const appTsx = fs.readFileSync(path.join(rootDir, 'App.tsx'), 'utf8');
     expect(appTsx).toContain('JioSaavn');

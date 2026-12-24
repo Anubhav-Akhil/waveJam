@@ -2882,4 +2882,131 @@ await test('Web host & receiver engines reset timelines after call/context inter
   cap.stop();
 });
 
+await test('Online Anywhere continuous auto-codec transitions and WAN jitter never wipe buffer or trigger snap-buffering loops', async () => {
+  const eng = new SyncAudioEngine(48000, 4);
+  eng.setParams({ targetLatencyMs: 260, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+
+  const outL = new Float32Array(128);
+  const outR = new Float32Array(128);
+
+  const pushChunk = (gen, seq, sr, capMs, wallMs) => {
+    const fc = Math.round(sr * 0.04); // 40ms chunk
+    const l = new Float32Array(fc).fill(0.22);
+    const r = new Float32Array(fc).fill(-0.22);
+    eng.pushPacket({ generation: gen, seq, sampleRate: sr, frameCount: fc, captureServerTimeMs: capMs, left: l, right: r }, wallMs);
+  };
+
+  let cap = 1000;
+  let seq = 1;
+  // Warm up buffer with 24kHz Eco Stereo (gen 1) — host captures ahead, receiver plays at 260ms offset
+  for (let i = 0; i < 6; i++) {
+    pushChunk(1, seq++, 24000, cap, 1260);
+    cap += 40;
+  }
+  eng.render(outL, outR, 1260);
+  assert.equal(eng.status, 'synced');
+
+  // Inject realistic WAN jitter (60..145ms one-way flight time) + 1s resyncNow(false) audit + codec switches across 24kHz -> 16kHz -> 48kHz
+  let steadyBufferingCount = 0;
+  const profiles = [
+    { gen: 1, sr: 24000 },
+    { gen: 2, sr: 24000 },
+    { gen: 3, sr: 16000 },
+    { gen: 4, sr: 48000 },
+  ];
+  let pIdx = 0;
+  let nextPushCap = cap;
+  for (let step = 0; step < 80; step++) {
+    const renderBaseMs = 1260 + step * 40;
+    if (step > 0 && step % 15 === 0 && pIdx < profiles.length - 1) {
+      pIdx++;
+    }
+    const { gen, sr } = profiles[pIdx];
+    const wanFlightMs = 70 + ((step * 19) % 65);
+    while (nextPushCap + wanFlightMs <= renderBaseMs + 40) {
+      pushChunk(gen, seq++, sr, nextPushCap, renderBaseMs);
+      nextPushCap += 40;
+    }
+    if (step % 25 === 0) {
+      eng.resyncNow(false);
+    }
+    for (let q = 0; q < 15; q++) {
+      eng.render(outL, outR, renderBaseMs + (q * 128) / 48);
+      if (eng.status === 'buffering') {
+        steadyBufferingCount++;
+      }
+    }
+  }
+  assert.equal(steadyBufferingCount, 0, `Expected 0 Online steady buffering quanta across auto-codec switches, got ${steadyBufferingCount}`);
+
+  // RoomManager Online target (>=150ms) ignores early joiner fill buffering & normal WAN cushion without spamming poor advisories
+  const srv = createWaveJamServer({ port: 0 });
+  const addr = await srv.start(0, '127.0.0.1');
+  const baseWs = `ws://127.0.0.1:${addr.port}`;
+  try {
+    const connectWs = () =>
+      new Promise((resolve, reject) => {
+        const ws = createTestWebSocket(baseWs);
+        const msgs = [];
+        ws.addEventListener('message', (ev) => {
+          if (typeof ev.data === 'string') msgs.push(JSON.parse(ev.data));
+        });
+        ws.addEventListener('open', () => resolve({ ws, msgs }));
+        ws.addEventListener('error', reject);
+      });
+    const waitMsg = (c, pred) =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const poll = () => {
+          const idx = c.msgs.findIndex(pred);
+          if (idx >= 0) return resolve(c.msgs.splice(idx, 1)[0]);
+          if (Date.now() - start > 2000) return reject(new Error('Timeout waiting for msg'));
+          setTimeout(poll, 15);
+        };
+        poll();
+      });
+
+    const host = await connectWs();
+    const listener = await connectWs();
+    await waitMsg(host, (m) => m.type === 'hello');
+    await waitMsg(listener, (m) => m.type === 'hello');
+
+    host.ws.send(JSON.stringify({ type: 'room:create', roomCode: 'ONL260', name: 'Host', codec: 'auto', targetLatencyMs: 260 }));
+    await waitMsg(host, (m) => m.type === 'room:joined');
+    listener.ws.send(JSON.stringify({ type: 'room:join', roomCode: 'ONL260', name: 'Phone' }));
+    await waitMsg(listener, (m) => m.type === 'room:joined');
+    await waitMsg(host, (m) => m.type === 'room:state');
+    host.msgs.length = 0;
+
+    // Healthy 110ms RTT + 85ms WAN cushion + initial buffering status must not spam 'poor' downgrade
+    listener.ws.send(JSON.stringify({
+      type: 'client:stats',
+      rttMs: 110,
+      syncErrorMs: 4,
+      bufferMs: 220,
+      cushionMs: 85,
+      status: 'buffering',
+    }));
+    const pkt = encodeAudioPacket({
+      codec: CODEC_ADPCM,
+      channels: 2,
+      generation: 1,
+      seq: 1,
+      sampleRate: 24000,
+      captureServerTimeMs: 2000,
+      left: new Float32Array(480).fill(0.1),
+      right: new Float32Array(480).fill(-0.1),
+    });
+    host.ws.send(pkt);
+    await new Promise((r) => setTimeout(r, 80));
+    const downgradeAdvisories = host.msgs.filter((m) => m.type === 'room:network-advisory' && m.quality !== 'good');
+    assert.equal(downgradeAdvisories.length, 0, 'Online initial joiner fill / moderate WAN cushion must not trigger poor/moderate downgrade advisory');
+
+    host.ws.close();
+    listener.ws.close();
+  } finally {
+    await srv.close();
+  }
+});
+
 console.log(`\nSummary: ${passed} tests passed.\n`);

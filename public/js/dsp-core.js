@@ -657,12 +657,59 @@ export class SyncAudioEngine {
   pushPacket(packet, nowServerMs) {
     if (!packet || !Number.isFinite(nowServerMs)) return;
 
+    const genChanged = packet.generation !== this.generation;
+    const rateChanged = packet.sampleRate !== this.sourceSampleRate;
+    const seqWrappedSameGen = !genChanged && this.initialized && packet.seq + 8 < this.lastSeq;
+    const prevEndMs = this._lastPacketEndServerMs;
+    const contiguousTransition =
+      this.initialized &&
+      !seqWrappedSameGen &&
+      Number.isFinite(prevEndMs) &&
+      Number.isFinite(packet.captureServerTimeMs) &&
+      packet.captureServerTimeMs >= prevEndMs - 140 &&
+      packet.captureServerTimeMs <= prevEndMs + 420;
+
+    if (genChanged || rateChanged || seqWrappedSameGen) {
+      if (contiguousTransition && (genChanged || rateChanged)) {
+        // Seamless codec/generation adaptation: preserve jitter cushion and queued buffer
+        if (rateChanged && packet.sampleRate > 0 && this.sourceSampleRate > 0) {
+          const srcLen = packet.left?.length || packet.frameCount || 0;
+          const ratio = packet.sampleRate / this.sourceSampleRate;
+          const outCount = Math.max(1, Math.round(srcLen / ratio));
+          const resL = new Float32Array(outCount);
+          const resR = new Float32Array(outCount);
+          const srcL = packet.left;
+          const srcR = packet.right || packet.left;
+          for (let i = 0; i < outCount; i++) {
+            const p = i * ratio;
+            const i0 = Math.min(srcLen - 1, Math.floor(p));
+            const i1 = Math.min(srcLen - 1, i0 + 1);
+            const f = p - i0;
+            resL[i] = srcL[i0] + (srcL[i1] - srcL[i0]) * f;
+            resR[i] = srcR[i0] + (srcR[i1] - srcR[i0]) * f;
+          }
+          packet = {
+            ...packet,
+            sampleRate: this.sourceSampleRate,
+            frameCount: outCount,
+            left: resL,
+            right: resR,
+          };
+        }
+        this.generation = packet.generation;
+        this.lastSeq = packet.seq - 1;
+      } else {
+        this.reset(packet.generation, packet.sampleRate);
+      }
+    }
     if (
-      packet.generation !== this.generation ||
-      packet.sampleRate !== this.sourceSampleRate ||
-      (this.initialized && packet.seq + 8 < this.lastSeq)
+      !this.initialized ||
+      packet.seq > this.lastSeq
     ) {
-      this.reset(packet.generation, packet.sampleRate);
+      const durMs = ((packet.frameCount || packet.left?.length || 0) * 1000) / Math.max(8000, packet.sampleRate || 48000);
+      if (Number.isFinite(packet.captureServerTimeMs)) {
+        this._lastPacketEndServerMs = packet.captureServerTimeMs + durMs;
+      }
     }
 
     const { seq, frameCount, captureServerTimeMs, left, right } = packet;
@@ -872,7 +919,7 @@ export class SyncAudioEngine {
     // Keep post-underrun recovery brisk so transient WAN/P2P jitter never causes prolonged silence blackouts
     const isOnlineLatency = this.targetLatencyMs >= 150;
     const resumeMs = isOnlineLatency
-      ? Math.min(0.056, Math.max(0.028, this.targetLatencyMs * 0.00016) + this.autoCushionMs * 0.00014)
+      ? Math.min(0.115, Math.max(0.068, this.targetLatencyMs * 0.00028) + this.autoCushionMs * 0.00022)
       : Math.min(0.034, 0.022 + this.autoCushionMs * 0.0001);
     const resumeFrames = Math.max(4, Math.round(resumeMs * this.sourceSampleRate));
     if (queuedFrames <= 2 || (this.underrunHysteresis && queuedFrames < resumeFrames)) {
@@ -917,7 +964,7 @@ export class SyncAudioEngine {
     const snapThresholdMs = doManual
       ? 6.0
       : isOnlineLatency
-        ? (this.autoSync ? 10 : 22)
+        ? (this.autoSync ? 55 : 68)
         : wantAutoSnap
           ? 6.5
           : this.autoSync
@@ -926,9 +973,14 @@ export class SyncAudioEngine {
     const negSnapThresholdMs = doManual
       ? 6.0
       : isOnlineLatency
-        ? 40
+        ? 65
         : snapThresholdMs;
-    const minSafeSnapFrames = Math.max(128, Math.round((doManual || this.autoSync ? 0.008 : 0.022) * this.sourceSampleRate));
+    const isLargeStepJump = Math.abs(rawErrorMs) >= 120;
+    const minSafeSnapSec =
+      doManual || !isOnlineLatency || isLargeStepJump
+        ? (doManual || this.autoSync ? 0.008 : 0.022)
+        : 0.038;
+    const minSafeSnapFrames = Math.max(128, Math.round(minSafeSnapSec * this.sourceSampleRate));
     let effectiveRawErrorMs = rawErrorMs;
     if (rawErrorMs > snapThresholdMs) {
       const idealQueuedFrames = ((this.writePosServerMs - nowServerMs) / 1000) * this.sourceSampleRate;
@@ -1002,8 +1054,8 @@ export class SyncAudioEngine {
       targetRatio = 1.0;
       this.status = 'synced';
     } else {
-      const slope = this.autoSync ? (isOnlineLatency ? 0.0012 : 0.0008) : 0.00045;
-      const maxAdj = this.autoSync ? 0.008 : 0.0035;
+      const slope = this.autoSync ? (isOnlineLatency ? 0.0014 : 0.0008) : (isOnlineLatency ? 0.0010 : 0.00045);
+      const maxAdj = this.autoSync ? (isOnlineLatency ? 0.011 : 0.008) : (isOnlineLatency ? 0.0095 : 0.0035);
       const adj = Math.max(-maxAdj, Math.min(maxAdj, this.filteredErrorMs * slope));
       targetRatio = 1.0 + adj;
       this.status = Math.abs(rawErrorMs) <= 10 ? 'synced' : 'syncing';

@@ -58,6 +58,7 @@ class WaveJamRtcManager(
     val iceQueue = ArrayList<IceCandidate>(16)
     @Volatile var iceHealthy: Boolean = true
     @Volatile var p2pRttMs: Double? = null
+    @Volatile var lastP2pHeartbeatWallMs: Long = 0L
     @Volatile var closed: Boolean = false
     var retryFuture: ScheduledFuture<*>? = null
     val dcLock = Any()
@@ -74,6 +75,9 @@ class WaveJamRtcManager(
   @Volatile private var sessionEnabled: Boolean = false
   @Volatile private var offlineLocalOnly: Boolean = false
   @Volatile private var lastListenerP2pActive: Boolean = false
+  @Volatile var lastBinaryRxWallMs: Long = 0L
+  @Volatile var lastControlRxWallMs: Long = 0L
+  @Volatile var listenerP2pOpenedWallMs: Long = 0L
 
   private val peers = ConcurrentHashMap<String, PeerEntry>()
 
@@ -175,7 +179,8 @@ class WaveJamRtcManager(
   fun broadcastBinary(bytes: ByteArray): Int {
     val codecId = if (bytes.size >= 5) (bytes[4].toInt() and 0xff) else 0
     val isPcm16 = codecId == 1
-    val preferFast = isPcm16 || codecId == 3
+    // Route all live audio codecs (PCM16, ADPCM, Opus) over zero-retransmit channel to avoid WAN SCTP stalls
+    val preferFast = isPcm16 || codecId == 2 || codecId == 3
     val maxBufferBytes = if (isPcm16) MAX_PCM_DC_BUFFER_BYTES else MAX_DC_BUFFER_BYTES
     var sent = 0
     for (entry in peers.values) {
@@ -207,7 +212,7 @@ class WaveJamRtcManager(
     if (entry.closed || (!entry.dcOpen && !entry.fastDcOpen)) return false
     val codecId = if (bytes.size >= 5) (bytes[4].toInt() and 0xff) else 0
     val isPcm16 = codecId == 1
-    val preferFast = isPcm16 || codecId == 3
+    val preferFast = isPcm16 || codecId == 2 || codecId == 3
     val maxBufferBytes = if (isPcm16) MAX_PCM_DC_BUFFER_BYTES else MAX_DC_BUFFER_BYTES
     synchronized(entry.dcLock) {
       if (entry.closed) return false
@@ -256,12 +261,27 @@ class WaveJamRtcManager(
 
   fun needsWsFallback(listenerIds: List<String>): Boolean {
     if (factoryFailed || role != "host" || !sessionEnabled) return true
+    val now = System.currentTimeMillis()
     for (id in listenerIds) {
       val entry = peers[id] ?: return true
       val hasAudioDc = (entry.dcOpen && entry.dc != null) || (entry.fastDcOpen && entry.fastDc != null)
-      if (entry.closed || !hasAudioDc || !entry.iceHealthy) return true
+      val heartbeatOk = offlineLocalOnly || (entry.lastP2pHeartbeatWallMs > 0L && (now - entry.lastP2pHeartbeatWallMs) <= 8000L)
+      if (entry.closed || !hasAudioDc || !entry.iceHealthy || !heartbeatOk) return true
     }
     return false
+  }
+
+  fun hasRecentBinaryRx(windowMs: Long = 1400L): Boolean {
+    val ts = lastBinaryRxWallMs
+    return ts > 0L && (System.currentTimeMillis() - ts) <= windowMs
+  }
+
+  fun isListenerP2pHealthy(idleMs: Long = 1400L): Boolean {
+    if (!isListenerP2pOpen()) return false
+    val now = System.currentTimeMillis()
+    if (listenerP2pOpenedWallMs > 0L && (now - listenerP2pOpenedWallMs) < 1500L) return true
+    return (lastBinaryRxWallMs > 0L && (now - lastBinaryRxWallMs) <= idleMs) ||
+      (lastControlRxWallMs > 0L && (now - lastControlRxWallMs) <= 3500L)
   }
 
   fun isListenerP2pOpen(): Boolean {
@@ -669,6 +689,7 @@ class WaveJamRtcManager(
         bb.get(bytes)
         if (buffer.binary) {
           if (role != "host") {
+            lastBinaryRxWallMs = System.currentTimeMillis()
             onBinaryPacket(bytes)
           }
         } else {
@@ -692,6 +713,7 @@ class WaveJamRtcManager(
         if (role != "host" || entry.closed) return
         val c = msg.optDouble("c", Double.NaN)
         if (!c.isFinite()) return
+        entry.lastP2pHeartbeatWallMs = System.currentTimeMillis()
         if (msg.has("rtt") && !msg.isNull("rtt")) {
           val reported = msg.optDouble("rtt", -1.0)
           if (reported.isFinite() && reported >= 0.0) {
@@ -721,6 +743,7 @@ class WaveJamRtcManager(
         val r = msg.optDouble("r", Double.NaN)
         val s = msg.optDouble("s", Double.NaN)
         if (c.isFinite() && r.isFinite() && s.isFinite()) {
+          lastControlRxWallMs = System.currentTimeMillis()
           onP2pClockPong(c, r, s)
         }
       }
@@ -752,6 +775,7 @@ class WaveJamRtcManager(
     val active = isListenerP2pOpen()
     if (active != lastListenerP2pActive) {
       lastListenerP2pActive = active
+      listenerP2pOpenedWallMs = if (active) System.currentTimeMillis() else 0L
       onListenerP2pStateChange(active)
     }
   }

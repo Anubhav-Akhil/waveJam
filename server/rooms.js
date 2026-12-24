@@ -337,6 +337,7 @@ export class RoomManager {
     const nowMs = this._nowMs();
     if (nowMs - room.lastAdvisoryAt >= 2000 && room.members.size > 1) {
       room.lastAdvisoryAt = nowMs;
+      const isOnlineTarget = (room.targetLatencyMs || 0) >= 150 || (room.baseTargetLatencyMs || 0) >= 150;
       let maxRttMs = 0;
       let maxCushionMs = 0;
       let anyBuffering = false;
@@ -347,12 +348,16 @@ export class RoomManager {
         if (Number.isFinite(m.stats?.rttMs) && m.stats.rttMs > maxRttMs) {
           maxRttMs = m.stats.rttMs;
         }
-        const statsFresh = !m.stats?.updatedAt || (nowMs - m.stats.updatedAt <= 6000);
+        if (!m._onlineAdvisoryInitAt) {
+          m._onlineAdvisoryInitAt = nowMs;
+        }
+        const statsFresh = !m.stats?.updatedAt || (nowMs - m.stats.updatedAt <= (isOnlineTarget ? 2800 : 6000));
+        const pastJoinPreroll = (nowMs - m._onlineAdvisoryInitAt) >= 3500;
         if (statsFresh) {
           if (Number.isFinite(m.stats?.cushionMs) && m.stats.cushionMs > maxCushionMs) {
             maxCushionMs = m.stats.cushionMs;
           }
-          if (m.stats?.status === 'buffering') {
+          if (m.stats?.status === 'buffering' && (!isOnlineTarget || pastJoinPreroll)) {
             anyBuffering = true;
           }
         }
@@ -362,7 +367,15 @@ export class RoomManager {
       room.droppedInWindow = 0;
       let quality = 'good';
       let suggestedCodec = null;
-      if (drops >= 4 || maxRttMs >= 380 || maxCushionMs >= 90 || anyBuffering) {
+      if (isOnlineTarget) {
+        if (drops >= 5 || maxRttMs >= 380 || maxCushionMs >= 165 || anyBuffering) {
+          quality = 'poor';
+          suggestedCodec = 'adpcm-ultra';
+        } else if (drops >= 2 || maxRttMs >= 260 || maxBufferedBytes > 24576 || maxCushionMs >= 120) {
+          quality = 'moderate';
+          suggestedCodec = 'adpcm-low';
+        }
+      } else if (drops >= 4 || maxRttMs >= 380 || maxCushionMs >= 90 || anyBuffering) {
         quality = 'poor';
         suggestedCodec = 'adpcm-ultra';
       } else if (drops >= 2 || maxRttMs >= 260 || maxBufferedBytes > 24576 || maxCushionMs >= 65) {
