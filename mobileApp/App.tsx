@@ -270,7 +270,7 @@ function WaveJamApp({
   const [hostRoomTitle, setHostRoomTitle] = useState('');
   const [hostCustomCode, setHostCustomCode] = useState('');
   const [hostCodec, setHostCodec] = useState('auto');
-  const [hostLatency, setHostLatency] = useState(260);
+  const [hostLatency, setHostLatency] = useState(360);
 
   const [joinCode, setJoinCode] = useState('');
   const [listenerName, setListenerName] = useState('');
@@ -1841,7 +1841,7 @@ function WaveJamApp({
       WaveJamNative.stopOfflineServer();
       WaveJamNative.disconnect();
       setHostCodec('auto');
-      setHostLatency(260);
+      setHostLatency(360);
       WaveJamNative.connect(serverUrl);
     }
   };

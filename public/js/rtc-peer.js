@@ -17,6 +17,7 @@ const CTRL_CHANNEL_OPTIONS = { ordered: false, maxRetransmits: 0 };
 const MAX_DC_BUFFER_BYTES = 64 * 1024;
 const MAX_PCM_DC_BUFFER_BYTES = 16 * 1024;
 const RETRY_DELAY_MS = 6000;
+const MAX_RETRY_COUNT = 2;
 const OOO_HOLD_MS = 10;
 
 /**
@@ -50,6 +51,8 @@ export class WaveJamRtcPeer {
     this.lastBinaryRxWallMs = 0;
     this.lastControlRxWallMs = 0;
     this._listenerP2pOpenedWallMs = 0;
+    this.binaryRxCount = 0;
+    this.retryCounts = new Map();
   }
 
   setRttProvider(fn) {
@@ -85,6 +88,7 @@ export class WaveJamRtcPeer {
 
     for (const peerId of Array.from(this.peers.keys())) {
       if (!activeIds.has(peerId)) {
+        this.retryCounts.delete(peerId);
         this._closePeer(peerId);
       }
     }
@@ -135,8 +139,8 @@ export class WaveJamRtcPeer {
     const view = arrayBuffer instanceof ArrayBuffer ? new Uint8Array(arrayBuffer) : null;
     const codecId = view && view.byteLength >= 5 ? view[4] : 0;
     const isPcm16 = codecId === 1;
-    // Route all live audio codecs (PCM16 and ADPCM) via zero-retransmit channel to avoid WAN SCTP stalls
-    const preferFast = isPcm16 || codecId === 2;
+    // Route lossless PCM16 over fastDc (maxRetransmits=0); keep ADPCM over partial-retransmit dc for WAN reliability
+    const preferFast = isPcm16;
     const maxBufferBytes = isPcm16 ? MAX_PCM_DC_BUFFER_BYTES : MAX_DC_BUFFER_BYTES;
     let openCount = 0;
     let sentCount = 0;
@@ -320,6 +324,9 @@ export class WaveJamRtcPeer {
 
   _scheduleHostRetry(peerId, entry) {
     if (entry.retryTimer || entry.closed) return;
+    const attempts = this.retryCounts.get(peerId) || 0;
+    if (attempts >= MAX_RETRY_COUNT) return;
+    this.retryCounts.set(peerId, attempts + 1);
     entry.retryTimer = setTimeout(() => {
       entry.retryTimer = null;
       if (this.peers.get(peerId) !== entry) return;
@@ -500,6 +507,7 @@ export class WaveJamRtcPeer {
   _handleIncomingBinary(entry, buf, isFast = false) {
     if (!(buf instanceof ArrayBuffer) || buf.byteLength < 12) return;
     this.lastBinaryRxWallMs = Date.now();
+    this.binaryRxCount++;
     const view = new DataView(buf);
     if (view.getUint32(0, true) !== 0x4a414d31) {
       this.onBinaryPacket?.(buf);
@@ -634,6 +642,9 @@ export class WaveJamRtcPeer {
     if (active !== this._lastListenerP2pActive) {
       this._lastListenerP2pActive = active;
       this._listenerP2pOpenedWallMs = active ? Date.now() : 0;
+      if (!active) {
+        this.binaryRxCount = 0;
+      }
       this.onP2pStateChange?.(active);
     }
   }

@@ -227,7 +227,8 @@ export const LATENCY_OPTIONS = [
   { ms: 60, label: '60ms Ultra-Tight LAN' },
   { ms: 80, label: '80ms Tight Wi-Fi' },
   { ms: 120, label: '120ms Balanced Wi-Fi' },
-  { ms: 260, label: '260ms Online / 4G-5G' },
+  { ms: 260, label: '260ms Fast Online' },
+  { ms: 360, label: '360ms Online / 4G-5G' },
   { ms: 400, label: '400ms High-Jitter Online' },
   { ms: 700, label: '700ms Slow Network' },
 ] as const;

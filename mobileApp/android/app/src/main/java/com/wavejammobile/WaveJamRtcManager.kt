@@ -39,6 +39,7 @@ class WaveJamRtcManager(
     private const val MAX_DC_BUFFER_BYTES = 64L * 1024L
     private const val MAX_PCM_DC_BUFFER_BYTES = 16L * 1024L
     private const val RETRY_DELAY_MS = 6000L
+    private const val MAX_RETRY_COUNT = 2
 
     @Volatile private var webrtcInitialized = false
     private val initLock = Any()
@@ -59,6 +60,7 @@ class WaveJamRtcManager(
     @Volatile var iceHealthy: Boolean = true
     @Volatile var p2pRttMs: Double? = null
     @Volatile var lastP2pHeartbeatWallMs: Long = 0L
+    @Volatile var retryCount: Int = 0
     @Volatile var closed: Boolean = false
     var retryFuture: ScheduledFuture<*>? = null
     val dcLock = Any()
@@ -78,6 +80,7 @@ class WaveJamRtcManager(
   @Volatile var lastBinaryRxWallMs: Long = 0L
   @Volatile var lastControlRxWallMs: Long = 0L
   @Volatile var listenerP2pOpenedWallMs: Long = 0L
+  @Volatile var binaryRxCount: Long = 0L
 
   private val peers = ConcurrentHashMap<String, PeerEntry>()
 
@@ -179,8 +182,8 @@ class WaveJamRtcManager(
   fun broadcastBinary(bytes: ByteArray): Int {
     val codecId = if (bytes.size >= 5) (bytes[4].toInt() and 0xff) else 0
     val isPcm16 = codecId == 1
-    // Route all live audio codecs (PCM16, ADPCM) over zero-retransmit channel to avoid WAN SCTP stalls
-    val preferFast = isPcm16 || codecId == 2
+    // Route lossless PCM16 over fastDc (maxRetransmits=0); keep ADPCM over partial-retransmit dc for WAN reliability
+    val preferFast = isPcm16
     val maxBufferBytes = if (isPcm16) MAX_PCM_DC_BUFFER_BYTES else MAX_DC_BUFFER_BYTES
     var sent = 0
     for (entry in peers.values) {
@@ -212,7 +215,7 @@ class WaveJamRtcManager(
     if (entry.closed || (!entry.dcOpen && !entry.fastDcOpen)) return false
     val codecId = if (bytes.size >= 5) (bytes[4].toInt() and 0xff) else 0
     val isPcm16 = codecId == 1
-    val preferFast = isPcm16 || codecId == 2
+    val preferFast = isPcm16
     val maxBufferBytes = if (isPcm16) MAX_PCM_DC_BUFFER_BYTES else MAX_DC_BUFFER_BYTES
     synchronized(entry.dcLock) {
       if (entry.closed) return false
@@ -375,12 +378,14 @@ class WaveJamRtcManager(
     }
   }
 
-  private fun createHostPeer(peerId: String) {
+  private fun createHostPeer(peerId: String, retryAttempt: Int = 0) {
     val f = ensureFactory() ?: return
     var entryRef: PeerEntry? = null
     val observer = buildPeerObserver(peerId) { entryRef }
     val pc = f.createPeerConnection(rtcConfig(), observer) ?: return
-    val entry = PeerEntry(peerId, pc)
+    val entry = PeerEntry(peerId, pc).apply {
+      retryCount = retryAttempt
+    }
     entryRef = entry
     peers[peerId] = entry
 
@@ -442,12 +447,14 @@ class WaveJamRtcManager(
 
   private fun scheduleHostRetry(peerId: String, entry: PeerEntry) {
     if (entry.closed || entry.retryFuture != null) return
+    val nextAttempt = entry.retryCount + 1
+    if (nextAttempt > MAX_RETRY_COUNT) return
     entry.retryFuture = executor.schedule({
       entry.retryFuture = null
       if (peers[peerId] !== entry || entry.closed) return@schedule
       closePeerInternal(peerId)
       if (role == "host" && sessionEnabled) {
-        createHostPeer(peerId)
+        createHostPeer(peerId, nextAttempt)
       }
     }, RETRY_DELAY_MS, TimeUnit.MILLISECONDS)
   }
@@ -690,6 +697,7 @@ class WaveJamRtcManager(
         if (buffer.binary) {
           if (role != "host") {
             lastBinaryRxWallMs = System.currentTimeMillis()
+            binaryRxCount++
             onBinaryPacket(bytes)
           }
         } else {
@@ -776,6 +784,9 @@ class WaveJamRtcManager(
     if (active != lastListenerP2pActive) {
       lastListenerP2pActive = active
       listenerP2pOpenedWallMs = if (active) System.currentTimeMillis() else 0L
+      if (!active) {
+        binaryRxCount = 0L
+      }
       onListenerP2pStateChange(active)
     }
   }

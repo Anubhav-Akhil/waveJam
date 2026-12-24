@@ -795,11 +795,11 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=41/);
+    assert.match(html, /\/js\/app\.js\?v=42/);
     assert.ok(html.includes('JioSaavn') && !html.includes('Spotify') && !html.includes('Instagram'));
     assert.ok(appJs.includes('JioSaavn') && !appJs.includes('Spotify') && !appJs.includes('Instagram'));
     assert.match(appJs, /\.\/player-engine\.js\?v=32/);
-    assert.match(appJs, /\.\/dsp-core\.js\?v=30/);
+    assert.match(appJs, /\.\/dsp-core\.js\?v=31/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=31/);
     assert.equal(html.includes('data-codec="opus"'), false);
     assert.equal(html.includes('data-codec="opus-hd"'), false);
@@ -824,7 +824,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(stylesCss, /wjShimmerSweep/);
     assert.match(appJs, /\.\/visualizer\.js\?v=27/);
     assert.match(appJs, /\.\/qr-scanner\.js\?v=28/);
-    assert.match(appJs, /\.\/rtc-peer\.js\?v=33/);
+    assert.match(appJs, /\.\/rtc-peer\.js\?v=34/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
     assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
@@ -2464,7 +2464,35 @@ await test('Opus is permanently removed across Web, DSP, and RoomManager and ADP
   const pwSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-worklet.js'), 'utf8');
   assert.match(peSrc, /player-worklet\.js\?v=31/);
   assert.match(pwSrc, /dsp-core\.js\?v=30/);
-  assert.match(html, /app\.js\?v=41/);
+  assert.match(html, /app\.js\?v=42/);
+
+  // RoomManager preserves active lifted targetLatencyMs on codec-adapt stream-config updates and forwards reason
+  const hMsgs = [];
+  const lMsgs = [];
+  const fHost = { id: 'h-lift', sendText: (o) => hMsgs.push(typeof o === 'string' ? JSON.parse(o) : o), isOpen: true };
+  const fL1 = { id: 'l-lift', sendText: (o) => lMsgs.push(typeof o === 'string' ? JSON.parse(o) : o), isOpen: true };
+  const rmLift = new RoomManager();
+  rmLift.registerClient(fHost);
+  rmLift.registerClient(fL1);
+  rmLift.handleControlMessage(fHost, JSON.stringify({ type: 'room:create', name: 'Host', codec: 'auto', targetLatencyMs: 360 }));
+  const rLift = rmLift.rooms.values().next().value;
+  rmLift.handleControlMessage(fL1, JSON.stringify({ type: 'room:join', roomCode: rLift.code, name: 'Phone' }));
+  rmLift.handleControlMessage(fL1, JSON.stringify({ type: 'client:stats', cushionMs: 90, status: 'synced' }));
+  assert.equal(rLift.targetLatencyMs, 450);
+  // Codec adapt stream-config must preserve 450ms lifted buffer and forward reason='adapt'
+  lMsgs.length = 0;
+  rmLift.handleControlMessage(fHost, JSON.stringify({
+    type: 'host:stream-config',
+    reason: 'adapt',
+    generation: 2,
+    codec: 'adpcm-low',
+    sampleRate: 24000,
+    channels: 1,
+    targetLatencyMs: 360,
+  }));
+  const scEvt = lMsgs.find((m) => m.type === 'host:stream-config');
+  assert.equal(scEvt.reason, 'adapt');
+  assert.equal(scEvt.targetLatencyMs, 450);
 
   // RoomManager falls back cleanly to auto when stale client sends removed opus codec
   const msgs = [];
@@ -2545,11 +2573,12 @@ await test('Web host capture hardware-clock anchoring, ADPCM fastDc routing, and
   peer.peers.get('p-adpcm').lastP2pHeartbeatWallMs = Date.now();
   assert.equal(peer.needsWsFallback([{ id: 'p-adpcm', role: 'listener' }]), false);
   peer.broadcastBinary(adpcmPkt);
-  assert.equal(fastSent.length, 1, 'CODEC_ADPCM should route via fastDc (maxRetransmits=0)');
-  assert.equal(slowSent.length, 0);
+  assert.equal(slowSent.length, 1, 'CODEC_ADPCM should route via partial-retransmit dc for WAN reliability');
+  assert.equal(fastSent.length, 0);
 
   const rtcSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'rtc-peer.js'), 'utf8');
   assert.match(rtcSrc, /OOO_HOLD_MS = 10/);
+  assert.match(rtcSrc, /MAX_RETRY_COUNT = 2/);
 });
 
 await test('Web host & receiver engines reset timelines after call/context interruption or packet gap', async () => {

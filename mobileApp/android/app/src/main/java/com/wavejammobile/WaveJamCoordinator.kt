@@ -235,6 +235,7 @@ class WaveJamCoordinator(
   @Volatile private var lastUdpRxWallMs: Long = 0L
   @Volatile private var remoteStreamActive: Boolean = false
   @Volatile private var p2pActive: Boolean = false
+  @Volatile private var p2pSuppressedUntilWallMs: Long = 0L
   @Volatile private var onlineListenerIds: List<String> = emptyList()
 
   val clockSync: ClockSyncClient = ClockSyncClient { clientSendMs ->
@@ -296,7 +297,15 @@ class WaveJamCoordinator(
       onP2pClockPong = { cs, sr, ss ->
         p2pClockSync.handlePong(cs, sr, ss)
         val p2pChannelOpen = ::rtcManager.isInitialized && rtcManager.isListenerP2pOpen()
-        if (p2pChannelOpen && (isOnlineMode || !udpVerified) && p2pClockSync.initialized && p2pClockSync.sampleCount() >= 4) {
+        val binaryVerified = !isOnlineMode || !remoteStreamActive || rtcManager.binaryRxCount >= 4L || rtcManager.hasRecentBinaryRx(1200L)
+        if (
+          p2pChannelOpen &&
+          (!isOnlineMode || System.currentTimeMillis() >= p2pSuppressedUntilWallMs) &&
+          binaryVerified &&
+          (isOnlineMode || !udpVerified) &&
+          p2pClockSync.initialized &&
+          p2pClockSync.sampleCount() >= 4
+        ) {
           if (!p2pActive) {
             p2pActive = true
             sendJson(JSONObject().put("type", "rtc:state").put("p2p", true))
@@ -307,7 +316,7 @@ class WaveJamCoordinator(
         emitClockSnapshotIfDue()
       },
       onListenerP2pStateChange = { active ->
-        if (active && (isOnlineMode || !udpVerified)) {
+        if (active && (isOnlineMode || !udpVerified) && (!isOnlineMode || System.currentTimeMillis() >= p2pSuppressedUntilWallMs)) {
           p2pClockSync.lowLatencyLanMode = !isOnlineMode
           p2pClockSync.backgroundIdleMode = !isUiForeground
           p2pClockSync.start()
@@ -394,7 +403,8 @@ class WaveJamCoordinator(
   private fun updateHostP2pStatus() {
     if (role != "host") return
     val listeners = onlineListenerIds
-    val nextP2p = listeners.isNotEmpty() && !rtcManager.needsWsFallback(listeners)
+    val allowHostP2p = !isOnlineMode || listeners.size <= 1
+    val nextP2p = allowHostP2p && listeners.isNotEmpty() && !rtcManager.needsWsFallback(listeners)
     if (nextP2p != p2pActive) {
       p2pActive = nextP2p
       emitClockSnapshotIfDue(force = true)
@@ -430,12 +440,16 @@ class WaveJamCoordinator(
         }
       }
     }
+    val prevList = onlineListenerIds
     onlineListenerIds = list
-    syncFloatingOverlay()
+    if (list != prevList) {
+      syncFloatingOverlay()
+    }
     rtcManager.setSession(role, clientId, true, offlineLocalOnly = !isOnlineMode)
     if (role == "host") {
       if (isOnlineMode) {
-        rtcManager.syncHostPeers(list)
+        // Use Cloudflare DO Relay single-upload fanout when 2+ listeners join Online so Host uplink never multiplies
+        rtcManager.syncHostPeers(if (list.size <= 1) list else emptyList())
         updateHostP2pStatus()
       } else {
         // Primary Offline P2P is direct raw LAN UDP (WJD3); only engage WebRTC fallback for peers whose raw UDP fails after 1.2s
@@ -453,6 +467,7 @@ class WaveJamCoordinator(
   private fun resetP2pState() {
     handler.removeCallbacks(offlineP2pFallbackRunnable)
     p2pActive = false
+    p2pSuppressedUntilWallMs = 0L
     onlineListenerIds = emptyList()
     p2pClockSync.stop()
     p2pClockSync.clearSamplesForUdpLock()
@@ -474,6 +489,9 @@ class WaveJamCoordinator(
               (player.latestStatus == "buffering" && !rtcManager.hasRecentBinaryRx(950L))
           if (p2pStalled) {
             p2pActive = false
+            p2pSuppressedUntilWallMs = System.currentTimeMillis() + 25_000L
+            p2pClockSync.stop()
+            p2pClockSync.clearSamplesForUdpLock()
             player.p2pTransportActive = false
             player.setActiveClockSync(clockSync)
             sendJson(JSONObject().put("type", "rtc:state").put("p2p", false))
@@ -857,9 +875,11 @@ class WaveJamCoordinator(
       return
     }
     if (isOnlineMode && role == "host") {
-      rtcManager.broadcastBinary(bytes)
-      if (!rtcManager.needsWsFallback(onlineListenerIds)) {
-        return
+      if (onlineListenerIds.size <= 1) {
+        rtcManager.broadcastBinary(bytes)
+        if (!rtcManager.needsWsFallback(onlineListenerIds)) {
+          return
+        }
       }
     }
     val socket = ws ?: return
@@ -1097,7 +1117,7 @@ class WaveJamCoordinator(
           clockSync.lowLatencyLanMode = offlineFlag
           roomCode = room.optString("code")
           roomTitle = room.optString("title")
-          targetLatencyMs = room.optInt("targetLatencyMs", if (offlineFlag) 0 else 120)
+          targetLatencyMs = room.optInt("targetLatencyMs", if (offlineFlag) 0 else 360)
           player.updateTargetLatency(targetLatencyMs.toDouble())
           roomAutoSync = room.optBoolean("autoSync", true)
           player.autoSyncEnabled = roomAutoSync
@@ -1140,7 +1160,7 @@ class WaveJamCoordinator(
           clockSync.lowLatencyLanMode = offlineFlag
           roomCode = room.optString("code")
           roomTitle = room.optString("title")
-          targetLatencyMs = room.optInt("targetLatencyMs", if (offlineFlag) 0 else 120)
+          targetLatencyMs = room.optInt("targetLatencyMs", if (offlineFlag) 0 else 360)
           player.updateTargetLatency(targetLatencyMs.toDouble())
           roomAutoSync = room.optBoolean("autoSync", roomAutoSync)
           player.autoSyncEnabled = roomAutoSync

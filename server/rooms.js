@@ -802,6 +802,7 @@ export class RoomManager {
     const room = this._getHostRoom(client);
     if (!room) return;
 
+    const cfgReason = sanitizeText(msg.reason, 24, '');
     room.streamConfig = {
       active: true,
       generation: Number(msg.generation) || room.streamConfig.generation + 1,
@@ -812,16 +813,20 @@ export class RoomManager {
       nowPlaying: sanitizeText(msg.nowPlaying, 96, 'Live Device Audio'),
       artworkData: sanitizeArtworkData(msg.artworkData),
     };
-    if (msg.targetLatencyMs !== undefined) {
+    if (msg.targetLatencyMs !== undefined && cfgReason !== 'adapt' && cfgReason !== 'metadata') {
       const nextBase = clampNumber(msg.targetLatencyMs, 60, 2000, room.baseTargetLatencyMs || room.targetLatencyMs);
-      room.baseTargetLatencyMs = nextBase;
-      room.targetLatencyMs = nextBase;
-      room.lastLatencyAdjustAt = Date.now();
+      const keepActiveLift = room.targetLatencyMs > room.baseTargetLatencyMs && nextBase === room.baseTargetLatencyMs;
+      if (!keepActiveLift) {
+        room.baseTargetLatencyMs = nextBase;
+        room.targetLatencyMs = nextBase;
+        room.lastLatencyAdjustAt = Date.now();
+      }
     }
 
     this._notifyRoomMutation(room.code);
     this._broadcastToRoom(room, {
       type: 'host:stream-config',
+      reason: cfgReason,
       streamConfig: room.streamConfig,
       targetLatencyMs: room.targetLatencyMs,
     });
@@ -985,6 +990,7 @@ export class RoomManager {
     const isOnlineBase = baseMs >= 150;
     let maxNeededCushion = 0;
     let activeReceivers = 0;
+    let anyBuffering = false;
 
     for (const memberId of room.members) {
       const m = this.clientMeta.get(memberId);
@@ -993,6 +999,7 @@ export class RoomManager {
       if (st !== 'synced' && st !== 'syncing' && st !== 'buffering') continue;
       if (m.stats.updatedAt && now - m.stats.updatedAt > 8000) continue;
       activeReceivers++;
+      if (st === 'buffering') anyBuffering = true;
       if (Number.isFinite(m.stats.cushionMs) && m.stats.cushionMs > maxNeededCushion) {
         maxNeededCushion = m.stats.cushionMs;
       }
@@ -1003,21 +1010,28 @@ export class RoomManager {
     const maxLift = isOnlineBase ? 240 : 110;
     const minNeededForLift = isOnlineBase ? 18 : 8;
     const minLiftIntervalMs = isOnlineBase ? 1500 : 800;
+    if (maxNeededCushion >= minNeededForLift || anyBuffering) {
+      room.lastLiftNeedAt = now;
+    }
     const desiredLift = maxNeededCushion >= minNeededForLift ? Math.min(maxLift, Math.ceil(maxNeededCushion / 10) * 10) : 0;
     const desiredTarget = clampNumber(baseMs + desiredLift, 60, 2000, baseMs);
     const current = room.targetLatencyMs;
     const sinceAdjust = now - (room.lastLatencyAdjustAt || 0);
+    const sinceNeed = now - (room.lastLiftNeedAt || room.lastLatencyAdjustAt || 0);
 
     let nextTarget = current;
     if (desiredTarget >= current + 10 && sinceAdjust >= minLiftIntervalMs) {
-      // Lift shared room target to match the highest active browser cushion so phones + browsers stay locked together
+      // Lift shared room target to match the highest active browser/app cushion so all listeners stay locked
       nextTarget = desiredTarget;
+      room.lastLiftNeedAt = now;
     } else if (
       desiredLift === 0 &&
+      !anyBuffering &&
       current > baseMs &&
-      sinceAdjust >= (isOnlineBase ? 2000 : room.autoSync !== false ? 2000 : 6000)
+      sinceAdjust >= (isOnlineBase ? 4000 : room.autoSync !== false ? 2000 : 6000) &&
+      (!isOnlineBase || sinceNeed >= 15000)
     ) {
-      // Relax gently (-10ms steps) back to the host's base setting once every receiver has 0 cushion
+      // Hold lifted Online WAN buffer stable for >=15s after last buffering/cushion spike before relaxing slowly
       nextTarget = Math.max(baseMs, current - 10);
     }
 

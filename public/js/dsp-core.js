@@ -804,9 +804,9 @@ export class SyncAudioEngine {
     if (this.underrunHysteresis) {
       // Ensure writePosServerMs leads nowServerMs before unmuting so snap doesn't wipe the recovery buffer
       const headroomMs = this.writePosServerMs - nowServerMs;
-      const minHeadroom = isOnlineLatency ? 58 : 18;
+      const minHeadroom = isOnlineLatency ? 64 : 18;
       if (headroomMs < minHeadroom) {
-        this._bumpCushion(Math.max(4, Math.min(isOnlineLatency ? 28 : 18, (isOnlineLatency ? 64 : 20) - headroomMs)));
+        this._bumpCushion(Math.max(4, Math.min(isOnlineLatency ? 56 : 18, (isOnlineLatency ? 72 : 20) - headroomMs)));
       }
       this.underrunHysteresis = false;
       this.lateStreaks = 0;
