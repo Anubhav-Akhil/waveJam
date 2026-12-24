@@ -140,6 +140,7 @@ class WaveJamPlayerEngine(
   private var autoCushionMs: Double = 0.0
   private var lateStreaks: Int = 0
   private var lastUnderrunAtMs: Long = 0L
+  @Volatile private var cleanStartAtMs: Long = System.currentTimeMillis()
 
   // 3-band Biquad EQ state (stereo)
   private var eqBassDb: Float = 0f
@@ -185,6 +186,7 @@ class WaveJamPlayerEngine(
     lastResyncAtMs = 0L
     autoCushionMs = 0.0
     lastUnderrunAtMs = 0L
+    cleanStartAtMs = System.currentTimeMillis()
     focusInterrupted = false
     clearCushionRequested = false
     streamReopenRequested = false
@@ -234,6 +236,7 @@ class WaveJamPlayerEngine(
   fun onStreamGenerationRestarted() {
     if (!enabledFlag.get()) return
     offlineArrivalEnvelopeMs = 8.5
+    cleanStartAtMs = System.currentTimeMillis()
     clearCushionRequested = true
     manualResyncRequested = true
   }
@@ -241,7 +244,10 @@ class WaveJamPlayerEngine(
   fun recoverAfterObstacle(reopenStream: Boolean = true) {
     if (!enabledFlag.get()) return
     val cs = activeClockSync
-    val keepWindowMs = max(55.0, targetLatencyMs * 0.45 + 35.0)
+    val keepWindowMs = max(
+      targetLatencyMs + abs(deviceTrimMs) + latestHwDelayMs + 70.0,
+      if (offlineDirectSync) 85.0 else 320.0,
+    )
     synchronized(pushLock) {
       if (cs.initialized) {
         val nowMs = cs.nowServerMs()
@@ -261,6 +267,7 @@ class WaveJamPlayerEngine(
       }
     }
     offlineArrivalEnvelopeMs = 8.5
+    cleanStartAtMs = System.currentTimeMillis()
     clearCushionRequested = true
     resetRequested = true
     manualResyncRequested = true
@@ -278,6 +285,7 @@ class WaveJamPlayerEngine(
     lastConsumedSeq = -1L
     autoCushionMs = 0.0
     offlineArrivalEnvelopeMs = 8.5
+    cleanStartAtMs = System.currentTimeMillis()
     autoResyncRequested = false
     manualResyncRequested = false
     lastUnderrunAtMs = 0L
@@ -356,22 +364,30 @@ class WaveJamPlayerEngine(
     try {
       val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
       val cb = object : AudioDeviceCallback() {
-        private fun handleRouteChange(devices: Array<out AudioDeviceInfo>?) {
+        private var initialSnapshotSeen = false
+
+        private fun handleRouteChange(devices: Array<out AudioDeviceInfo>?, isAddition: Boolean) {
           if (!enabledFlag.get() || devices == null || devices.isEmpty()) return
+          if (isAddition && !initialSnapshotSeen) {
+            initialSnapshotSeen = true
+            return
+          }
+          if (!devices.any { it.isSink }) return
           val nowM = activeClockSync.monoMs()
-          if (nowM - enableStartedMonoMs < 650.0) return
+          if (nowM - enableStartedMonoMs < 1200.0) return
           if (isCallAudioMode(try { am.mode } catch (_: Exception) { AudioManager.MODE_NORMAL })) return
-          if (nowM - lastDeviceChangeRecoveryMonoMs < 900.0) return
+          if (nowM - lastDeviceChangeRecoveryMonoMs < 1200.0) return
           lastDeviceChangeRecoveryMonoMs = nowM
           recoverAfterObstacle(reopenStream = true)
         }
 
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-          handleRouteChange(addedDevices)
+          handleRouteChange(addedDevices, isAddition = true)
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-          handleRouteChange(removedDevices)
+          initialSnapshotSeen = true
+          handleRouteChange(removedDevices, isAddition = false)
         }
       }
       audioDeviceCallback = cb
@@ -546,10 +562,10 @@ class WaveJamPlayerEngine(
         val cs = activeClockSync
         if (cs.initialized) {
           val ageMs = cs.nowServerMs() - pkt.captureServerTimeMs
-          val envCap = if (pkt.codec == JamProtocol.CODEC_OPUS) 38.0 else 19.0
-          if (ageMs in 0.5..58.0) {
-            val envAlpha = if (ageMs > offlineArrivalEnvelopeMs) 0.14 else 0.055
-            offlineArrivalEnvelopeMs = (offlineArrivalEnvelopeMs * (1.0 - envAlpha) + ageMs * envAlpha).coerceIn(4.5, envCap)
+          val envCap = if (pkt.codec == JamProtocol.CODEC_OPUS) 38.0 else 21.0
+          if (ageMs in 0.5..62.0) {
+            val envAlpha = if (ageMs > offlineArrivalEnvelopeMs) 0.14 else 0.05
+            offlineArrivalEnvelopeMs = (offlineArrivalEnvelopeMs * (1.0 - envAlpha) + ageMs * envAlpha).coerceIn(5.0, envCap)
           }
         }
       }
@@ -869,9 +885,6 @@ class WaveJamPlayerEngine(
         activeOutputEngine = "AAudio"
         trackSampleRate = aaudioRate
         val streamOpenedMonoMs = activeClockSync.monoMs()
-        var highHalSinceMonoMs = 0.0
-        var lastHalReopenMonoMs = 0.0
-        var halReopenCount = 0
         while (runningFlag.get() && enabledFlag.get()) {
           if (useUltraLow != (offlineDirectSync && offlineSourceType != "file")) {
             break
@@ -894,7 +907,7 @@ class WaveJamPlayerEngine(
               recoverAfterObstacle(reopenStream = true)
             }
           }
-          if (loopGapMs > 180.0) {
+          if (loopGapMs > 450.0 && (nowMonoMs - streamOpenedMonoMs) > 600.0) {
             recoverAfterObstacle(reopenStream = true)
           }
           if (streamReopenRequested && !inCallNow && !focusInterrupted) {
@@ -903,23 +916,6 @@ class WaveJamPlayerEngine(
           }
           val nowServerMs = nowMonoMs + cs.offsetMs
           val rawHwMs = WaveJamAAudioBridge.nativeGetDelayMs()
-          if (!inCallNow && !focusInterrupted) {
-            val highHalThresh = if (useUltraLow) 68.0 else 190.0
-            if (rawHwMs > highHalThresh && (nowMonoMs - streamOpenedMonoMs) > 600.0) {
-              if (highHalSinceMonoMs == 0.0) {
-                highHalSinceMonoMs = nowMonoMs
-              } else if (nowMonoMs - highHalSinceMonoMs >= 1200.0 && (nowMonoMs - lastHalReopenMonoMs) >= 3500.0 && halReopenCount < 4) {
-                highHalSinceMonoMs = 0.0
-                lastHalReopenMonoMs = nowMonoMs
-                halReopenCount++
-                recoverAfterObstacle(reopenStream = true)
-                streamReopenRequested = false
-                break
-              }
-            } else {
-              highHalSinceMonoMs = 0.0
-            }
-          }
           val hwDelayMs = if (!offlineDirectSync) {
             if (!smoothedOnlineHwDelayMs.isFinite()) {
               smoothedOnlineHwDelayMs = rawHwMs
@@ -1005,7 +1001,7 @@ class WaveJamPlayerEngine(
             recoverAfterObstacle(reopenStream = true)
           }
         }
-        if (loopGapMs > 180.0) {
+        if (loopGapMs > 450.0) {
           recoverAfterObstacle(reopenStream = true)
         }
         if (streamReopenRequested && !inCallNow && !focusInterrupted) {
@@ -1189,6 +1185,7 @@ class WaveJamPlayerEngine(
         autoCushionMs = 0.0
         lateStreaks = 0
         lastUnderrunAtMs = 0L
+        cleanStartAtMs = System.currentTimeMillis()
         plcValidSamples = 0
         plcActive = false
         plcGapFrames = 0
@@ -1234,7 +1231,7 @@ class WaveJamPlayerEngine(
     }
 
     val nowMonoMs = System.currentTimeMillis()
-    val cleanOfflineMs = nowMonoMs - lastUnderrunAtMs
+    val cleanOfflineMs = nowMonoMs - max(cleanStartAtMs, lastUnderrunAtMs)
     val csJitterMs = activeClockSync.jitterMs
     val isOfflineDirect = offlineDirectSync
     val isOfflineLive = isOfflineDirect && (offlineSourceType == "system" || offlineSourceType == "mic")
@@ -1242,8 +1239,8 @@ class WaveJamPlayerEngine(
     val isOpusStream = currPacket?.codec == JamProtocol.CODEC_OPUS || queue.peekFirst()?.codec == JamProtocol.CODEC_OPUS
     val liveQueueFloorMs = when {
       isOfflineLive -> when {
-        csJitterMs <= 2.5 && cleanOfflineMs >= 3500L -> max(9.0, offlineArrivalEnvelopeMs + 2.8)
-        csJitterMs <= 5.0 && cleanOfflineMs >= 2000L -> max(11.5, offlineArrivalEnvelopeMs + 4.2)
+        csJitterMs <= 2.5 && cleanOfflineMs >= 3000L -> max(10.0, offlineArrivalEnvelopeMs + 3.0)
+        csJitterMs <= 5.0 && cleanOfflineMs >= 1500L -> max(12.0, offlineArrivalEnvelopeMs + 4.2)
         else -> max(15.0, offlineArrivalEnvelopeMs + 6.5)
       }
       isOfflineFile -> max(12.0, offlineArrivalEnvelopeMs + 2.0)
@@ -1282,7 +1279,7 @@ class WaveJamPlayerEngine(
       val bufferedMs = computeBufferedMs()
       latestBufferedMs = bufferedMs
       val minResumeMs = when {
-        isOfflineLive -> if (wasUnderrun) min(26.0, max(9.0, liveQueueFloorMs * 0.78) + autoCushionMs * 0.30) else min(10.0, max(7.0, liveQueueFloorMs * 0.78))
+        isOfflineLive -> if (wasUnderrun) min(26.0, max(10.5, liveQueueFloorMs * 0.85) + autoCushionMs * 0.30) else max(9.5, liveQueueFloorMs * 0.82)
         isOfflineDirect -> min(42.0, 16.0 + autoCushionMs * 0.15)
         p2pTransportActive -> min(34.0, max(20.0, requestedOffsetMs * 0.08) + autoCushionMs * 0.08)
         else -> min(42.0, max(24.0, requestedOffsetMs * 0.10) + autoCushionMs * 0.08)
@@ -1358,7 +1355,7 @@ class WaveJamPlayerEngine(
       }
 
       val leadMs = first.captureServerTimeMs - desiredCaptureMs
-      val leadHoldTol = if (isOfflineLive) 2.0 else 6.0
+      val leadHoldTol = if (isOfflineLive) 2.5 else 6.0
       if (leadMs > leadHoldTol && leadMs < 1500.0) {
         val concealed = isOfflineLive && concealGap(outL, outR, 0, blockFrames)
         if (!concealed) fillDecayingSilence(outL, outR, 0, blockFrames)
@@ -1370,7 +1367,8 @@ class WaveJamPlayerEngine(
       val firstDurMs = (first.frameCount * 1000.0) / first.sampleRate
       val startSkipMs = max(0.0, -leadMs)
       val remAfterSkipMs = computeBufferedMs() - min(firstDurMs, startSkipMs)
-      if (isOfflineLive && remAfterSkipMs < 8.5 && autoCushionMs < maxAutoCushion) {
+      val minPostSkipMs = if (isOfflineLive) min(6.0, minResumeMs * 0.52) else 0.0
+      if (isOfflineLive && remAfterSkipMs < minPostSkipMs && autoCushionMs < maxAutoCushion) {
         autoCushionMs = min(maxAutoCushion, autoCushionMs + 2.5)
         latestAutoCushionMs = autoCushionMs
         val concealed = concealGap(outL, outR, 0, blockFrames)
@@ -1557,12 +1555,12 @@ class WaveJamPlayerEngine(
     } else {
       lateStreaks = 0
       if (autoCushionMs > 0.0) {
-        val canDecayNow = System.currentTimeMillis() - lastUnderrunAtMs >= (if (isOfflineLive) 2800L else if (isOfflineDirect) 3000L else 1500L)
+        val canDecayNow = System.currentTimeMillis() - lastUnderrunAtMs >= (if (isOfflineLive) 3000L else if (isOfflineDirect) 3000L else 1500L)
         if (canDecayNow) {
           val tail = queue.peekLast()
           val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else playedServerTimeMs
           val recoveryThreshold = when {
-            isOfflineLive -> 2.5
+            isOfflineLive -> 3.0
             isOfflineDirect -> 8.0
             else -> 28.0
           }

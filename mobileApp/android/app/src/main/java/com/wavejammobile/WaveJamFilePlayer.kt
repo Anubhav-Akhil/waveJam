@@ -133,7 +133,7 @@ class WaveJamFilePlayer(
           needsObstacleReset = true
         }
         val afterSleepMonoMs = System.nanoTime() / 1_000_000L
-        if (prevChunkLoopMonoMs > 0L && (afterSleepMonoMs - prevChunkLoopMonoMs) > 180L) {
+        if (prevChunkLoopMonoMs > 0L && (afterSleepMonoMs - prevChunkLoopMonoMs) > 450L) {
           startMonoNs = System.nanoTime() - emittedChunks * chunkDurNs
           originServerMs = null
           needsObstacleReset = true

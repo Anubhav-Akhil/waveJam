@@ -744,9 +744,12 @@ class WaveJamCaptureService : Service() {
       val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
       var wasInCallMode = false
       var settledNormalSinceMonoMs = 0.0
-      var pendingObstacleReset = false
+      var pendingCallReset = false
+      var pendingStallReset = false
       var lastObstacleResetMonoMs = 0.0
       var consecutiveFastBurstReads = 0
+      var totalCapturedChunks = 0
+      val fastBurstThreshold = if (isOfflineSystem) 28 else 14
       val opusEncoder = WaveJamOpusEncoder { pkt ->
         val coordNow = WaveJamCoordinator.shared ?: return@WaveJamOpusEncoder
         coordNow.sendBinaryPacket(pkt)
@@ -806,7 +809,7 @@ class WaveJamCaptureService : Service() {
           } else if (readDoneMonoMs - settledNormalSinceMonoMs >= 160.0) {
             wasInCallMode = false
             settledNormalSinceMonoMs = 0.0
-            pendingObstacleReset = true
+            pendingCallReset = true
           }
         }
 
@@ -830,48 +833,59 @@ class WaveJamCaptureService : Service() {
           continue
         }
 
-        if (readElapsedMs > 160.0) {
-          pendingObstacleReset = true
-        } else if (readElapsedMs < max(1.0, chunkDurMsNow * 0.25)) {
+        totalCapturedChunks++
+        if (readElapsedMs > 450.0) {
+          pendingStallReset = true
+          consecutiveFastBurstReads = 0
+        } else if (totalCapturedChunks > 40 && readElapsedMs < max(0.8, chunkDurMsNow * 0.20)) {
           consecutiveFastBurstReads++
-          if (consecutiveFastBurstReads >= 4) {
-            pendingObstacleReset = true
+          if (consecutiveFastBurstReads >= fastBurstThreshold) {
+            pendingCallReset = true
           }
         } else {
           consecutiveFastBurstReads = 0
         }
 
         val c = WaveJamCoordinator.shared ?: continue
-        if (pendingObstacleReset && (readDoneMonoMs - lastObstacleResetMonoMs) >= 600.0) {
-          pendingObstacleReset = false
+        if ((pendingCallReset || pendingStallReset) && (readDoneMonoMs - lastObstacleResetMonoMs) >= 800.0) {
+          val doRestartRecord = pendingCallReset
+          pendingCallReset = false
+          pendingStallReset = false
           consecutiveFastBurstReads = 0
           lastObstacleResetMonoMs = readDoneMonoMs
-          try {
-            record.stop()
-            try { Thread.sleep(12) } catch (_: InterruptedException) {}
-            record.startRecording()
-          } catch (_: Exception) {
+          if (doRestartRecord) {
+            try {
+              record.stop()
+              try { Thread.sleep(12) } catch (_: InterruptedException) {}
+              record.startRecording()
+            } catch (_: Exception) {
+            }
+            // Discard any stale backed-up pre-call kernel PCM chunks so only fresh live audio flows
+            for (drainStep in 0 until 8) {
+              if (!capturing.get()) break
+              val d0 = System.nanoTime() / 1_000_000.0
+              val drained = record.read(readBuf, 0, readBuf.size)
+              val dMs = (System.nanoTime() / 1_000_000.0) - d0
+              if (drained <= 0 || dMs >= max(1.8, chunkDurMsNow * 0.4)) break
+            }
           }
-          // Discard any stale backed-up kernel PCM chunks so only fresh live audio flows
-          for (drainStep in 0 until 8) {
-            if (!capturing.get()) break
-            val d0 = System.nanoTime() / 1_000_000.0
-            val drained = record.read(readBuf, 0, readBuf.size)
-            val dMs = (System.nanoTime() / 1_000_000.0) - d0
-            if (drained <= 0 || dMs >= max(1.8, chunkDurMsNow * 0.4)) break
-          }
+          opusEncoder.release()
           originServerMs = null
           totalSrcFrames = 0L
           totalHardwareFrames = 0L
           lockChunks = 0
           adpcmState[0] = 0
           adpcmState[1] = 0
-          opusEncoder.release()
-          generation = c.onHostObstacleRecovered()
+          generation = if (doRestartRecord) {
+            c.onHostObstacleRecovered()
+          } else {
+            c.onHostObstacleRecovered(reopenStream = false)
+          }
           prevReadEndMonoMs = System.nanoTime() / 1_000_000.0
           continue
         }
-        pendingObstacleReset = false
+        pendingCallReset = false
+        pendingStallReset = false
         val monoNowMs = readDoneMonoMs
         val clockNowMs = monoNowMs + c.clockSync.offsetMs
         val chunkDurMs = (framesRead * 1000.0) / sampleRate
@@ -1223,7 +1237,7 @@ class WaveJamCaptureService : Service() {
             adpcmState[0] = 0
             adpcmState[1] = 0
             fileOpusEncoder.release()
-            generation = c.onHostObstacleRecovered()
+            generation = c.onHostObstacleRecovered(reopenStream = false)
           }
           val profile = JamProtocol.getProfile(c.effectiveCodec)
           if (c.consumeGenerationReset()) {
