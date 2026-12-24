@@ -2845,7 +2845,10 @@ it('supports Opus codecs in CODEC_OPTIONS (online only), removes Opus from offli
     expect(engineKt).toContain('fun recoverAfterObstacle');
     expect(engineKt).toContain('AudioDeviceCallback');
     expect(engineKt).toContain('AUDIOFOCUS_GAIN');
+    expect(engineKt).not.toContain('highHalThresh');
+    expect(engineKt).toContain('loopGapMs > 450.0');
     expect(captureKt).toContain('onHostObstacleRecovered()');
+    expect(captureKt).toContain('val fastBurstThreshold = if (isOfflineSystem) 28 else 14');
     expect(coordKt).toContain('fun onHostObstacleRecovered(');
     expect(coordKt).toContain('if (!isOnline && selection.startsWith("opus"))');
     expect(opusKt).toContain('fun decodePackets');

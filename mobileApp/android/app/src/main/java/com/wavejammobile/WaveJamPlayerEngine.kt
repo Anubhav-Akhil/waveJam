@@ -241,7 +241,10 @@ class WaveJamPlayerEngine(
   fun recoverAfterObstacle(reopenStream: Boolean = true) {
     if (!enabledFlag.get()) return
     val cs = activeClockSync
-    val keepWindowMs = max(55.0, targetLatencyMs * 0.45 + 35.0)
+    val keepWindowMs = max(
+      targetLatencyMs + abs(deviceTrimMs) + latestHwDelayMs + 70.0,
+      if (offlineDirectSync) 85.0 else 320.0,
+    )
     synchronized(pushLock) {
       if (cs.initialized) {
         val nowMs = cs.nowServerMs()
@@ -356,22 +359,30 @@ class WaveJamPlayerEngine(
     try {
       val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
       val cb = object : AudioDeviceCallback() {
-        private fun handleRouteChange(devices: Array<out AudioDeviceInfo>?) {
+        private var initialSnapshotSeen = false
+
+        private fun handleRouteChange(devices: Array<out AudioDeviceInfo>?, isAddition: Boolean) {
           if (!enabledFlag.get() || devices == null || devices.isEmpty()) return
+          if (isAddition && !initialSnapshotSeen) {
+            initialSnapshotSeen = true
+            return
+          }
+          if (!devices.any { it.isSink }) return
           val nowM = activeClockSync.monoMs()
-          if (nowM - enableStartedMonoMs < 650.0) return
+          if (nowM - enableStartedMonoMs < 1500.0) return
           if (isCallAudioMode(try { am.mode } catch (_: Exception) { AudioManager.MODE_NORMAL })) return
-          if (nowM - lastDeviceChangeRecoveryMonoMs < 900.0) return
+          if (nowM - lastDeviceChangeRecoveryMonoMs < 1500.0) return
           lastDeviceChangeRecoveryMonoMs = nowM
           recoverAfterObstacle(reopenStream = true)
         }
 
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-          handleRouteChange(addedDevices)
+          handleRouteChange(addedDevices, isAddition = true)
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-          handleRouteChange(removedDevices)
+          initialSnapshotSeen = true
+          handleRouteChange(removedDevices, isAddition = false)
         }
       }
       audioDeviceCallback = cb
@@ -869,9 +880,6 @@ class WaveJamPlayerEngine(
         activeOutputEngine = "AAudio"
         trackSampleRate = aaudioRate
         val streamOpenedMonoMs = activeClockSync.monoMs()
-        var highHalSinceMonoMs = 0.0
-        var lastHalReopenMonoMs = 0.0
-        var halReopenCount = 0
         while (runningFlag.get() && enabledFlag.get()) {
           if (useUltraLow != (offlineDirectSync && offlineSourceType != "file")) {
             break
@@ -894,7 +902,7 @@ class WaveJamPlayerEngine(
               recoverAfterObstacle(reopenStream = true)
             }
           }
-          if (loopGapMs > 180.0) {
+          if (loopGapMs > 450.0 && (nowMonoMs - streamOpenedMonoMs) > 800.0) {
             recoverAfterObstacle(reopenStream = true)
           }
           if (streamReopenRequested && !inCallNow && !focusInterrupted) {
@@ -903,23 +911,6 @@ class WaveJamPlayerEngine(
           }
           val nowServerMs = nowMonoMs + cs.offsetMs
           val rawHwMs = WaveJamAAudioBridge.nativeGetDelayMs()
-          if (!inCallNow && !focusInterrupted) {
-            val highHalThresh = if (useUltraLow) 68.0 else 190.0
-            if (rawHwMs > highHalThresh && (nowMonoMs - streamOpenedMonoMs) > 600.0) {
-              if (highHalSinceMonoMs == 0.0) {
-                highHalSinceMonoMs = nowMonoMs
-              } else if (nowMonoMs - highHalSinceMonoMs >= 1200.0 && (nowMonoMs - lastHalReopenMonoMs) >= 3500.0 && halReopenCount < 4) {
-                highHalSinceMonoMs = 0.0
-                lastHalReopenMonoMs = nowMonoMs
-                halReopenCount++
-                recoverAfterObstacle(reopenStream = true)
-                streamReopenRequested = false
-                break
-              }
-            } else {
-              highHalSinceMonoMs = 0.0
-            }
-          }
           val hwDelayMs = if (!offlineDirectSync) {
             if (!smoothedOnlineHwDelayMs.isFinite()) {
               smoothedOnlineHwDelayMs = rawHwMs
@@ -1005,7 +996,7 @@ class WaveJamPlayerEngine(
             recoverAfterObstacle(reopenStream = true)
           }
         }
-        if (loopGapMs > 180.0) {
+        if (loopGapMs > 450.0) {
           recoverAfterObstacle(reopenStream = true)
         }
         if (streamReopenRequested && !inCallNow && !focusInterrupted) {
@@ -1363,7 +1354,8 @@ class WaveJamPlayerEngine(
       val firstDurMs = (first.frameCount * 1000.0) / first.sampleRate
       val startSkipMs = max(0.0, -leadMs)
       val remAfterSkipMs = computeBufferedMs() - min(firstDurMs, startSkipMs)
-      if (isOfflineLive && remAfterSkipMs < 8.5 && autoCushionMs < maxAutoCushion) {
+      val minPostSkipMs = if (isOfflineLive) min(6.5, minResumeMs * 0.55) else 0.0
+      if (isOfflineLive && remAfterSkipMs < minPostSkipMs && autoCushionMs < maxAutoCushion) {
         autoCushionMs = min(maxAutoCushion, autoCushionMs + 2.5)
         latestAutoCushionMs = autoCushionMs
         val concealed = concealGap(outL, outR, 0, blockFrames)
