@@ -795,17 +795,17 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=39/);
+    assert.match(html, /\/js\/app\.js\?v=41/);
     assert.ok(html.includes('JioSaavn') && !html.includes('Spotify') && !html.includes('Instagram'));
     assert.ok(appJs.includes('JioSaavn') && !appJs.includes('Spotify') && !appJs.includes('Instagram'));
-    assert.match(appJs, /\.\/player-engine\.js\?v=30/);
-    assert.match(appJs, /\.\/dsp-core\.js\?v=28/);
+    assert.match(appJs, /\.\/player-engine\.js\?v=32/);
+    assert.match(appJs, /\.\/dsp-core\.js\?v=30/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=31/);
-    assert.match(html, /data-codec="opus"/);
-    assert.match(html, /data-codec="opus-hd"/);
-    assert.match(html, /data-codec="opus-eco"/);
-    assert.match(html, /id="hostInitCodec"[\s\S]*<option value="opus"/);
-    assert.match(html, /id="hostLiveCodec"[\s\S]*<option value="opus"/);
+    assert.equal(html.includes('data-codec="opus"'), false);
+    assert.equal(html.includes('data-codec="opus-hd"'), false);
+    assert.equal(html.includes('data-codec="opus-eco"'), false);
+    assert.equal(/id="hostInitCodec"[\s\S]*<option value="opus"/.test(html), false);
+    assert.equal(/id="hostLiveCodec"[\s\S]*<option value="opus"/.test(html), false);
     assert.match(html, /id="spatialModeButtons"/);
     assert.match(html, /id="spatialModeHint"/);
     assert.match(html, /id="hostSpatialDeck"/);
@@ -814,10 +814,9 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /id="spatialSubSplitBtn"/);
     assert.match(html, /id="spatialResetAllBtn"/);
     assert.match(html, /id="hostSpatialList"/);
-    assert.match(appJs, /\.\/capture-engine\.js\?v=33/);
-    assert.match(appJs, /OPUS_ADAPTIVE_LADDER/);
-    assert.match(appJs, /onCodecFallback/);
-    assert.match(appJs, /onUnsupportedCodec/);
+    assert.match(appJs, /\.\/capture-engine\.js\?v=35/);
+    assert.match(appJs, /ADAPTIVE_PROFILE_LADDER/);
+    assert.equal(appJs.includes('OPUS_ADAPTIVE_LADDER'), false);
     assert.match(appJs, /notifyRoomMemberChanges/);
     assert.match(appJs, /\$\{name\} joined/);
     assert.match(appJs, /\$\{name\} left/);
@@ -825,7 +824,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(stylesCss, /wjShimmerSweep/);
     assert.match(appJs, /\.\/visualizer\.js\?v=27/);
     assert.match(appJs, /\.\/qr-scanner\.js\?v=28/);
-    assert.match(appJs, /\.\/rtc-peer\.js\?v=31/);
+    assert.match(appJs, /\.\/rtc-peer\.js\?v=33/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
     assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
@@ -2451,348 +2450,42 @@ test('RoomManager & SyncPlayerEngine support Real-Time Spatial / Stereo Split ac
   assert.ok(popupSrc.includes('attachSwipeUpToClose(wrap, hideStatus)'));
 });
 
-await test('Opus codec JAM1 framing, OpusHead pre-skip compensation, WebCodecs round-trip, fallback, and RoomManager relay', async () => {
-  const {
-    CODEC_OPUS,
-    OPUS_ADAPTIVE_LADDER,
-    ADAPTIVE_PROFILE_LADDER,
-    getStreamProfile,
-    buildOpusHead,
-    parseOpusHeadPreSkip,
-    packRawAudioPacket,
-    unpackRawAudioPacketHeader,
-  } = await import('../public/js/dsp-core.js');
-  const { OpusWebEncoder, OpusWebDecoder, isOpusPacketBuffer } = await import('../public/js/opus-codec.js');
-  const { AudioCaptureEngine } = await import('../public/js/capture-engine.js');
-
-  assert.equal(CODEC_OPUS, 3);
-  assert.deepEqual(OPUS_ADAPTIVE_LADDER, ['opus-hd', 'opus', 'opus-eco', 'adpcm-low', 'adpcm-ultra']);
+await test('Opus is permanently removed across Web, DSP, and RoomManager and ADPCM/PCM16 remain active', async () => {
+  const { ADAPTIVE_PROFILE_LADDER, STREAM_PROFILES } = await import('../public/js/dsp-core.js');
   assert.deepEqual(ADAPTIVE_PROFILE_LADDER, ['adpcm', 'adpcm-eco', 'adpcm-low', 'adpcm-ultra']);
-  assert.equal(getStreamProfile('opus').bitrateBps, 128000);
-  assert.equal(getStreamProfile('opus-hd').bitrateBps, 192000);
-  assert.equal(getStreamProfile('opus-eco').bitrateBps, 64000);
-  assert.equal(getStreamProfile('opus').codecId, CODEC_OPUS);
+  assert.equal(STREAM_PROFILES.opus, undefined);
+  assert.equal(STREAM_PROFILES['opus-hd'], undefined);
+  assert.equal(STREAM_PROFILES['opus-eco'], undefined);
+  assert.equal(fs.existsSync(path.join(process.cwd(), 'public', 'js', 'opus-codec.js')), false);
 
-  // OpusHead RFC 7845 build & slice-safe parse
-  const head = buildOpusHead({ sampleRate: 48000, channels: 2, preSkip: 312 });
-  assert.equal(head.length, 19);
-  assert.equal(String.fromCharCode(...head.subarray(0, 8)), 'OpusHead');
-  const padded = new Uint8Array(32);
-  padded.set(head, 5);
-  assert.equal(parseOpusHeadPreSkip(padded.subarray(5, 24)), 312);
+  const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
+  assert.equal(/opus/i.test(html), false, 'public/index.html must not expose Opus controls');
+  const peSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-engine.js'), 'utf8');
+  const pwSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-worklet.js'), 'utf8');
+  assert.match(peSrc, /player-worklet\.js\?v=31/);
+  assert.match(pwSrc, /dsp-core\.js\?v=30/);
+  assert.match(html, /app\.js\?v=41/);
 
-  // JAM1 raw packet pack/unpack
-  const fakeOpusBytes = new Uint8Array([0xfc, 0x11, 0x22, 0x33, 0x44, 0x55]);
-  const packed = packRawAudioPacket({
-    codec: CODEC_OPUS,
-    channels: 2,
-    generation: 4,
-    seq: 99,
-    sampleRate: 48000,
-    frameCount: 960,
-    captureServerTimeMs: 123456.75,
-    payload: fakeOpusBytes,
-  });
-  assert.equal(isOpusPacketBuffer(packed), true);
-  const hdr = unpackRawAudioPacketHeader(packed);
-  assert.equal(hdr.codec, CODEC_OPUS);
-  assert.equal(hdr.channels, 2);
-  assert.equal(hdr.generation, 4);
-  assert.equal(hdr.seq, 99);
-  assert.equal(hdr.sampleRate, 48000);
-  assert.equal(hdr.frameCount, 960);
-  assert.ok(Math.abs(hdr.captureServerTimeMs - 123456.75) < 0.001);
-  assert.deepEqual(Array.from(hdr.payload), Array.from(fakeOpusBytes));
-
-  // Mock WebCodecs AudioData / EncodedAudioChunk / AudioEncoder / AudioDecoder
-  class MockAudioData {
-    constructor(init) {
-      this.numberOfFrames = init.numberOfFrames;
-      this.numberOfChannels = init.numberOfChannels;
-      this.sampleRate = init.sampleRate;
-      this.timestamp = init.timestamp;
-      this.data = new Float32Array(init.data);
-      this.closed = false;
-    }
-    copyTo(dst, { planeIndex = 0 } = {}) {
-      const start = planeIndex * this.numberOfFrames;
-      dst.set(this.data.subarray(start, start + this.numberOfFrames));
-    }
-    close() {
-      this.closed = true;
-    }
-  }
-  class MockEncodedChunk {
-    constructor(init) {
-      this.type = init.type || 'key';
-      this.timestamp = init.timestamp;
-      this.duration = init.duration;
-      this._bytes = new Uint8Array(init.data);
-      this.byteLength = this._bytes.byteLength;
-    }
-    copyTo(dst) {
-      dst.set(this._bytes);
-    }
-  }
-  let encInstance = null;
-  class MockAudioEncoder {
-    constructor({ output, error }) {
-      this.output = output;
-      this.error = error;
-      this.state = 'unconfigured';
-      encInstance = this;
-    }
-    configure(cfg) {
-      this.config = cfg;
-      this.state = 'configured';
-    }
-    encode(audioData) {
-      // Encode first 64 stereo samples * 1000 as Int16-ish markers so decoder recovers recognizable values
-      const n = audioData.numberOfFrames;
-      const bytes = new Uint8Array(12);
-      const dv = new DataView(bytes.buffer);
-      const l = new Float32Array(n);
-      const r = new Float32Array(n);
-      audioData.copyTo(l, { planeIndex: 0 });
-      audioData.copyTo(r, { planeIndex: 1 });
-      dv.setInt16(0, Math.round(l[0] * 10000), true);
-      dv.setInt16(2, Math.round(r[0] * 10000), true);
-      dv.setUint32(4, n, true);
-      const chunk = new MockEncodedChunk({ type: 'key', timestamp: audioData.timestamp, data: bytes });
-      this.output(chunk, { decoderConfig: { description: buildOpusHead({ sampleRate: 48000, channels: 2, preSkip: 312 }) } });
-    }
-    close() {
-      this.state = 'closed';
-    }
-  }
-  let decInstance = null;
-  class MockAudioDecoder {
-    constructor({ output, error }) {
-      this.output = output;
-      this.error = error;
-      this.state = 'unconfigured';
-      decInstance = this;
-    }
-    configure(cfg) {
-      this.config = cfg;
-      this.state = 'configured';
-    }
-    decode(chunk) {
-      const bytes = new Uint8Array(chunk.byteLength);
-      chunk.copyTo(bytes);
-      const dv = new DataView(bytes.buffer);
-      const lVal = dv.getInt16(0, true) / 10000;
-      const rVal = dv.getInt16(2, true) / 10000;
-      const frames = dv.getUint32(4, true);
-      const planar = new Float32Array(frames * 2);
-      planar.subarray(0, frames).fill(lVal);
-      planar.subarray(frames, frames * 2).fill(rVal);
-      this.output(new MockAudioData({
-        numberOfFrames: frames,
-        numberOfChannels: 2,
-        sampleRate: 48000,
-        timestamp: chunk.timestamp,
-        data: planar,
-      }));
-    }
-    close() {
-      this.state = 'closed';
-    }
-  }
-
-  const encodedPackets = [];
-  let encSeq = 10;
-  const encoder = new OpusWebEncoder({
-    EncoderCtor: MockAudioEncoder,
-    AudioDataCtor: MockAudioData,
-    onPacket: (buf) => encodedPackets.push(buf),
-  });
-  // Push 3 x 441-frame chunks at 44100Hz (~30ms -> resamples to ~1440 @ 48kHz -> 1 x 960 frame emitted)
-  for (let c = 0; c < 3; c++) {
-    const l = new Float32Array(441).fill(0.4);
-    const r = new Float32Array(441).fill(-0.2);
-    assert.equal(encoder.encodeFrames(l, r, 44100, 10000 + c * 10, {
-      generation: 3,
-      channels: 2,
-      bitrateBps: 128000,
-      getNextSeq: () => encSeq++,
-    }), true);
-  }
-  assert.equal(encodedPackets.length, 1);
-  const pktHdr = unpackRawAudioPacketHeader(encodedPackets[0]);
-  assert.equal(pktHdr.codec, CODEC_OPUS);
-  assert.equal(pktHdr.seq, 10);
-  assert.equal(pktHdr.generation, 3);
-  assert.equal(pktHdr.frameCount, 960);
-  assert.ok(Math.abs(pktHdr.captureServerTimeMs - (10000 - 6.5)) < 0.05, `Expected preSkip 6.5ms subtracted, got ${pktHdr.captureServerTimeMs}`);
-
-  const decodedPackets = [];
-  const decoder = new OpusWebDecoder({
-    DecoderCtor: MockAudioDecoder,
-    EncodedChunkCtor: MockEncodedChunk,
-    onDecodedPacket: (pkt) => decodedPackets.push(pkt),
-  });
-  assert.equal(decoder.pushPacket(encodedPackets[0]), true);
-  assert.equal(decodedPackets.length, 1);
-  assert.equal(parseOpusHeadPreSkip(decInstance.config.description), 0, 'Decoder must use preSkip=0 for late joiners');
-  assert.equal(decodedPackets[0].frameCount, 960);
-  assert.equal(decodedPackets[0].seq, 10);
-  assert.ok(Math.abs(decodedPackets[0].left[0] - 0.4) < 0.01);
-  assert.ok(Math.abs(decodedPackets[0].right[0] - (-0.2)) < 0.01);
-
-  // Close lifecycle guards must drop late async callbacks after close()
-  const staleEncoderRef = encInstance;
-  const staleDecoderRef = decInstance;
-  encoder.close();
-  decoder.close();
-  staleEncoderRef.output(new MockEncodedChunk({ timestamp: 999999, data: [1, 2, 3] }), {});
-  staleDecoderRef.output(new MockAudioData({
-    numberOfFrames: 16,
-    numberOfChannels: 2,
-    sampleRate: 48000,
-    timestamp: 999999,
-    data: new Float32Array(32),
-  }));
-  assert.equal(encodedPackets.length, 1);
-  assert.equal(decodedPackets.length, 1);
-
-  // AudioCaptureEngine falls back cleanly to ADPCM if WebCodecs globals are absent
-  const prevAudioEncoder = globalThis.AudioEncoder;
-  const prevEncodedChunk = globalThis.EncodedAudioChunk;
-  delete globalThis.AudioEncoder;
-  delete globalThis.EncodedAudioChunk;
-  try {
-    const capEmitted = [];
-    let fallbackCodec = null;
-    const cap = new AudioCaptureEngine({
-      clockSync: { nowServerMs: () => 5000 },
-      onPacket: (buf) => capEmitted.push(buf),
-    });
-    cap.sampleRate = 48000;
-    cap.generation = 2;
-    cap.onCodecFallback = (c) => { fallbackCodec = c; };
-    cap.setCodec('opus');
-    cap._encodeAndEmit(getStreamProfile('opus'), new Float32Array(256).fill(0.1), new Float32Array(256).fill(-0.1), 5000);
-    assert.equal(fallbackCodec, 'adpcm');
-    assert.equal(cap.codec, 'adpcm');
-    assert.equal(capEmitted.length, 1);
-    assert.equal(new DataView(capEmitted[0]).getUint8(4), CODEC_ADPCM);
-  } finally {
-    if (prevAudioEncoder !== undefined) globalThis.AudioEncoder = prevAudioEncoder;
-    if (prevEncodedChunk !== undefined) globalThis.EncodedAudioChunk = prevEncodedChunk;
-  }
-
-  // RoomManager accepts opus-hd / opus / opus-eco and relays CODEC_OPUS binary frames
-  const hostMsgs = [];
-  const recvMsgs = [];
-  const recvBins = [];
-  const fakeHost = { id: 'h-opus', sendText: (o) => hostMsgs.push(typeof o === 'string' ? JSON.parse(o) : o), sendBinary: () => true, isOpen: true };
-  const fakeRecv = { id: 'r-opus', sendText: (o) => recvMsgs.push(typeof o === 'string' ? JSON.parse(o) : o), sendBinary: (b) => { recvBins.push(b); return true; }, isOpen: true };
+  // RoomManager falls back cleanly to auto when stale client sends removed opus codec
+  const msgs = [];
+  const fakeHost = { id: 'h-no-opus', sendText: (o) => msgs.push(typeof o === 'string' ? JSON.parse(o) : o), isOpen: true };
   const rm = new RoomManager();
   rm.registerClient(fakeHost);
-  rm.registerClient(fakeRecv);
   rm.handleControlMessage(fakeHost, JSON.stringify({
     type: 'room:create',
     name: 'Host',
-    roomTitle: 'Opus Jam',
-    codec: 'opus-hd',
-    targetLatencyMs: 120,
+    roomTitle: 'ADPCM Jam',
+    codec: 'opus',
+    targetLatencyMs: 260,
   }));
   const room = rm.rooms.values().next().value;
-  assert.equal(room.streamConfig.codec, 'opus-hd');
-  rm.handleControlMessage(fakeRecv, JSON.stringify({ type: 'room:join', roomCode: room.code, name: 'Listener' }));
-  rm.handleBinaryAudio(fakeHost, encodedPackets[0]);
-  assert.equal(recvBins.length, 1);
-  assert.equal(isOpusPacketBuffer(recvBins[0]), true);
-
-  // Web player + worklet decodedPacket wiring check
-  const peSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-engine.js'), 'utf8');
-  const pwSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-worklet.js'), 'utf8');
-  assert.match(peSrc, /player-worklet\.js\?v=29/);
-  assert.match(peSrc, /decodedPacket/);
-  assert.match(pwSrc, /decodedPacket/);
-
-  // Multi-frame Opus batch must advance captureServerTimeMs by exact +20.0ms per frame without double-adding
-  const batchPackets = [];
-  let bSeq = 0;
-  const batchEnc = new OpusWebEncoder({
-    EncoderCtor: MockAudioEncoder,
-    AudioDataCtor: MockAudioData,
-    onPacket: (buf) => batchPackets.push(buf),
-  });
-  batchEnc.encodeFrames(new Float32Array(2400).fill(0.25), new Float32Array(2400).fill(0.25), 48000, 10000, {
-    generation: 5,
-    channels: 2,
-    bitrateBps: 128000,
-    getNextSeq: () => bSeq++,
-  });
-  batchEnc.encodeFrames(new Float32Array(960).fill(0.25), new Float32Array(960).fill(0.25), 48000, 10050, {
-    generation: 5,
-    channels: 2,
-    bitrateBps: 128000,
-    getNextSeq: () => bSeq++,
-  });
-  assert.equal(batchPackets.length, 3);
-  const bt0 = unpackRawAudioPacketHeader(batchPackets[0]).captureServerTimeMs;
-  const bt1 = unpackRawAudioPacketHeader(batchPackets[1]).captureServerTimeMs;
-  const bt2 = unpackRawAudioPacketHeader(batchPackets[2]).captureServerTimeMs;
-  assert.ok(Math.abs((bt1 - bt0) - 20.0) < 0.05, `Frame 1 delta expected 20ms, got ${bt1 - bt0}`);
-  assert.ok(Math.abs((bt2 - bt1) - 20.0) < 0.05, `Frame 2 delta expected 20ms, got ${bt2 - bt1}`);
-
-  // OpusWebDecoder must fall back cleanly to interleaved 'f32' when 'f32-planar' throws
-  class InterleavedMockDecoder {
-    constructor({ output }) {
-      this.output = output;
-      this.state = 'unconfigured';
-    }
-    configure() {
-      this.state = 'configured';
-    }
-    decode(chunk) {
-      const frames = 960;
-      const interleaved = new Float32Array(frames * 2);
-      for (let i = 0; i < frames; i++) {
-        interleaved[i * 2] = 0.35;
-        interleaved[i * 2 + 1] = -0.45;
-      }
-      this.output({
-        numberOfFrames: frames,
-        numberOfChannels: 2,
-        sampleRate: 48000,
-        timestamp: chunk.timestamp,
-        closed: false,
-        copyTo(dst, opts = {}) {
-          if (opts.format === 'f32-planar') {
-            throw new TypeError('Unsupported planar format');
-          }
-          dst.set(interleaved);
-        },
-        close() {
-          this.closed = true;
-        },
-      });
-    }
-    close() {
-      this.state = 'closed';
-    }
-  }
-  const ilDecoded = [];
-  const ilDecoder = new OpusWebDecoder({
-    DecoderCtor: InterleavedMockDecoder,
-    EncodedChunkCtor: MockEncodedChunk,
-    onDecodedPacket: (pkt) => ilDecoded.push(pkt),
-  });
-  assert.equal(ilDecoder.pushPacket(encodedPackets[0]), true);
-  assert.equal(ilDecoded.length, 1);
-  assert.ok(Math.abs(ilDecoded[0].left[0] - 0.35) < 0.001);
-  assert.ok(Math.abs(ilDecoded[0].right[0] - (-0.45)) < 0.001);
-  ilDecoder.close();
+  assert.equal(room.streamConfig.codec, 'adpcm');
 });
 
-await test('Web host capture hardware-clock anchoring & WebRTC Opus fastDc routing prevent tab-batch glitches', async () => {
+await test('Web host capture hardware-clock anchoring, ADPCM fastDc routing, and WebRTC P2P heartbeat fallback work cleanly', async () => {
   const { AudioCaptureEngine } = await import('../public/js/capture-engine.js');
   const { WaveJamRtcPeer } = await import('../public/js/rtc-peer.js');
-  const { CODEC_OPUS, packRawAudioPacket, unpackRawAudioPacketHeader } = await import('../public/js/dsp-core.js');
+  const { CODEC_ADPCM, encodeAudioPacket, decodeAudioPacket } = await import('../public/js/dsp-core.js');
 
   const emitted = [];
   const pNow = performance.now();
@@ -2818,35 +2511,41 @@ await test('Web host capture hardware-clock anchoring & WebRTC Opus fastDc routi
   }
   assert.equal(emitted.length, 10);
   for (let i = 1; i < emitted.length; i++) {
-    const prevMs = unpackRawAudioPacketHeader(emitted[i - 1]).captureServerTimeMs;
-    const curMs = unpackRawAudioPacketHeader(emitted[i]).captureServerTimeMs;
+    const prevMs = decodeAudioPacket(emitted[i - 1]).captureServerTimeMs;
+    const curMs = decodeAudioPacket(emitted[i]).captureServerTimeMs;
     assert.ok(Math.abs((curMs - prevMs) - 16.0) < 0.05, `Expected smooth 16.0ms spacing under batch delivery, got ${curMs - prevMs}`);
   }
 
-  // Verify CODEC_OPUS prefers zero-retransmit fastDc with 64KB cap (never head-of-line stalled by OOO=28ms)
+  // Verify CODEC_ADPCM prefers zero-retransmit fastDc and Host waits for P2P heartbeat before dropping WS fallback
   const fastSent = [];
   const slowSent = [];
   const peer = new WaveJamRtcPeer({ sendSignal: () => {}, getServerNowMs: () => 5000 });
-  peer.peers.set('p-opus', {
-    peerId: 'p-opus',
+  peer.supported = true;
+  peer.setSession({ role: 'host', myId: 'h1', isOnlineMode: true });
+  peer.peers.set('p-adpcm', {
+    peerId: 'p-adpcm',
     closed: false,
     iceHealthy: true,
+    lastP2pHeartbeatWallMs: 0,
     dc: { readyState: 'open', bufferedAmount: 0, send: (b) => slowSent.push(b) },
     fastDc: { readyState: 'open', bufferedAmount: 0, send: (b) => fastSent.push(b) },
     ctrlDc: null,
   });
-  const opusPkt = packRawAudioPacket({
-    codec: CODEC_OPUS,
+  const adpcmPkt = encodeAudioPacket({
+    codec: CODEC_ADPCM,
     channels: 2,
     generation: 1,
     seq: 1,
     sampleRate: 48000,
-    frameCount: 960,
     captureServerTimeMs: 5000,
-    payload: new Uint8Array([0xfc, 1, 2, 3]),
+    left: new Float32Array(256).fill(0.2),
+    right: new Float32Array(256).fill(-0.2),
   });
-  peer.broadcastBinary(opusPkt);
-  assert.equal(fastSent.length, 1, 'CODEC_OPUS should route via fastDc (maxRetransmits=0)');
+  assert.equal(peer.needsWsFallback([{ id: 'p-adpcm', role: 'listener' }]), true, 'Must keep WS fallback until P2P heartbeat verified');
+  peer.peers.get('p-adpcm').lastP2pHeartbeatWallMs = Date.now();
+  assert.equal(peer.needsWsFallback([{ id: 'p-adpcm', role: 'listener' }]), false);
+  peer.broadcastBinary(adpcmPkt);
+  assert.equal(fastSent.length, 1, 'CODEC_ADPCM should route via fastDc (maxRetransmits=0)');
   assert.equal(slowSent.length, 0);
 
   const rtcSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'rtc-peer.js'), 'utf8');

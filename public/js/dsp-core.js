@@ -5,39 +5,8 @@ export const MAGIC_JAM1 = 0x4a414d31; // 'JAM1' LE
 export const HEADER_BYTES = 28;
 export const CODEC_PCM16 = 1;
 export const CODEC_ADPCM = 2;
-export const CODEC_OPUS = 3;
 
 export const STREAM_PROFILES = {
-  'opus-hd': {
-    id: 'opus-hd',
-    codecId: CODEC_OPUS,
-    downsampleFactor: 1,
-    channels: 2,
-    chunkMultiple: 1,
-    bitrateBps: 192000,
-    kbps: 192,
-    label: 'Opus Studio 192k',
-  },
-  opus: {
-    id: 'opus',
-    codecId: CODEC_OPUS,
-    downsampleFactor: 1,
-    channels: 2,
-    chunkMultiple: 1,
-    bitrateBps: 128000,
-    kbps: 128,
-    label: 'Opus Music 128k',
-  },
-  'opus-eco': {
-    id: 'opus-eco',
-    codecId: CODEC_OPUS,
-    downsampleFactor: 1,
-    channels: 2,
-    chunkMultiple: 1,
-    bitrateBps: 64000,
-    kbps: 64,
-    label: 'Opus Saver 64k',
-  },
   pcm16: {
     id: 'pcm16',
     codecId: CODEC_PCM16,
@@ -86,117 +55,9 @@ export const STREAM_PROFILES = {
 };
 
 export const ADAPTIVE_PROFILE_LADDER = ['adpcm', 'adpcm-eco', 'adpcm-low', 'adpcm-ultra'];
-export const OPUS_ADAPTIVE_LADDER = ['opus-hd', 'opus', 'opus-eco', 'adpcm-low', 'adpcm-ultra'];
 
 export function getStreamProfile(id) {
   return STREAM_PROFILES[id] || STREAM_PROFILES.adpcm;
-}
-
-/**
- * Builds an RFC 7845 19-byte OpusHead header for WebCodecs AudioDecoder / MediaCodec.
- */
-export function buildOpusHead({ sampleRate = 48000, channels = 2, preSkip = 0 } = {}) {
-  const buf = new ArrayBuffer(19);
-  const bytes = new Uint8Array(buf);
-  const view = new DataView(buf);
-  // "OpusHead"
-  bytes[0] = 0x4f; bytes[1] = 0x70; bytes[2] = 0x75; bytes[3] = 0x73;
-  bytes[4] = 0x48; bytes[5] = 0x65; bytes[6] = 0x61; bytes[7] = 0x64;
-  bytes[8] = 1; // Version
-  bytes[9] = channels === 1 ? 1 : 2;
-  view.setUint16(10, Math.max(0, preSkip) & 0xffff, true);
-  view.setUint32(12, Math.max(8000, sampleRate) >>> 0, true);
-  view.setInt16(16, 0, true); // Output gain
-  bytes[18] = 0; // Channel mapping family 0 (mono/stereo)
-  return bytes;
-}
-
-/**
- * Extracts encoder pre-skip samples from an RFC 7845 OpusHead header.
- */
-export function parseOpusHeadPreSkip(rawDesc) {
-  if (!rawDesc) return 0;
-  const bytes =
-    rawDesc instanceof Uint8Array
-      ? rawDesc
-      : rawDesc instanceof ArrayBuffer
-        ? new Uint8Array(rawDesc)
-        : ArrayBuffer.isView(rawDesc)
-          ? new Uint8Array(rawDesc.buffer, rawDesc.byteOffset, rawDesc.byteLength)
-          : null;
-  if (!bytes || bytes.byteLength < 19) return 0;
-  if (
-    bytes[0] !== 0x4f || bytes[1] !== 0x70 || bytes[2] !== 0x75 || bytes[3] !== 0x73 ||
-    bytes[4] !== 0x48 || bytes[5] !== 0x65 || bytes[6] !== 0x61 || bytes[7] !== 0x64
-  ) {
-    return 0;
-  }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  return view.getUint16(10, true);
-}
-
-/**
- * Wraps an already-encoded payload (e.g., RFC 6716 Opus frame) in a 28-byte JAM1 header.
- */
-export function packRawAudioPacket({
-  codec = CODEC_OPUS,
-  channels = 2,
-  generation = 1,
-  seq = 0,
-  sampleRate = 48000,
-  frameCount = 960,
-  captureServerTimeMs = 0,
-  payload,
-}) {
-  const src =
-    payload instanceof Uint8Array
-      ? payload
-      : payload instanceof ArrayBuffer
-        ? new Uint8Array(payload)
-        : ArrayBuffer.isView(payload)
-          ? new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
-          : new Uint8Array(0);
-  const buffer = new ArrayBuffer(HEADER_BYTES + src.byteLength);
-  const view = new DataView(buffer);
-  view.setUint32(0, MAGIC_JAM1, true);
-  view.setUint8(4, codec & 0xff);
-  view.setUint8(5, channels === 1 ? 1 : 2);
-  view.setUint16(6, generation & 0xffff, true);
-  view.setUint32(8, seq >>> 0, true);
-  view.setUint32(12, sampleRate >>> 0, true);
-  view.setUint32(16, frameCount >>> 0, true);
-  view.setFloat64(20, captureServerTimeMs, true);
-  if (src.byteLength > 0) {
-    new Uint8Array(buffer, HEADER_BYTES).set(src);
-  }
-  return buffer;
-}
-
-/**
- * Unpacks the 28-byte JAM1 header and raw payload slice without decoding PCM/ADPCM samples.
- */
-export function unpackRawAudioPacketHeader(arrayBuffer) {
-  if (!arrayBuffer || arrayBuffer.byteLength <= HEADER_BYTES) return null;
-  const view = new DataView(arrayBuffer);
-  if (view.getUint32(0, true) !== MAGIC_JAM1) return null;
-  const codec = view.getUint8(4);
-  const channels = view.getUint8(5) === 1 ? 1 : 2;
-  const generation = view.getUint16(6, true);
-  const seq = view.getUint32(8, true);
-  const sampleRate = view.getUint32(12, true);
-  const frameCount = view.getUint32(16, true);
-  const captureServerTimeMs = view.getFloat64(20, true);
-  if (!sampleRate || !frameCount || frameCount > 65536) return null;
-  return {
-    codec,
-    channels,
-    generation,
-    seq,
-    sampleRate,
-    frameCount,
-    captureServerTimeMs,
-    payload: new Uint8Array(arrayBuffer, HEADER_BYTES),
-  };
 }
 
 /**
@@ -776,8 +637,12 @@ export class SyncAudioEngine {
     // Check for packet gaps
     const gapPackets = seq - this.lastSeq - 1;
     if (gapPackets > 0) {
-      const stallGapThresholdMs = Math.max(350, Math.min(900, this.targetLatencyMs));
-      if (gapPackets > 14 || (gapPackets * packetDurMs) > stallGapThresholdMs) {
+      const isOnlineLat = this.targetLatencyMs >= 150;
+      const stallGapThresholdMs = isOnlineLat
+        ? Math.max(550, Math.min(1200, this.targetLatencyMs * 2))
+        : Math.max(350, Math.min(900, this.targetLatencyMs));
+      const maxGapPkts = isOnlineLat ? 36 : 14;
+      if (gapPackets > maxGapPkts || (gapPackets * packetDurMs) > stallGapThresholdMs) {
         // Long stall: re-anchor cleanly on this packet
         this.reset(packet.generation, packet.sampleRate);
         this.pushPacket(packet, nowServerMs);
@@ -939,9 +804,9 @@ export class SyncAudioEngine {
     if (this.underrunHysteresis) {
       // Ensure writePosServerMs leads nowServerMs before unmuting so snap doesn't wipe the recovery buffer
       const headroomMs = this.writePosServerMs - nowServerMs;
-      const minHeadroom = isOnlineLatency ? 38 : 18;
+      const minHeadroom = isOnlineLatency ? 58 : 18;
       if (headroomMs < minHeadroom) {
-        this._bumpCushion(Math.max(4, Math.min(isOnlineLatency ? 24 : 18, (isOnlineLatency ? 44 : 20) - headroomMs)));
+        this._bumpCushion(Math.max(4, Math.min(isOnlineLatency ? 28 : 18, (isOnlineLatency ? 64 : 20) - headroomMs)));
       }
       this.underrunHysteresis = false;
       this.lateStreaks = 0;
@@ -1024,12 +889,12 @@ export class SyncAudioEngine {
       return;
     } else {
       this.lateStreaks = 0;
-      const decayWaitMs = isOnlineLatency ? 2200 : 2800;
+      const decayWaitMs = isOnlineLatency ? 14000 : 2800;
       if (this.autoCushionMs > 0 && this.engineSampleMs - this.lastUnderrunAtSampleMs > decayWaitMs) {
         const headroomMs = this.writePosServerMs - nowServerMs;
-        // Return temporary cushion smoothly once network settles so buffer stays lean
-        if (headroomMs > (isOnlineLatency ? 32 : 20) && this.bufferedMs > (isOnlineLatency ? 40 : 22)) {
-          this._decayCushion(isOnlineLatency ? 0.02 : 0.008);
+        // Return temporary cushion slowly once WAN link settles cleanly without starving buffer
+        if (headroomMs > (isOnlineLatency ? 72 : 20) && this.bufferedMs > (isOnlineLatency ? 85 : 22)) {
+          this._decayCushion(isOnlineLatency ? 0.005 : 0.008);
         }
       }
     }

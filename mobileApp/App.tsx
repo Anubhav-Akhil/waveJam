@@ -496,14 +496,6 @@ function WaveJamApp({
     hostCodecRef.current = hostCodec;
   }, [hostCodec]);
   useEffect(() => {
-    if (netMode === 'offline' && hostCodec.startsWith('opus')) {
-      setHostCodec('adpcm');
-      if (role === 'host') {
-        WaveJamNative.setCodec('adpcm', false);
-      }
-    }
-  }, [netMode, hostCodec, role]);
-  useEffect(() => {
     hostFileSpeakerRef.current = hostFileSpeaker;
   }, [hostFileSpeaker]);
   useEffect(() => {
@@ -1935,8 +1927,7 @@ function WaveJamApp({
     const title = hostRoomTitle.trim() || `${cleanName}'s Jam`;
     const customCode = hostCustomCode.trim().toUpperCase() || undefined;
 
-    const effectiveCodec =
-      netMode === 'offline' && hostCodec.startsWith('opus') ? 'adpcm' : hostCodec;
+    const effectiveCodec = hostCodec;
     if (netMode === 'offline') {
       try {
         WaveJamNative.stopOfflineDiscovery();
@@ -2148,10 +2139,8 @@ function WaveJamApp({
     if (!item) return;
     setOfflineSongsSelected(true);
     setOfflineTrackIdx(idx);
-    const effectiveCodec =
-      netMode === 'offline' && hostCodec.startsWith('opus') ? 'adpcm' : hostCodec;
     try {
-      await WaveJamNative.startOfflineFileStream(item.uri, item.name, effectiveCodec, hostFileSpeaker);
+      await WaveJamNative.startOfflineFileStream(item.uri, item.name, hostCodec, hostFileSpeaker);
       setFileProgress((prev) => ({ ...prev, title: item.name, playing: true }));
     } catch (err: any) {
       showToast(err?.message || 'Unable to play offline song.');
@@ -2343,10 +2332,8 @@ function WaveJamApp({
 
   const handleStartSystemAudio = async () => {
     setBanner(null);
-    const effectiveCodec =
-      netMode === 'offline' && hostCodec.startsWith('opus') ? 'adpcm' : hostCodec;
     try {
-      await WaveJamNative.requestSystemAudioCapture(effectiveCodec, netMode === 'online');
+      await WaveJamNative.requestSystemAudioCapture(hostCodec, netMode === 'online');
       setOfflineSongsSelected(false);
     } catch (err: any) {
       if (err?.code !== 'CANCELLED') {
@@ -2357,10 +2344,8 @@ function WaveJamApp({
 
   const handleStartMic = async () => {
     setBanner(null);
-    const effectiveCodec =
-      netMode === 'offline' && hostCodec.startsWith('opus') ? 'adpcm' : hostCodec;
     try {
-      await WaveJamNative.startMicCapture(effectiveCodec, netMode === 'online');
+      await WaveJamNative.startMicCapture(hostCodec, netMode === 'online');
       setOfflineSongsSelected(false);
       showStatusEvent('micOn');
     } catch (err: any) {

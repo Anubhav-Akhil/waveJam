@@ -47,6 +47,9 @@ export class WaveJamRtcPeer {
     this.peers = new Map();
     this._lastListenerP2pActive = false;
     this._getLocalP2pRttMs = () => null;
+    this.lastBinaryRxWallMs = 0;
+    this.lastControlRxWallMs = 0;
+    this._listenerP2pOpenedWallMs = 0;
   }
 
   setRttProvider(fn) {
@@ -132,7 +135,8 @@ export class WaveJamRtcPeer {
     const view = arrayBuffer instanceof ArrayBuffer ? new Uint8Array(arrayBuffer) : null;
     const codecId = view && view.byteLength >= 5 ? view[4] : 0;
     const isPcm16 = codecId === 1;
-    const preferFast = isPcm16 || codecId === 3;
+    // Route all live audio codecs (PCM16 and ADPCM) via zero-retransmit channel to avoid WAN SCTP stalls
+    const preferFast = isPcm16 || codecId === 2;
     const maxBufferBytes = isPcm16 ? MAX_PCM_DC_BUFFER_BYTES : MAX_DC_BUFFER_BYTES;
     let openCount = 0;
     let sentCount = 0;
@@ -157,17 +161,36 @@ export class WaveJamRtcPeer {
     if (!this.supported || this.role !== 'host' || !this.isOnlineMode) {
       return true;
     }
+    const now = Date.now();
     for (const m of members) {
       if (!m?.id || m.id === this.myId || m.role === 'host') continue;
       const entry = this.peers.get(m.id);
       const hasAudioDc =
         (entry?.dc && entry.dc.readyState === 'open') ||
         (entry?.fastDc && entry.fastDc.readyState === 'open');
-      if (!hasAudioDc || !entry.iceHealthy) {
+      const heartbeatOk =
+        entry?.lastP2pHeartbeatWallMs > 0 && now - entry.lastP2pHeartbeatWallMs <= 8000;
+      if (!hasAudioDc || !entry.iceHealthy || !heartbeatOk) {
         return true;
       }
     }
     return false;
+  }
+
+  hasRecentBinaryRx(idleMs = 1400) {
+    return this.lastBinaryRxWallMs > 0 && Date.now() - this.lastBinaryRxWallMs <= idleMs;
+  }
+
+  isListenerP2pHealthy(idleMs = 1400) {
+    if (!this.isListenerP2pOpen()) return false;
+    const now = Date.now();
+    if (this._listenerP2pOpenedWallMs > 0 && now - this._listenerP2pOpenedWallMs < 1500) {
+      return true;
+    }
+    return (
+      (this.lastBinaryRxWallMs > 0 && now - this.lastBinaryRxWallMs <= idleMs) ||
+      (this.lastControlRxWallMs > 0 && now - this.lastControlRxWallMs <= 3500)
+    );
   }
 
   isListenerP2pOpen() {
@@ -217,6 +240,7 @@ export class WaveJamRtcPeer {
       iceQueue: [],
       iceHealthy: true,
       p2pRttMs: null,
+      lastP2pHeartbeatWallMs: 0,
       retryTimer: null,
       reorderGen: -1,
       reorderExpectedSeq: -1,
@@ -475,6 +499,7 @@ export class WaveJamRtcPeer {
 
   _handleIncomingBinary(entry, buf, isFast = false) {
     if (!(buf instanceof ArrayBuffer) || buf.byteLength < 12) return;
+    this.lastBinaryRxWallMs = Date.now();
     const view = new DataView(buf);
     if (view.getUint32(0, true) !== 0x4a414d31) {
       this.onBinaryPacket?.(buf);
@@ -571,6 +596,7 @@ export class WaveJamRtcPeer {
     if (!msg || typeof msg !== 'object') return;
 
     if (msg.t === 'wjp' && this.role === 'host') {
+      entry.lastP2pHeartbeatWallMs = Date.now();
       const srvNow = this.getServerNowMs?.();
       const targetDc =
         entry.ctrlDc && entry.ctrlDc.readyState === 'open'
@@ -594,6 +620,7 @@ export class WaveJamRtcPeer {
         // ignore transient DC write failure
       }
     } else if (msg.t === 'wjq' && this.role === 'listener') {
+      this.lastControlRxWallMs = Date.now();
       this.onP2pClockPong?.({
         clientSendMs: msg.c,
         serverRecvMs: msg.r,
@@ -606,6 +633,7 @@ export class WaveJamRtcPeer {
     const active = this.isListenerP2pOpen();
     if (active !== this._lastListenerP2pActive) {
       this._lastListenerP2pActive = active;
+      this._listenerP2pOpenedWallMs = active ? Date.now() : 0;
       this.onP2pStateChange?.(active);
     }
   }

@@ -15,7 +15,6 @@ object JamProtocol {
   const val HEADER_BYTES: Int = 28
   const val CODEC_PCM16: Int = 1
   const val CODEC_ADPCM: Int = 2
-  const val CODEC_OPUS: Int = 3
 
   data class StreamProfile(
     val id: String,
@@ -24,13 +23,9 @@ object JamProtocol {
     val channels: Int,
     val kbps: Int,
     val label: String,
-    val bitrateBps: Int = 0,
   )
 
   val STREAM_PROFILES: Map<String, StreamProfile> = mapOf(
-    "opus-hd" to StreamProfile("opus-hd", CODEC_OPUS, 1, 2, 192, "Opus Studio 192k", 192000),
-    "opus" to StreamProfile("opus", CODEC_OPUS, 1, 2, 128, "Opus Music 128k", 128000),
-    "opus-eco" to StreamProfile("opus-eco", CODEC_OPUS, 1, 2, 64, "Opus Saver 64k", 64000),
     "pcm16" to StreamProfile("pcm16", CODEC_PCM16, 1, 2, 1536, "Hi-Fi PCM 1.5M"),
     "adpcm" to StreamProfile("adpcm", CODEC_ADPCM, 1, 2, 398, "ADPCM 398k"),
     "adpcm-eco" to StreamProfile("adpcm-eco", CODEC_ADPCM, 2, 2, 206, "Eco Stereo 206k"),
@@ -39,62 +34,6 @@ object JamProtocol {
   )
 
   val ADAPTIVE_LADDER = listOf("adpcm", "adpcm-eco", "adpcm-low", "adpcm-ultra")
-  val OPUS_ADAPTIVE_LADDER = listOf("opus-hd", "opus", "opus-eco", "adpcm-low", "adpcm-ultra")
-
-  fun buildOpusHead(sampleRate: Int = 48000, channels: Int = 2, preSkipSamples: Int = 0): ByteArray {
-    val out = ByteArray(19)
-    val buf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
-    out[0] = 0x4f; out[1] = 0x70; out[2] = 0x75; out[3] = 0x73
-    out[4] = 0x48; out[5] = 0x65; out[6] = 0x61; out[7] = 0x64
-    out[8] = 1
-    out[9] = (if (channels == 1) 1 else 2).toByte()
-    buf.putShort(10, preSkipSamples.coerceAtLeast(0).toShort())
-    buf.putInt(12, sampleRate.coerceAtLeast(8000))
-    buf.putShort(16, 0.toShort())
-    out[18] = 0
-    return out
-  }
-
-  fun parseOpusHeadPreSkip(csd0: ByteArray?): Int {
-    if (csd0 == null || csd0.size < 19) return 0
-    if (
-      csd0[0].toInt() != 0x4f || csd0[1].toInt() != 0x70 || csd0[2].toInt() != 0x75 || csd0[3].toInt() != 0x73 ||
-      csd0[4].toInt() != 0x48 || csd0[5].toInt() != 0x65 || csd0[6].toInt() != 0x61 || csd0[7].toInt() != 0x64
-    ) {
-      return 0
-    }
-    val buf = ByteBuffer.wrap(csd0).order(ByteOrder.LITTLE_ENDIAN)
-    return buf.getShort(10).toInt() and 0xffff
-  }
-
-  fun wrapRawPayloadPacket(
-    codecId: Int,
-    channels: Int,
-    generation: Int,
-    seq: Long,
-    sampleRate: Int,
-    frameCount: Int,
-    captureServerTimeMs: Double,
-    payload: ByteArray,
-    payloadOffset: Int = 0,
-    payloadLen: Int = payload.size - payloadOffset,
-  ): ByteArray {
-    val safeLen = payloadLen.coerceAtLeast(0)
-    val out = ByteArray(HEADER_BYTES + safeLen)
-    val buf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
-    buf.putInt(0, MAGIC_JAM1)
-    out[4] = codecId.toByte()
-    out[5] = (if (channels == 1) 1 else 2).toByte()
-    buf.putShort(6, (generation and 0xffff).toShort())
-    buf.putInt(8, (seq and 0xffffffffL).toInt())
-    buf.putInt(12, sampleRate)
-    buf.putInt(16, frameCount)
-    buf.putDouble(20, captureServerTimeMs)
-    if (safeLen > 0) {
-      System.arraycopy(payload, payloadOffset, out, HEADER_BYTES, safeLen)
-    }
-    return out
-  }
 
   data class PacketHeader(
     val codec: Int,

@@ -1,8 +1,8 @@
 import { ClockSync } from './clock-sync.js?v=27';
-import { AudioCaptureEngine } from './capture-engine.js?v=33';
-import { ADAPTIVE_PROFILE_LADDER, OPUS_ADAPTIVE_LADDER, getStreamProfile } from './dsp-core.js?v=28';
-import { SyncPlayerEngine } from './player-engine.js?v=30';
-import { WaveJamRtcPeer } from './rtc-peer.js?v=31';
+import { AudioCaptureEngine } from './capture-engine.js?v=35';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=30';
+import { SyncPlayerEngine } from './player-engine.js?v=32';
+import { WaveJamRtcPeer } from './rtc-peer.js?v=33';
 import { renderQrSvg } from './qrcode.js?v=27';
 import { QrCameraScanner } from './qr-scanner.js?v=28';
 import { AudioVisualizer } from './visualizer.js?v=27';
@@ -105,21 +105,10 @@ const p2pClockSync = new ClockSync((msg) => {
   }
 });
 
-let unsupportedOpusWarned = false;
 const playerEngine = new SyncPlayerEngine({
   clockSync,
   onStats: (stats) => updatePlayerTelemetry(stats),
 });
-playerEngine.onUnsupportedCodec = (codec) => {
-  if (unsupportedOpusWarned) return;
-  unsupportedOpusWarned = true;
-  showBanner(
-    codec === 'opus'
-      ? 'This browser cannot decode Opus here (use Chrome/Edge over HTTPS or the WaveJam app), or ask the host to switch to ADPCM.'
-      : `Unsupported audio codec: ${codec}`,
-    'warn'
-  );
-};
 
 rtcPeer = new WaveJamRtcPeer({
   sendSignal: (sig) => sendJson(sig),
@@ -131,19 +120,26 @@ rtcPeer = new WaveJamRtcPeer({
   },
   onP2pClockPong: (pong) => {
     p2pClockSync.handlePong(pong);
-    if (p2pActive && p2pClockSync.initialized && p2pClockSync.samples.length >= 4) {
-      playerEngine.setClockSync(p2pClockSync);
-      playerEngine.setP2pTransport(true);
+    const channelOpen = rtcPeer.isListenerP2pOpen();
+    if (channelOpen && p2pClockSync.initialized && p2pClockSync.samples.length >= 2) {
+      if (!p2pActive) {
+        p2pActive = true;
+        sendJson({ type: 'rtc:state', p2p: true });
+      }
+      if (p2pClockSync.samples.length >= 4) {
+        playerEngine.setClockSync(p2pClockSync);
+        playerEngine.setP2pTransport(true);
+      }
     }
     updateClockPill();
   },
   onP2pStateChange: (isOpen) => {
-    p2pActive = Boolean(isOpen);
-    sendJson({ type: 'rtc:state', p2p: p2pActive });
-    if (p2pActive) {
+    if (isOpen) {
       p2pClockSync.reset();
       p2pClockSync.start();
     } else {
+      p2pActive = false;
+      sendJson({ type: 'rtc:state', p2p: false });
       p2pClockSync.reset();
       playerEngine.setClockSync(clockSync);
       playerEngine.setP2pTransport(false);
@@ -207,24 +203,6 @@ const captureEngine = new AudioCaptureEngine({
     if (reason) showBanner(reason, 'info');
   },
 });
-captureEngine.onCodecFallback = (fallbackCodec, message) => {
-  if ($('hostLiveCodec')) $('hostLiveCodec').value = fallbackCodec;
-  if ($('hostInitCodec')) $('hostInitCodec').value = fallbackCodec;
-  document.querySelectorAll('.preset-codec-pill').forEach((b) => {
-    b.classList.toggle('active', b.dataset.codec === fallbackCodec);
-  });
-  if (captureEngine.isCapturing) {
-    broadcastCurrentStreamConfig();
-  }
-  if (message) {
-    showBanner(message, 'warn');
-    showStatus('qualityAdapted', {
-      pill: 'ADPCM 398k',
-      msg: 'Switched to ADPCM 398k',
-      sub: message,
-    });
-  }
-};
 
 const visualizer = new AudioVisualizer($('visualizerCanvas'));
 visualizer.setMiniCanvas($('miniVisualizerCanvas'));
@@ -1227,6 +1205,19 @@ setInterval(() => {
   lastStatsIntervalSentAt = now;
   if (state.role === 'listener' || state.hostMonitorEnabled) {
     const s = playerEngine.latestStats;
+    if (
+      state.role === 'listener' &&
+      state.networkMode === 'online' &&
+      p2pActive &&
+      state.room?.streamConfig?.active &&
+      (!rtcPeer.isListenerP2pHealthy(1400) || (s.status === 'buffering' && !rtcPeer.hasRecentBinaryRx(950)))
+    ) {
+      p2pActive = false;
+      playerEngine.setClockSync(clockSync);
+      playerEngine.setP2pTransport(false);
+      sendJson({ type: 'rtc:state', p2p: false });
+      updateClockPill();
+    }
     const cushionMs = playerEngine.enabled ? Math.round(s.adaptiveBufferMs || 0) : 0;
     lastSentCushionMs = cushionMs;
     sendJson({
@@ -1294,7 +1285,7 @@ function broadcastCurrentStreamConfig() {
 function maybeAdaptStreamQuality(quality, suggestedCodec) {
   if (!state.autoAdaptMode || !captureEngine.isCapturing) return;
   const now = Date.now();
-  const ladder = captureEngine.codec?.startsWith('opus') ? OPUS_ADAPTIVE_LADDER : ADAPTIVE_PROFILE_LADDER;
+  const ladder = ADAPTIVE_PROFILE_LADDER;
   const currentIdx = ladder.indexOf(captureEngine.codec);
   const idx = currentIdx >= 0 ? currentIdx : 0;
 

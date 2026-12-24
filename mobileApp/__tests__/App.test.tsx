@@ -904,7 +904,7 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(playerSrc).toContain('offlineTrimFloor');
   expect(playerSrc).toContain('ULTRA_LOW_BLOCK_FRAMES = 192');
   expect(playerSrc).toContain('hostSystemAlignMs');
-  expect(playerSrc).toContain('isOfflineLive -> if (isOpusStream) 48.0 else 32.0');
+  expect(playerSrc).toContain('isOfflineLive -> 32.0');
   expect(playerSrc).toContain('softClipDsp');
   expect(playerSrc).toContain('lastConsumedSeq');
   expect(playerSrc).toContain('concealGap(');
@@ -2738,14 +2738,15 @@ test('Real-Time Spatial / Stereo Split (Party Left/Right Mode) works on Receiver
   }
 });
 
-it('supports Opus codecs in CODEC_OPTIONS (online only), removes Opus from offline, and wires post-obstacle sync recovery', async () => {
+it('permanently removes Opus from CODEC_OPTIONS and native files, and wires Online anti-buffering & obstacle recovery', async () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const { CODEC_OPTIONS, OFFLINE_CODEC_OPTIONS } = require('../src/types/jam');
-  expect(CODEC_OPTIONS.map((c: any) => c.id)).toEqual(expect.arrayContaining(['opus', 'opus-hd', 'opus-eco', 'adpcm']));
-  expect(OFFLINE_CODEC_OPTIONS.map((c: any) => c.id)).not.toEqual(expect.arrayContaining(['opus']));
-  expect(OFFLINE_CODEC_OPTIONS.map((c: any) => c.id)).not.toContain('opus-hd');
-  expect(OFFLINE_CODEC_OPTIONS.map((c: any) => c.id)).not.toContain('opus-eco');
+  expect(CODEC_OPTIONS.map((c: any) => c.id)).not.toContain('opus');
+  expect(CODEC_OPTIONS.map((c: any) => c.id)).not.toContain('opus-hd');
+  expect(CODEC_OPTIONS.map((c: any) => c.id)).not.toContain('opus-eco');
+  expect(CODEC_OPTIONS.map((c: any) => c.id)).toEqual(expect.arrayContaining(['adpcm', 'auto', 'pcm16']));
+  expect(OFFLINE_CODEC_OPTIONS.map((c: any) => c.id)).not.toContain('opus');
   expect(OFFLINE_CODEC_OPTIONS.map((c: any) => c.id)).toEqual(expect.arrayContaining(['adpcm', 'auto', 'pcm16']));
 
   const listeners: Record<string, (payload: any) => void> = {};
@@ -2768,8 +2769,8 @@ it('supports Opus codecs in CODEC_OPTIONS (online only), removes Opus from offli
   WaveJamNative.setPref = jest.fn();
   WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
   WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
-    versionCode: 84,
-    versionName: '1.0.84',
+    versionCode: 98,
+    versionName: '1.0.98',
     packageName: 'com.wavejammobile',
     canInstall: true,
   });
@@ -2784,38 +2785,35 @@ it('supports Opus codecs in CODEC_OPTIONS (online only), removes Opus from offli
     });
 
     await ReactTestRenderer.act(async () => {
-      listeners['wj:hello']?.({ clientId: 'h-opus' });
+      listeners['wj:hello']?.({ clientId: 'h-adpcm' });
       listeners['wj:room']?.({
         json: JSON.stringify({
           type: 'room:joined',
           role: 'host',
           room: {
-            code: 'OPUS1',
-            title: 'Opus Jam',
-            hostId: 'h-opus',
-            targetLatencyMs: 80,
+            code: 'ADPCM1',
+            title: 'ADPCM Jam',
+            hostId: 'h-adpcm',
+            targetLatencyMs: 260,
             masterVolume: 1,
-            streamConfig: { active: false, generation: 0, codec: 'adpcm', sampleRate: 48000, channels: 2, sourceType: 'none', nowPlaying: '' },
-            members: [{ id: 'h-opus', name: 'Anubhav', role: 'host', deviceType: 'android', spatialMode: 'stereo' }],
+            streamConfig: { active: false, generation: 0, codec: 'auto', sampleRate: 24000, channels: 2, sourceType: 'none', nowPlaying: '' },
+            members: [{ id: 'h-adpcm', name: 'Anubhav', role: 'host', deviceType: 'android', spatialMode: 'stereo' }],
           },
         }),
       });
     });
 
+    expect(tree!.root.findAllByProps({ testID: 'codec-chip-opus' }).length).toBe(0);
     await ReactTestRenderer.act(async () => {
-      tree!.root.findByProps({ testID: 'codec-chip-opus' }).props.onPress();
+      tree!.root.findByProps({ testID: 'codec-chip-adpcm' }).props.onPress();
     });
-    expect(WaveJamNative.setCodec).toHaveBeenCalledWith('opus', true);
-    expect(
-      tree!.root.findByProps({ testID: 'toast-pill-popup' }).findAll((n) => n.props?.children === 'Opus 128k').length,
-    ).toBeGreaterThanOrEqual(1);
+    expect(WaveJamNative.setCodec).toHaveBeenCalledWith('adpcm', true);
 
     const rootDir = fs.existsSync(path.resolve('android/app/src/main/java/com/wavejammobile'))
       ? path.resolve('.')
       : path.resolve('mobileApp');
     const androidDir = path.join(rootDir, 'android/app/src/main/java/com/wavejammobile');
     const jamProtoKt = fs.readFileSync(path.join(androidDir, 'JamProtocol.kt'), 'utf8');
-    const opusKt = fs.readFileSync(path.join(androidDir, 'WaveJamOpusCodec.kt'), 'utf8');
     const captureKt = fs.readFileSync(path.join(androidDir, 'WaveJamCaptureService.kt'), 'utf8');
     const engineKt = fs.readFileSync(path.join(androidDir, 'WaveJamPlayerEngine.kt'), 'utf8');
     const coordKt = fs.readFileSync(path.join(androidDir, 'WaveJamCoordinator.kt'), 'utf8');
@@ -2831,17 +2829,15 @@ it('supports Opus codecs in CODEC_OPTIONS (online only), removes Opus from offli
     expect(qrScannerKt).toContain('CameraManager');
     expect(qrScannerKt).toContain('MultiFormatReader');
 
-    expect(jamProtoKt).toContain('const val CODEC_OPUS: Int = 3');
-    expect(jamProtoKt).toContain('OPUS_ADAPTIVE_LADDER');
-    expect(jamProtoKt).toContain('fun buildOpusHead');
-    expect(opusKt).toContain('class WaveJamOpusEncoder');
-    expect(opusKt).toContain('class WaveJamOpusDecoder');
-    expect(opusKt).toContain('MediaFormat.MIMETYPE_AUDIO_OPUS');
+    expect(fs.existsSync(path.join(androidDir, 'WaveJamOpusCodec.kt'))).toBe(false);
+    expect(jamProtoKt).not.toContain('CODEC_OPUS');
+    expect(jamProtoKt).not.toContain('OPUS_ADAPTIVE_LADDER');
+    expect(captureKt).not.toContain('WaveJamOpusEncoder');
+    expect(engineKt).not.toContain('opusDecoder');
+    expect(engineKt).toContain('onlineMinWanMargin');
+    expect(engineKt).toContain('minResumeMs + 10.0');
+    expect(engineKt).toContain('14000L');
     const rtcKt = fs.readFileSync(path.join(androidDir, 'WaveJamRtcManager.kt'), 'utf8');
-    expect(captureKt).toContain('WaveJamOpusEncoder');
-    expect(captureKt).toContain('val opusTargetFrames = 960');
-    expect(engineKt).toContain('opusDecoder.decodePackets');
-    expect(engineKt).toContain('val envCap = if (pkt.codec == JamProtocol.CODEC_OPUS) 38.0 else 22.0');
     expect(engineKt).toContain('fun recoverAfterObstacle');
     expect(engineKt).toContain('AudioDeviceCallback');
     expect(engineKt).toContain('AUDIOFOCUS_GAIN');
@@ -2850,16 +2846,14 @@ it('supports Opus codecs in CODEC_OPTIONS (online only), removes Opus from offli
     expect(captureKt).toContain('onHostObstacleRecovered()');
     expect(captureKt).toContain('val fastBurstThreshold = if (isOfflineSystem) 28 else 14');
     expect(coordKt).toContain('fun onHostObstacleRecovered(');
-    expect(coordKt).toContain('if (!isOnline && selection.startsWith("opus"))');
-    expect(opusKt).toContain('fun decodePackets');
-    expect(rtcKt).toContain('val preferFast = isPcm16 || codecId == 2 || codecId == 3');
+    expect(coordKt).not.toContain('fallbackFromUnsupportedOpus');
+    expect(rtcKt).toContain('val preferFast = isPcm16 || codecId == 2');
     expect(rtcKt).toContain('fun isListenerP2pHealthy');
     expect(rtcKt).toContain('lastP2pHeartbeatWallMs');
     expect(engineKt).toContain('lastOnlineBumpAtMs');
     expect(engineKt).toContain('continuousGenChange');
     expect(engineKt).toContain('!isOfflineDirect -> if (autoSyncEnabled) 55.0 else 68.0');
     expect(coordKt).toContain('cfgReason != "adapt"');
-    expect(coordKt).toContain('fun fallbackFromUnsupportedOpus');
     const appTsx = fs.readFileSync(path.join(rootDir, 'App.tsx'), 'utf8');
     expect(appTsx).toContain('JioSaavn');
     expect(appTsx).toContain('YT Music');

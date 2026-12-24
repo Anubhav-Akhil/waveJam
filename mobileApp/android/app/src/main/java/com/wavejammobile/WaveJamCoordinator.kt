@@ -1303,14 +1303,9 @@ class WaveJamCoordinator(
 
   fun resolveInitialCodec(selection: String, isOnline: Boolean): String {
     autoAdaptMode = selection == "auto"
-    if (!isOnline && selection.startsWith("opus")) {
-      return "adpcm"
+    if (selection != "auto") {
+      return JamProtocol.getProfile(selection).id
     }
-    if (selection == "opus" || selection == "opus-hd" || selection == "opus-eco") {
-      if (WaveJamOpusSupport.isEncoderSupported()) return selection
-      return "adpcm"
-    }
-    if (selection != "auto") return selection
     val rtt = clockSync.rttMs ?: 0.0
     if (rtt >= 220.0) return "adpcm-low"
     if (isOnline || rtt >= 110.0) return "adpcm-eco"
@@ -1331,18 +1326,6 @@ class WaveJamCoordinator(
       broadcastStreamConfig()
     }
     return nextGen
-  }
-
-  fun fallbackFromUnsupportedOpus(reason: String = "Opus encoding requires Android 10+; switched to ADPCM 398k") {
-    selectedCodec = "adpcm"
-    if (effectiveCodec != "adpcm") {
-      effectiveCodec = "adpcm"
-      currentGeneration = generationGen.incrementAndGet() and 0xffff
-      if (currentGeneration == 0) currentGeneration = 1
-      generationDirty.set(true)
-      if (isCapturing) broadcastStreamConfig()
-    }
-    emitEvent("wj:advisory", mapOf("message" to reason))
   }
 
   private fun syncPlayerSpatialFromRoom(room: JSONObject) {
@@ -1461,12 +1444,8 @@ class WaveJamCoordinator(
   fun setCodec(codecSelection: String, isOnline: Boolean = false) {
     isOnlineMode = isOnline
     player.offlineDirectSync = !isOnline
-    val sanitizedSelection = if (!isOnline && codecSelection.startsWith("opus")) "adpcm" else codecSelection
-    selectedCodec = sanitizedSelection
-    val nextEffective = resolveInitialCodec(sanitizedSelection, isOnline)
-    if (sanitizedSelection.startsWith("opus") && nextEffective != sanitizedSelection) {
-      emitEvent("wj:advisory", mapOf("message" to "Opus encoding requires Android 10+; using ADPCM 398k"))
-    }
+    selectedCodec = codecSelection
+    val nextEffective = resolveInitialCodec(codecSelection, isOnline)
     if (nextEffective != effectiveCodec) {
       effectiveCodec = nextEffective
       currentGeneration = generationGen.incrementAndGet() and 0xffff
@@ -1481,7 +1460,7 @@ class WaveJamCoordinator(
   private fun maybeAdaptQuality(quality: String, suggested: String?) {
     if (!autoAdaptMode || !isCapturing) return
     val now = System.currentTimeMillis()
-    val ladder = if (effectiveCodec.startsWith("opus")) JamProtocol.OPUS_ADAPTIVE_LADDER else JamProtocol.ADAPTIVE_LADDER
+    val ladder = JamProtocol.ADAPTIVE_LADDER
     val idx = ladder.indexOf(effectiveCodec).let { if (it >= 0) it else 0 }
 
     if (quality == "poor" || quality == "moderate") {

@@ -206,9 +206,6 @@ export interface UpdateProgressEvent {
 }
 
 export const CODEC_OPTIONS = [
-  { id: 'opus', label: 'Opus 128k (Music)' },
-  { id: 'opus-hd', label: 'Opus 192k (Studio)' },
-  { id: 'opus-eco', label: 'Opus 64k (Music Saver)' },
   { id: 'adpcm', label: 'ADPCM 398k (Smooth Wi-Fi)' },
   { id: 'auto', label: 'Smart Auto (77k–398k)' },
   { id: 'adpcm-eco', label: 'Eco Stereo 206k' },

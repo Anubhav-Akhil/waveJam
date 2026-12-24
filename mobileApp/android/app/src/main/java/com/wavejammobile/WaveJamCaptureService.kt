@@ -750,10 +750,6 @@ class WaveJamCaptureService : Service() {
       var consecutiveFastBurstReads = 0
       var totalCapturedChunks = 0
       val fastBurstThreshold = if (isOfflineSystem) 28 else 14
-      val opusEncoder = WaveJamOpusEncoder { pkt ->
-        val coordNow = WaveJamCoordinator.shared ?: return@WaveJamOpusEncoder
-        coordNow.sendBinaryPacket(pkt)
-      }
 
       fun isCallAudioMode(m: Int): Boolean {
         return m == AudioManager.MODE_RINGTONE ||
@@ -869,7 +865,6 @@ class WaveJamCaptureService : Service() {
               if (drained <= 0 || dMs >= max(1.8, chunkDurMsNow * 0.4)) break
             }
           }
-          opusEncoder.release()
           originServerMs = null
           totalSrcFrames = 0L
           totalHardwareFrames = 0L
@@ -970,7 +965,6 @@ class WaveJamCaptureService : Service() {
           startSeq = seq,
           captureServerTimeMs = chunkCaptureServerMs,
           adpcmState = adpcmState,
-          opusEncoder = opusEncoder,
           monitorLocally = false,
         )
 
@@ -982,9 +976,6 @@ class WaveJamCaptureService : Service() {
           lastLevelEmit = nowMs
           emitCaptureLevels(resampled.left, resampled.frameCount, c.captureMuted)
         }
-      }
-      } finally {
-        opusEncoder.release()
       }
     }, "WaveJamCaptureThread").apply { start() }
   }
@@ -1001,46 +992,8 @@ class WaveJamCaptureService : Service() {
     startSeq: Long,
     captureServerTimeMs: Double,
     adpcmState: IntArray,
-    opusEncoder: WaveJamOpusEncoder? = null,
     monitorLocally: Boolean,
   ): Long {
-    if (profile.codecId == JamProtocol.CODEC_OPUS && opusEncoder != null) {
-      val opusTargetFrames = 960
-      val nextSeq = opusEncoder.encodeAndEmit(
-        left = left,
-        right = right,
-        frameCount = frameCount,
-        srcSampleRate = sampleRate,
-        channels = channels,
-        bitrateBps = if (profile.bitrateBps > 0) profile.bitrateBps else 128000,
-        targetFrameCount = opusTargetFrames,
-        generation = generation,
-        startSeq = startSeq,
-        captureServerTimeMs = captureServerTimeMs,
-      )
-      if (nextSeq != null) {
-        return nextSeq
-      }
-      WaveJamOpusSupport.markEncoderUnsupported()
-      coord.fallbackFromUnsupportedOpus()
-      val adpcmProfile = JamProtocol.getProfile("adpcm")
-      return dispatchEncodedAudio(
-        coord = coord,
-        profile = adpcmProfile,
-        channels = channels,
-        sampleRate = sampleRate,
-        frameCount = frameCount,
-        left = left,
-        right = right,
-        generation = generation,
-        startSeq = startSeq,
-        captureServerTimeMs = captureServerTimeMs,
-        adpcmState = adpcmState,
-        opusEncoder = null,
-        monitorLocally = monitorLocally,
-      )
-    }
-
     var curSeq = startSeq
     // Keep Online PCM16 packets <= 240 frames (988 bytes) so every datagram fits 1 unfragmented UDP/SCTP MTU
     val maxSubFrames = if (coord.isOnlineMode && profile.codecId == JamProtocol.CODEC_PCM16) 240 else frameCount
@@ -1209,13 +1162,6 @@ class WaveJamCaptureService : Service() {
     var generation = generationInit
     var seq = 0L
     val adpcmState = intArrayOf(0, 0)
-    val fileOpusEncoder = WaveJamOpusEncoder { pkt ->
-      val coordNow = WaveJamCoordinator.shared ?: return@WaveJamOpusEncoder
-      coordNow.sendBinaryPacket(pkt)
-      if (coordNow.hostFileMonitor && coordNow.player.isEnabled()) {
-        coordNow.player.pushPacketBytes(pkt)
-      }
-    }
 
     val player = WaveJamFilePlayer(
       appContext = applicationContext,
@@ -1236,7 +1182,6 @@ class WaveJamCaptureService : Service() {
           if (obstacleReset) {
             adpcmState[0] = 0
             adpcmState[1] = 0
-            fileOpusEncoder.release()
             generation = c.onHostObstacleRecovered(reopenStream = false)
           }
           val profile = JamProtocol.getProfile(c.effectiveCodec)
@@ -1266,7 +1211,6 @@ class WaveJamCaptureService : Service() {
             startSeq = seq,
             captureServerTimeMs = chunkCaptureServerMs,
             adpcmState = adpcmState,
-            opusEncoder = fileOpusEncoder,
             monitorLocally = true,
           )
           if (c.partyController.isEnabled() && !c.hostFileMonitor) {
@@ -1297,11 +1241,7 @@ class WaveJamCaptureService : Service() {
     activeFilePlayer = player
     captureThread = Thread({
       android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
-      try {
-        player.runBlocking()
-      } finally {
-        fileOpusEncoder.release()
-      }
+      player.runBlocking()
     }, "WaveJamOfflineFileThread").apply { start() }
   }
 

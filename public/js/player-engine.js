@@ -1,5 +1,4 @@
-import { CODEC_OPUS, HEADER_BYTES, MAGIC_JAM1, decodeAudioPacket } from './dsp-core.js';
-import { OpusWebDecoder } from './opus-codec.js';
+import { decodeAudioPacket } from './dsp-core.js?v=30';
 
 const EQ_PRESETS = {
   flat: { bass: 0, mid: 0, treble: 0 },
@@ -485,12 +484,6 @@ export class SyncPlayerEngine {
       engineMode: 'uninitialized',
       sampleRate: 48000,
     };
-
-    this.onUnsupportedCodec = null;
-    this.opusDecoder = new OpusWebDecoder({
-      onDecodedPacket: (pkt) => this._deliverDecodedPacket(pkt),
-      onError: () => {},
-    });
   }
 
   async enable() {
@@ -596,7 +589,7 @@ export class SyncPlayerEngine {
       let workletReady = false;
       if (window.isSecureContext && ctx.audioWorklet) {
         try {
-          await ctx.audioWorklet.addModule('/js/player-worklet.js?v=29');
+          await ctx.audioWorklet.addModule('/js/player-worklet.js?v=31');
           const worklet = new AudioWorkletNode(ctx, 'wavejam-player-processor', {
             numberOfInputs: 0,
             numberOfOutputs: 1,
@@ -712,11 +705,9 @@ export class SyncPlayerEngine {
     this.spatialDryGain = null;
     this.spatialSubFilter = null;
     this.spatialSubGain = null;
-    this.opusDecoder?.close();
   }
 
   resetBuffer() {
-    this.opusDecoder?.reset();
     if (this.clockSync && !this.clockSync.initialized && this.clockSync.offsetMs === 0) {
       return;
     }
@@ -729,32 +720,6 @@ export class SyncPlayerEngine {
     this.adaptiveBufferMs = 0;
     this.latestStats.status = 'waiting';
     this.latestStats.bufferedMs = 0;
-  }
-
-  _deliverDecodedPacket(pkt) {
-    if (!this.enabled || !this.audioCtx || !pkt) return;
-    if (this.useWorklet && this.playNode?.port) {
-      const leftBuf = pkt.left.buffer.slice(pkt.left.byteOffset, pkt.left.byteOffset + pkt.left.byteLength);
-      const rightBuf = pkt.right.buffer.slice(pkt.right.byteOffset, pkt.right.byteOffset + pkt.right.byteLength);
-      this.playNode.port.postMessage(
-        {
-          type: 'decodedPacket',
-          codec: pkt.codec,
-          channels: pkt.channels,
-          generation: pkt.generation,
-          seq: pkt.seq,
-          sampleRate: pkt.sampleRate,
-          frameCount: pkt.frameCount,
-          captureServerTimeMs: pkt.captureServerTimeMs,
-          left: leftBuf,
-          right: rightBuf,
-          fallbackServerMs: this.clockSync.nowServerMs(),
-        },
-        [leftBuf, rightBuf]
-      );
-    } else if (this.scheduledEngine) {
-      this.scheduledEngine.pushPacket(pkt, this.audioEpochServerMs);
-    }
   }
 
   pushPacketBuffer(arrayBuffer) {
@@ -777,18 +742,6 @@ export class SyncPlayerEngine {
 
     if (this._pendingParamsPush || (this.clockSync?.initialized && !this._clockLockedAtEpoch)) {
       this._updateAudioEpoch(false);
-    }
-
-    if (arrayBuffer && arrayBuffer.byteLength > HEADER_BYTES) {
-      const hdrView = new DataView(arrayBuffer);
-      if (hdrView.getUint32(0, true) === MAGIC_JAM1 && hdrView.getUint8(4) === CODEC_OPUS) {
-        if (!OpusWebDecoder.isSupported()) {
-          this.onUnsupportedCodec?.('opus');
-          return;
-        }
-        this.opusDecoder.pushPacket(arrayBuffer);
-        return;
-      }
     }
 
     if (this.useWorklet && this.playNode?.port) {

@@ -179,8 +179,8 @@ class WaveJamRtcManager(
   fun broadcastBinary(bytes: ByteArray): Int {
     val codecId = if (bytes.size >= 5) (bytes[4].toInt() and 0xff) else 0
     val isPcm16 = codecId == 1
-    // Route all live audio codecs (PCM16, ADPCM, Opus) over zero-retransmit channel to avoid WAN SCTP stalls
-    val preferFast = isPcm16 || codecId == 2 || codecId == 3
+    // Route all live audio codecs (PCM16, ADPCM) over zero-retransmit channel to avoid WAN SCTP stalls
+    val preferFast = isPcm16 || codecId == 2
     val maxBufferBytes = if (isPcm16) MAX_PCM_DC_BUFFER_BYTES else MAX_DC_BUFFER_BYTES
     var sent = 0
     for (entry in peers.values) {
@@ -212,7 +212,7 @@ class WaveJamRtcManager(
     if (entry.closed || (!entry.dcOpen && !entry.fastDcOpen)) return false
     val codecId = if (bytes.size >= 5) (bytes[4].toInt() and 0xff) else 0
     val isPcm16 = codecId == 1
-    val preferFast = isPcm16 || codecId == 2 || codecId == 3
+    val preferFast = isPcm16 || codecId == 2
     val maxBufferBytes = if (isPcm16) MAX_PCM_DC_BUFFER_BYTES else MAX_DC_BUFFER_BYTES
     synchronized(entry.dcLock) {
       if (entry.closed) return false

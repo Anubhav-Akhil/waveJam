@@ -1,4 +1,4 @@
-import { SyncAudioEngine, decodeAudioPacket } from './dsp-core.js?v=28';
+import { SyncAudioEngine, decodeAudioPacket } from './dsp-core.js?v=30';
 
 class SyncPlayerProcessor extends AudioWorkletProcessor {
   constructor(options) {
@@ -17,24 +17,6 @@ class SyncPlayerProcessor extends AudioWorkletProcessor {
         const nowServerMs = this._nowServerMs(msg.fallbackServerMs);
         if (packet && Number.isFinite(nowServerMs)) {
           this.engine.pushPacket(packet, nowServerMs);
-        }
-      } else if (msg.type === 'decodedPacket') {
-        const nowServerMs = this._nowServerMs(msg.fallbackServerMs);
-        if (Number.isFinite(nowServerMs) && msg.left && msg.right) {
-          this.engine.pushPacket(
-            {
-              codec: msg.codec,
-              channels: msg.channels,
-              generation: msg.generation,
-              seq: msg.seq,
-              sampleRate: msg.sampleRate,
-              frameCount: msg.frameCount,
-              captureServerTimeMs: msg.captureServerTimeMs,
-              left: new Float32Array(msg.left),
-              right: new Float32Array(msg.right),
-            },
-            nowServerMs
-          );
         }
       } else if (msg.type === 'epoch') {
         this.audioEpochServerMs = msg.audioEpochServerMs;

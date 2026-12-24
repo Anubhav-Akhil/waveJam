@@ -11,9 +11,6 @@ export function getServerTimeMs() {
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ALLOWED_CODECS = new Set([
   'auto',
-  'opus-hd',
-  'opus',
-  'opus-eco',
   'pcm16',
   'adpcm',
   'adpcm-eco',
