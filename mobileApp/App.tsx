@@ -387,7 +387,6 @@ function WaveJamApp({
   const cardTitleAnim = useRef(new Animated.Value(0)).current;
   const cardSubAnim = useRef(new Animated.Value(0)).current;
   const pillTextAnim = useRef(new Animated.Value(1)).current;
-  const swipeNudgeAnim = useRef(new Animated.Value(0)).current;
   const pillSwipeY = useRef(new Animated.Value(0)).current;
   const cardSwipeY = useRef(new Animated.Value(0)).current;
   const pillPulseAnim = useRef(new Animated.Value(0)).current;
@@ -794,7 +793,6 @@ function WaveJamApp({
 
   useEffect(() => {
     if (!notifExpanded) {
-      swipeNudgeAnim.setValue(0);
       return;
     }
     cardSwipeY.setValue(0);
@@ -828,28 +826,7 @@ function WaveJamApp({
         }),
       ]),
     ]).start();
-
-    const nudgeLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(swipeNudgeAnim, {
-          toValue: 1,
-          duration: 900,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-        Animated.timing(swipeNudgeAnim, {
-          toValue: 0,
-          duration: 900,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    nudgeLoop.start();
-    return () => {
-      nudgeLoop.stop();
-    };
-  }, [notifExpanded, detailCardAnim, cardTitleAnim, cardSubAnim, cardSwipeY, swipeNudgeAnim]);
+  }, [notifExpanded, detailCardAnim, cardTitleAnim, cardSubAnim, cardSwipeY]);
 
   useEffect(() => {
     if (!banner && !updatePopupVisible) return;
@@ -945,18 +922,6 @@ function WaveJamApp({
       },
     }),
   ).current;
-
-  const triggerSwipeCloseCard = () => {
-    Animated.timing(cardSwipeY, {
-      toValue: -120,
-      duration: 185,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start(() => {
-      cardSwipeY.setValue(0);
-      dismissActiveNotifRef.current('card');
-    });
-  };
 
   const cardPanResponder = useRef(
     PanResponder.create({
@@ -2672,10 +2637,6 @@ function WaveJamApp({
   const pillTextTranslateY = pillTextAnim.interpolate({
     inputRange: [0, 1],
     outputRange: [4, 0],
-  });
-  const swipeNudgeTranslateY = swipeNudgeAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, -4],
   });
   const dotPulseScale = pillPulseAnim.interpolate({
     inputRange: [0, 1],
@@ -5636,7 +5597,6 @@ function WaveJamApp({
               const tagLabel = isUpd ? 'MOBILE' : banner?.platform ? banner.platform.toUpperCase() : '';
 
               return (
-                <>
                   <View
                     style={[
                       styles.islandCard,
@@ -5790,38 +5750,6 @@ function WaveJamApp({
                       )}
                     </View>
                   </View>
-
-                  <Pressable
-                    testID="swipe-close-handle"
-                    style={[
-                      styles.islandSwipeHandle,
-                      {
-                        backgroundColor: isDarkTheme ? 'rgba(30, 32, 38, 0.94)' : 'rgba(24, 24, 26, 0.92)',
-                        borderColor: isDarkTheme ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.14)',
-                      },
-                    ]}
-                    onPress={triggerSwipeCloseCard}
-                    accessibilityLabel="Swipe up to close"
-                  >
-                    <View
-                      style={[
-                        styles.islandSwipeBar,
-                        { backgroundColor: 'rgba(255,255,255,0.48)' },
-                      ]}
-                    />
-                    <Animated.Text
-                      style={[
-                        styles.islandSwipeHint,
-                        {
-                          color: '#ffffff',
-                          transform: [{ translateY: swipeNudgeTranslateY }],
-                        },
-                      ]}
-                    >
-                      ↑ Swipe up to close
-                    </Animated.Text>
-                  </Pressable>
-                </>
               );
             })()}
           </Animated.View>
@@ -6189,27 +6117,6 @@ function createStyles(C: ThemePalette) {
   islandBtnPrimaryText: {
     fontSize: 15,
     fontWeight: '600',
-  },
-  islandSwipeHandle: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    marginTop: 12,
-    paddingHorizontal: 18,
-    paddingVertical: 8,
-    borderRadius: 999,
-    borderWidth: 1,
-    elevation: 6,
-  },
-  islandSwipeBar: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-  },
-  islandSwipeHint: {
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-    fontSize: 12,
-    fontWeight: '500',
   },
   scrollPad: { paddingHorizontal: 14, paddingTop: 4, gap: 12 },
   stack: { gap: 12 },

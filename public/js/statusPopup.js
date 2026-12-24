@@ -277,35 +277,12 @@ function renderCard() {
     `</div>` +
     `<button class="wj-island-btn" type="button">Dismiss</button>` +
     `</div>` +
-    `<div class="wj-swipe" role="button" tabindex="0" aria-label="Swipe up to close">` +
-    `<span class="wj-swipe-bar" aria-hidden="true"></span>` +
-    `<span>↑ Swipe up to close</span>` +
-    `</div>` +
     `</div>`;
   const wrap = portal.firstElementChild;
   const btn = portal.querySelector('.wj-island-btn');
-  const swipeEl = portal.querySelector('.wj-swipe');
   if (wrap) {
     wrap.addEventListener('click', (ev) => ev.stopPropagation());
     attachSwipeUpToClose(wrap, hideStatus);
-  }
-  if (swipeEl && wrap) {
-    swipeEl.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      if (wrap.dataset.wjSwiped === '1') return;
-      if (typeof wrap.animate === 'function') {
-        const anim = wrap.animate(
-          [
-            { transform: 'translateY(0) scale(1)', opacity: 1 },
-            { transform: 'translateY(-120px) scale(0.92)', opacity: 0 },
-          ],
-          { duration: 190, easing: 'cubic-bezier(0.22, 0.85, 0.36, 1)', fill: 'forwards' },
-        );
-        anim.onfinish = () => hideStatus();
-      } else {
-        hideStatus();
-      }
-    });
   }
   if (btn) {
     btn.addEventListener('click', (ev) => {

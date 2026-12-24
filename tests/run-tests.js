@@ -2446,6 +2446,9 @@ test('RoomManager & SyncPlayerEngine support Real-Time Spatial / Stereo Split ac
   assert.match(popupSrc, /spatialRight:/);
   assert.match(popupSrc, /spatialSub:/);
   assert.match(popupSrc, /spatialSplitApplied:/);
+  assert.ok(!popupSrc.includes('wj-swipe'));
+  assert.ok(!popupSrc.includes('Swipe up to close'));
+  assert.ok(popupSrc.includes('attachSwipeUpToClose(wrap, hideStatus)'));
 });
 
 await test('Opus codec JAM1 framing, OpusHead pre-skip compensation, WebCodecs round-trip, fallback, and RoomManager relay', async () => {

@@ -299,7 +299,8 @@ test('App surfaces available update in header and prominently at top of Home wit
     expect(() => tree!.root.findByProps({ testID: 'detailed-notif-close' })).toThrow();
     const cardJson = JSON.stringify(tree!.toJSON());
     expect(cardJson).toContain('Please enter your name before joining.');
-    expect(cardJson).toContain('Swipe up to close');
+    expect(cardJson).not.toContain('Swipe up to close');
+    expect(() => tree!.root.findByProps({ testID: 'swipe-close-handle' })).toThrow();
     expect(cardJson).toContain('Dismiss');
 
     // Tapping Dismiss collapses card back into the compact pill inside the topbar center slot
@@ -1667,11 +1668,55 @@ test('Notification pills & expandable cards match Light and Dark palettes across
     });
     const lightCardDump = JSON.stringify(tree!.toJSON());
     expect(lightCardDump).toContain('#f9f8f5');
-    expect(lightCardDump).toContain('↑ Swipe up to close');
+    expect(lightCardDump).not.toContain('Swipe up to close');
+    expect(() => tree!.root.findByProps({ testID: 'swipe-close-handle' })).toThrow();
 
-    // Tapping swipe-close handle animates out smoothly & dismisses
+    // Swiping up on the expanded card itself animates out smoothly & dismisses
+    const cardHost = tree!.root.findByProps({ testID: 'detailed-notif-popup' });
+    const cardTouchDown = {
+      touchHistory: {
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: 1000,
+        numberActiveTouches: 1,
+        touchBank: [{ touchActive: true, startPageX: 180, startPageY: 160, currentPageX: 180, currentPageY: 160, previousPageX: 180, previousPageY: 160, startTimeStamp: 1000, currentTimeStamp: 1000, previousTimeStamp: 1000 }],
+      },
+      nativeEvent: { touches: [{ identifier: 1, pageX: 180, pageY: 160 }], changedTouches: [{ identifier: 1, pageX: 180, pageY: 160 }] },
+    };
+    const cardTouchMove = {
+      touchHistory: {
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: 1030,
+        numberActiveTouches: 1,
+        touchBank: [{ touchActive: true, startPageX: 180, startPageY: 160, currentPageX: 180, currentPageY: 120, previousPageX: 180, previousPageY: 160, startTimeStamp: 1000, currentTimeStamp: 1030, previousTimeStamp: 1000 }],
+      },
+      nativeEvent: { touches: [{ identifier: 1, pageX: 180, pageY: 120 }], changedTouches: [{ identifier: 1, pageX: 180, pageY: 120 }] },
+    };
+    const cardTouchMove2 = {
+      touchHistory: {
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: 1050,
+        numberActiveTouches: 1,
+        touchBank: [{ touchActive: true, startPageX: 180, startPageY: 160, currentPageX: 180, currentPageY: 80, previousPageX: 180, previousPageY: 120, startTimeStamp: 1000, currentTimeStamp: 1050, previousTimeStamp: 1030 }],
+      },
+      nativeEvent: { touches: [{ identifier: 1, pageX: 180, pageY: 80 }], changedTouches: [{ identifier: 1, pageX: 180, pageY: 80 }] },
+    };
+    const cardTouchUp = {
+      touchHistory: {
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: 1065,
+        numberActiveTouches: 0,
+        touchBank: [{ touchActive: false, startPageX: 180, startPageY: 160, currentPageX: 180, currentPageY: 80, previousPageX: 180, previousPageY: 80, startTimeStamp: 1000, currentTimeStamp: 1065, previousTimeStamp: 1050 }],
+      },
+      nativeEvent: { touches: [], changedTouches: [{ identifier: 1, pageX: 180, pageY: 80 }] },
+    };
+    expect(cardHost.props.onStartShouldSetResponderCapture(cardTouchDown)).toBe(false);
+    expect(cardHost.props.onStartShouldSetResponder(cardTouchDown)).toBe(false);
+    expect(cardHost.props.onMoveShouldSetResponderCapture(cardTouchMove)).toBe(false);
+    expect(cardHost.props.onMoveShouldSetResponder(cardTouchMove)).toBe(true);
     await ReactTestRenderer.act(async () => {
-      tree!.root.findByProps({ testID: 'swipe-close-handle' }).props.onPress();
+      cardHost.props.onResponderGrant(cardTouchMove);
+      cardHost.props.onResponderMove(cardTouchMove2);
+      cardHost.props.onResponderRelease(cardTouchUp);
       await new Promise<void>((r) => setTimeout(() => r(), 240));
     });
     expect(() => tree!.root.findByProps({ testID: 'detailed-notif-popup' })).toThrow();
