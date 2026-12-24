@@ -114,6 +114,10 @@ struct AAudioEngineState {
 
   std::atomic<bool> active{false};
   std::atomic<bool> failed{false};
+  std::atomic<bool> exclusiveDisabledForSession{false};
+  std::atomic<bool> exclusivePrimed{false};
+  std::atomic<int32_t> exclusiveUnderrunCount{0};
+  int64_t streamOpenNs = 0;
   std::atomic<uint64_t> writeIdx{0};
   std::atomic<uint64_t> readIdx{0};
 
@@ -161,6 +165,17 @@ aaudio_data_callback_result_t onDataCallback(
   }
   if (toCopy > 0) {
     gState.readIdx.store(r + static_cast<uint64_t>(toCopy), std::memory_order_release);
+  }
+  if (gState.isExclusive) {
+    if (toCopy == numFrames && w >= static_cast<uint64_t>(gState.targetLeadFrames / 2)) {
+      gState.exclusivePrimed.store(true, std::memory_order_relaxed);
+    } else if (toCopy < numFrames && gState.exclusivePrimed.load(std::memory_order_relaxed)) {
+      const int32_t xruns = gState.exclusiveUnderrunCount.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (xruns >= 4 && (monotonicNowNs() - gState.streamOpenNs) < 4000000000LL) {
+        gState.exclusiveDisabledForSession.store(true, std::memory_order_release);
+        gState.failed.store(true, std::memory_order_release);
+      }
+    }
   }
 
   // Soft decay on gap to keep callback glitch-free
@@ -223,6 +238,8 @@ void closeLocked() {
   }
   gState.writeIdx.store(0, std::memory_order_relaxed);
   gState.readIdx.store(0, std::memory_order_relaxed);
+  gState.exclusivePrimed.store(false, std::memory_order_relaxed);
+  gState.exclusiveUnderrunCount.store(0, std::memory_order_relaxed);
   gState.lastL = 0;
   gState.lastR = 0;
 }
@@ -242,73 +259,101 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeOpen(JNIEnv* /*env*/, jclass /*
 
   const int32_t rate = (preferredSampleRate == 44100 || preferredSampleRate == 48000) ? preferredSampleRate : 48000;
 
-  // In ultraLowLatency offline mode, use SHARED LOW_LATENCY USAGE_GAME first to bypass OEM deep_buffer/Dolby
-  // queues cleanly without fragile EXCLUSIVE MMAP hardware DMA dropouts.
+  // In ultraLowLatency offline mode, try EXCLUSIVE MMAP USAGE_GAME first for minimum DAC latency,
+  // with automatic session-scoped fallback to SHARED LOW_LATENCY USAGE_GAME on any OEM/DMA quirk.
   AAudioStream* s = nullptr;
-  if (ultraLowLatency) {
-    AAudioStream* shGame = openSingleStream(rate, 14, 2, AAUDIO_SHARING_MODE_SHARED);
-    if (shGame) {
-      if (gState.lib.getPerformanceMode(shGame) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
-        s = shGame;
-      } else {
-        gState.lib.closeStream(shGame);
-      }
-    }
-  }
-  if (!s) {
-    s = openSingleStream(rate, 1, 2, AAUDIO_SHARING_MODE_SHARED);
-    if (s && gState.lib.getPerformanceMode(s) != AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
-      // Many OEMs route USAGE_MEDIA + MUSIC through 150-300ms deep_buffer; escape cleanly via USAGE_GAME (14)
-      AAudioStream* gameStream = openSingleStream(rate, 14, 4, AAUDIO_SHARING_MODE_SHARED);
-      if (gameStream) {
-        if (gState.lib.getPerformanceMode(gameStream) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
-          gState.lib.closeStream(s);
-          s = gameStream;
+  bool tryExclusive = ultraLowLatency && !gState.exclusiveDisabledForSession.load(std::memory_order_acquire);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    s = nullptr;
+    if (tryExclusive && attempt == 0) {
+      AAudioStream* exGame = openSingleStream(rate, 14, 2, AAUDIO_SHARING_MODE_EXCLUSIVE);
+      if (exGame) {
+        const bool isEx = (gState.lib.getSharingMode != nullptr) &&
+                          (gState.lib.getSharingMode(exGame) == AAUDIO_SHARING_MODE_EXCLUSIVE);
+        const bool isLowLat = gState.lib.getPerformanceMode(exGame) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY;
+        const int32_t exBurst = gState.lib.getFramesPerBurst(exGame);
+        if (isEx && isLowLat && exBurst >= 32 && exBurst <= 384) {
+          s = exGame;
         } else {
-          gState.lib.closeStream(gameStream);
+          gState.lib.closeStream(exGame);
         }
       }
     }
-  }
-  if (!s) {
-    s = openSingleStream(48000, 14, 4, AAUDIO_SHARING_MODE_SHARED);
-  }
-  if (!s) {
-    return -1;
-  }
+    if (!s && ultraLowLatency) {
+      AAudioStream* shGame = openSingleStream(rate, 14, 2, AAUDIO_SHARING_MODE_SHARED);
+      if (shGame) {
+        if (gState.lib.getPerformanceMode(shGame) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
+          s = shGame;
+        } else {
+          gState.lib.closeStream(shGame);
+        }
+      }
+    }
+    if (!s) {
+      s = openSingleStream(rate, 1, 2, AAUDIO_SHARING_MODE_SHARED);
+      if (s && gState.lib.getPerformanceMode(s) != AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
+        // Many OEMs route USAGE_MEDIA + MUSIC through 150-300ms deep_buffer; escape cleanly via USAGE_GAME (14)
+        AAudioStream* gameStream = openSingleStream(rate, 14, 4, AAUDIO_SHARING_MODE_SHARED);
+        if (gameStream) {
+          if (gState.lib.getPerformanceMode(gameStream) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) {
+            gState.lib.closeStream(s);
+            s = gameStream;
+          } else {
+            gState.lib.closeStream(gameStream);
+          }
+        }
+      }
+    }
+    if (!s) {
+      s = openSingleStream(48000, 14, 4, AAUDIO_SHARING_MODE_SHARED);
+    }
+    if (!s) {
+      return -1;
+    }
 
-  const int32_t actualRate = gState.lib.getSampleRate(s);
-  const int32_t burst = std::max<int32_t>(64, gState.lib.getFramesPerBurst(s));
-  const int32_t cap = gState.lib.getBufferCapacityInFrames(s);
-  const bool exclusive = (gState.lib.getSharingMode != nullptr) &&
-                         (gState.lib.getSharingMode(s) == AAUDIO_SHARING_MODE_EXCLUSIVE);
-  const int32_t targetHal = ultraLowLatency
-    ? std::min(cap, std::max<int32_t>(burst * 3, actualRate / 100))
-    : std::min(cap, std::max<int32_t>(burst * 2, actualRate / 55));
-  gState.lib.setBufferSizeInFrames(s, targetHal);
+    const int32_t actualRate = gState.lib.getSampleRate(s);
+    const int32_t burst = std::max<int32_t>(64, gState.lib.getFramesPerBurst(s));
+    const int32_t cap = gState.lib.getBufferCapacityInFrames(s);
+    const bool exclusive = (gState.lib.getSharingMode != nullptr) &&
+                           (gState.lib.getSharingMode(s) == AAUDIO_SHARING_MODE_EXCLUSIVE);
+    const int32_t targetHal = ultraLowLatency
+      ? std::min(cap, std::max<int32_t>(burst * 2, exclusive ? (actualRate / 160) : (actualRate / 120)))
+      : std::min(cap, std::max<int32_t>(burst * 2, actualRate / 55));
+    gState.lib.setBufferSizeInFrames(s, targetHal);
 
-  gState.stream = s;
-  gState.ultraLow = (ultraLowLatency == JNI_TRUE);
-  gState.isExclusive = exclusive;
-  gState.sampleRate = actualRate > 0 ? actualRate : rate;
-  gState.burstFrames = burst;
-  gState.halBufferFrames = std::max(1, gState.lib.getBufferSizeInFrames(s));
-  gState.targetLeadFrames = ultraLowLatency
-    ? std::max<int32_t>(burst * 2, gState.sampleRate / 100) // ~10ms shared ring headroom prevents JVM scheduling underruns
-    : std::max<int32_t>(burst * 2, gState.sampleRate / 65); // ~15ms SPSC ring headroom for Online Anywhere
-  gState.smoothedHalMs = (static_cast<double>(gState.halBufferFrames) * 1000.0) / gState.sampleRate;
-  gState.smoothedRingMs = ultraLowLatency
-    ? (static_cast<double>(gState.targetLeadFrames) * 1000.0) / gState.sampleRate
-    : (static_cast<double>(gState.targetLeadFrames) * 500.0) / gState.sampleRate;
-  gState.writeIdx.store(0, std::memory_order_relaxed);
-  gState.readIdx.store(0, std::memory_order_relaxed);
-  gState.active.store(true, std::memory_order_release);
+    gState.stream = s;
+    gState.ultraLow = (ultraLowLatency == JNI_TRUE);
+    gState.isExclusive = exclusive;
+    gState.sampleRate = actualRate > 0 ? actualRate : rate;
+    gState.burstFrames = burst;
+    gState.halBufferFrames = std::max(1, gState.lib.getBufferSizeInFrames(s));
+    gState.targetLeadFrames = ultraLowLatency
+      ? (exclusive ? std::max<int32_t>(burst * 2, gState.sampleRate / 150) : std::max<int32_t>(burst * 2, gState.sampleRate / 100))
+      : std::max<int32_t>(burst * 2, gState.sampleRate / 65); // ~15ms SPSC ring headroom for Online Anywhere
+    gState.smoothedHalMs = (static_cast<double>(gState.halBufferFrames) * 1000.0) / gState.sampleRate;
+    gState.smoothedRingMs = ultraLowLatency
+      ? (static_cast<double>(gState.targetLeadFrames) * 1000.0) / gState.sampleRate
+      : (static_cast<double>(gState.targetLeadFrames) * 500.0) / gState.sampleRate;
+    gState.writeIdx.store(0, std::memory_order_relaxed);
+    gState.readIdx.store(0, std::memory_order_relaxed);
+    gState.exclusivePrimed.store(false, std::memory_order_relaxed);
+    gState.exclusiveUnderrunCount.store(0, std::memory_order_relaxed);
+    gState.streamOpenNs = monotonicNowNs();
+    gState.active.store(true, std::memory_order_release);
 
-  if (gState.lib.requestStart(s) != AAUDIO_OK) {
+    if (gState.lib.requestStart(s) == AAUDIO_OK) {
+      return gState.sampleRate;
+    }
+    if (exclusive && attempt == 0) {
+      gState.exclusiveDisabledForSession.store(true, std::memory_order_release);
+      tryExclusive = false;
+      closeLocked();
+      continue;
+    }
     closeLocked();
     return -1;
   }
-  return gState.sampleRate;
+  return -1;
 }
 
 JNIEXPORT jboolean JNICALL
@@ -340,7 +385,10 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeWrite(
       break;
     }
     if (++waitedLoops > 1000) {
-      // Stalled audio stream (~500ms) -> signal reopen cleanly
+      // Stalled audio stream (~500ms) -> disable exclusive if active & signal reopen cleanly
+      if (gState.isExclusive) {
+        gState.exclusiveDisabledForSession.store(true, std::memory_order_release);
+      }
       return JNI_FALSE;
     }
     timespec req{0, 500000L}; // 0.5ms wakeup prevents SPSC callback underruns cleanly
@@ -393,7 +441,7 @@ Java_com_wavejammobile_WaveJamAAudioBridge_nativeGetDelayMs(JNIEnv* /*env*/, jcl
   }
 
   // Keep SmartPA DAC offset tight & return smoothed ring delay so callback burst sawtooth never triggers false snaps
-  const double dacBiasMs = gState.isExclusive ? 1.5 : (gState.ultraLow ? 3.0 : 5.0);
+  const double dacBiasMs = gState.isExclusive ? 1.0 : (gState.ultraLow ? 2.0 : 5.0);
   return gState.smoothedRingMs + gState.smoothedHalMs + dacBiasMs;
 }
 

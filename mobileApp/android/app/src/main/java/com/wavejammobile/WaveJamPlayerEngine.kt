@@ -546,10 +546,10 @@ class WaveJamPlayerEngine(
         val cs = activeClockSync
         if (cs.initialized) {
           val ageMs = cs.nowServerMs() - pkt.captureServerTimeMs
-          val envCap = if (pkt.codec == JamProtocol.CODEC_OPUS) 38.0 else 22.0
-          if (ageMs in 0.5..65.0) {
-            val envAlpha = if (ageMs > offlineArrivalEnvelopeMs) 0.14 else 0.045
-            offlineArrivalEnvelopeMs = (offlineArrivalEnvelopeMs * (1.0 - envAlpha) + ageMs * envAlpha).coerceIn(5.0, envCap)
+          val envCap = if (pkt.codec == JamProtocol.CODEC_OPUS) 38.0 else 19.0
+          if (ageMs in 0.5..58.0) {
+            val envAlpha = if (ageMs > offlineArrivalEnvelopeMs) 0.14 else 0.055
+            offlineArrivalEnvelopeMs = (offlineArrivalEnvelopeMs * (1.0 - envAlpha) + ageMs * envAlpha).coerceIn(4.5, envCap)
           }
         }
       }
@@ -1233,12 +1233,19 @@ class WaveJamPlayerEngine(
       }
     }
 
+    val nowMonoMs = System.currentTimeMillis()
+    val cleanOfflineMs = nowMonoMs - lastUnderrunAtMs
+    val csJitterMs = activeClockSync.jitterMs
     val isOfflineDirect = offlineDirectSync
     val isOfflineLive = isOfflineDirect && (offlineSourceType == "system" || offlineSourceType == "mic")
     val isOfflineFile = isOfflineDirect && offlineSourceType == "file"
     val isOpusStream = currPacket?.codec == JamProtocol.CODEC_OPUS || queue.peekFirst()?.codec == JamProtocol.CODEC_OPUS
     val liveQueueFloorMs = when {
-      isOfflineLive -> max(15.0, offlineArrivalEnvelopeMs + 6.5)
+      isOfflineLive -> when {
+        csJitterMs <= 2.5 && cleanOfflineMs >= 3500L -> max(9.0, offlineArrivalEnvelopeMs + 2.8)
+        csJitterMs <= 5.0 && cleanOfflineMs >= 2000L -> max(11.5, offlineArrivalEnvelopeMs + 4.2)
+        else -> max(15.0, offlineArrivalEnvelopeMs + 6.5)
+      }
       isOfflineFile -> max(12.0, offlineArrivalEnvelopeMs + 2.0)
       else -> 8.0
     }
@@ -1248,7 +1255,7 @@ class WaveJamPlayerEngine(
       p2pTransportActive -> 90.0
       else -> 160.0
     }
-    val hostSystemAlignMs = if (isOfflineLive && offlineSourceType == "system") 2.0 else 0.0
+    val hostSystemAlignMs = if (isOfflineLive && offlineSourceType == "system") 2.5 else 0.0
     val requestedOffsetMs = when {
       isOfflineLive -> max(0.0, hwDelayMs + liveQueueFloorMs - hostSystemAlignMs + targetLatencyMs + deviceTrimMs)
       isOfflineFile -> max(16.0, hwDelayMs + liveQueueFloorMs + targetLatencyMs + deviceTrimMs)
@@ -1275,7 +1282,7 @@ class WaveJamPlayerEngine(
       val bufferedMs = computeBufferedMs()
       latestBufferedMs = bufferedMs
       val minResumeMs = when {
-        isOfflineLive -> if (wasUnderrun) min(26.0, max(12.0, liveQueueFloorMs * 0.78) + autoCushionMs * 0.30) else 10.0
+        isOfflineLive -> if (wasUnderrun) min(26.0, max(9.0, liveQueueFloorMs * 0.78) + autoCushionMs * 0.30) else min(10.0, max(7.0, liveQueueFloorMs * 0.78))
         isOfflineDirect -> min(42.0, 16.0 + autoCushionMs * 0.15)
         p2pTransportActive -> min(34.0, max(20.0, requestedOffsetMs * 0.08) + autoCushionMs * 0.08)
         else -> min(42.0, max(24.0, requestedOffsetMs * 0.10) + autoCushionMs * 0.08)
@@ -1550,18 +1557,18 @@ class WaveJamPlayerEngine(
     } else {
       lateStreaks = 0
       if (autoCushionMs > 0.0) {
-        val canDecayNow = System.currentTimeMillis() - lastUnderrunAtMs >= (if (isOfflineLive) 5000L else if (isOfflineDirect) 3000L else 1500L)
+        val canDecayNow = System.currentTimeMillis() - lastUnderrunAtMs >= (if (isOfflineLive) 2800L else if (isOfflineDirect) 3000L else 1500L)
         if (canDecayNow) {
           val tail = queue.peekLast()
           val tailEndMs = if (tail != null) tail.captureServerTimeMs + (tail.frameCount * 1000.0) / tail.sampleRate else playedServerTimeMs
           val recoveryThreshold = when {
-            isOfflineLive -> 10.0
+            isOfflineLive -> 2.5
             isOfflineDirect -> 8.0
             else -> 28.0
           }
           val minBufOk = isOfflineDirect || latestBufferedMs > 38.0
           val decayStep = when {
-            isOfflineLive -> 0.015
+            isOfflineLive -> 0.025
             isOfflineDirect -> 0.03
             else -> 0.06
           }
