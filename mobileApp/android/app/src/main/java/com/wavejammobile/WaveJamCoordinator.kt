@@ -3,12 +3,14 @@ package com.wavejammobile
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.util.Base64
 import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -174,6 +176,9 @@ class WaveJamCoordinator(
   @Volatile var captureArtworkBitmap: Bitmap? = null
   @Volatile var remoteNowPlaying: String = ""
   @Volatile var remoteArtworkData: String = ""
+  @Volatile var remoteArtworkBitmap: Bitmap? = null
+  @Volatile var remoteSourceType: String = "system"
+  @Volatile var roomMemberCount: Int = 1
   @Volatile var captureMuted: Boolean = false
   @Volatile var filePausedState: Boolean = false
   @Volatile private var floatingOverlayEnabled: Boolean = false
@@ -182,6 +187,8 @@ class WaveJamCoordinator(
   @Volatile private var lastConfigGeneration: Int = -1
   @Volatile var externalMediaSnapshot: WaveJamNotificationListenerService.MediaSnapshot? = null
   private val floatingOverlay by lazy { WaveJamFloatingOverlay(appContext) }
+  private val receiverIsland by lazy { WaveJamReceiverIsland(appContext) }
+  private val artDecodeExecutor = Executors.newSingleThreadExecutor()
   val partyController: WaveJamPartyController by lazy {
     WaveJamPartyController(appContext) { intensity, isDrop, torchFired, hapticFired ->
       if (isUiForeground) {
@@ -428,10 +435,14 @@ class WaveJamCoordinator(
     handler.removeCallbacks(offlineP2pFallbackRunnable)
     if (room == null) {
       onlineListenerIds = emptyList()
+      roomMemberCount = 1
       resetP2pState()
       return
     }
     val members = room.optJSONArray("members")
+    val nextMemberCount = members?.length()?.coerceAtLeast(1) ?: 1
+    val prevMemberCount = roomMemberCount
+    roomMemberCount = nextMemberCount
     val list = ArrayList<String>()
     val wsFallback = HashSet<String>()
     if (members != null) {
@@ -450,7 +461,7 @@ class WaveJamCoordinator(
     val prevList = onlineListenerIds
     onlineListenerIds = list
     onlineWsFallbackListenerIds = wsFallback
-    if (list != prevList) {
+    if (list != prevList || nextMemberCount != prevMemberCount) {
       syncFloatingOverlay()
     }
     rtcManager.setSession(role, clientId, true, offlineLocalOnly = !isOnlineMode)
@@ -649,6 +660,7 @@ class WaveJamCoordinator(
     if (foreground) {
       overlayDismissedThisBg = false
       floatingOverlay.hide()
+      receiverIsland.hide(reset = false)
       if (roomCode != null && !isLocalHostMode()) {
         activeClock().recalibrateBurst()
       }
@@ -670,6 +682,7 @@ class WaveJamCoordinator(
     if (!enabled) {
       overlayDismissedThisBg = false
       floatingOverlay.hide()
+      receiverIsland.hide(reset = true)
     } else {
       overlayDismissedThisBg = false
       syncFloatingOverlay()
@@ -679,6 +692,7 @@ class WaveJamCoordinator(
   fun dismissOverlayForBackground() {
     overlayDismissedThisBg = true
     floatingOverlay.hide()
+    receiverIsland.hide(reset = false)
   }
 
   fun setFloatingOverlayTheme(isDark: Boolean) {
@@ -694,34 +708,136 @@ class WaveJamCoordinator(
     syncFloatingOverlay()
   }
 
-  fun syncFloatingOverlay() {
-    val activeNow = isCapturing && role == "host"
-    if (!floatingOverlayEnabled || overlayDismissedThisBg || isUiForeground || !activeNow) {
-      floatingOverlay.hide()
+  fun setReceiverVolumeFromOverlay(volPct: Int) {
+    val clampedVol = (volPct.coerceIn(0, 150) / 100.0).coerceIn(0.0, 1.5)
+    player.volume = clampedVol.toFloat()
+    emitEvent("wj:receiver-volume", mapOf("volume" to clampedVol))
+    syncFloatingOverlay()
+  }
+
+  fun shouldFeedReceiverIslandLevels(): Boolean {
+    return !isUiForeground &&
+      floatingOverlayEnabled &&
+      !overlayDismissedThisBg &&
+      role != "host" &&
+      roomCode != null &&
+      receiverIsland.isMinimizedAndVisible()
+  }
+
+  fun onReceiverIslandLevels(levels4: FloatArray) {
+    receiverIsland.updateWaveformLevels(levels4)
+  }
+
+  private fun splitTrackTitleAndArtist(raw: String): Pair<String, String> {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return Pair("", "")
+    for (sep in listOf(" — ", " - ")) {
+      val idx = clean.indexOf(sep)
+      if (idx > 0 && idx + sep.length < clean.length) {
+        val t = clean.substring(0, idx).trim()
+        val a = clean.substring(idx + sep.length).trim()
+        if (t.isNotEmpty()) return Pair(t, a)
+      }
+    }
+    return Pair(clean, "")
+  }
+
+  private fun updateRemoteArtwork(rawDataUri: String) {
+    val clean = rawDataUri.trim()
+    if (clean.isEmpty() || !clean.startsWith("data:image/", ignoreCase = true)) {
+      if (remoteArtworkData.isNotEmpty() || remoteArtworkBitmap != null) {
+        remoteArtworkData = ""
+        remoteArtworkBitmap = null
+        refreshCaptureServiceMedia()
+        syncFloatingOverlay()
+      }
       return
     }
-    val snap = externalMediaSnapshot ?: WaveJamNotificationListenerService.latestSnapshot
-    val isPlayingOrUnmuted = if (captureSourceType == "file") !filePausedState else !captureMuted
-    val appLabel = snap?.sourceApp
-    val fallbackTitle = when (captureSourceType) {
-      "file" -> roomTitle ?: roomCode ?: "Offline Song"
-      "mic" -> "Live Microphone"
-      else -> if (!appLabel.isNullOrBlank()) "$appLabel Audio" else "Whole Device Audio"
+    if (clean == remoteArtworkData && remoteArtworkBitmap != null) return
+    remoteArtworkData = clean
+    val commaIdx = clean.indexOf(',')
+    if (commaIdx < 0 || commaIdx + 1 >= clean.length) return
+    val b64 = clean.substring(commaIdx + 1)
+    artDecodeExecutor.execute {
+      try {
+        val bytes = Base64.decode(b64, Base64.DEFAULT)
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        if (bmp != null && remoteArtworkData == clean) {
+          remoteArtworkBitmap = bmp
+          handler.post {
+            refreshCaptureServiceMedia()
+            syncFloatingOverlay()
+          }
+        }
+      } catch (_: Exception) {
+      }
     }
-    val codecProfile = JamProtocol.getProfile(effectiveCodec)
-    val codecText = codecProfile.label.uppercase().replaceFirst(" ", " • ")
-    val volPct = (player.masterVolume * 100f).roundToInt().coerceIn(0, 140)
-    val participants = onlineListenerIds.size + 1
-    val artBmp = captureArtworkBitmap ?: if (captureSourceType == "system") snap?.artwork else null
-    floatingOverlay.showOrUpdate(
-      title = captureNowPlaying.ifBlank { fallbackTitle },
-      codecLabel = codecText,
-      participantCount = participants,
-      isPlaying = isPlayingOrUnmuted,
-      volumePct = volPct,
-      isDark = overlayDarkTheme,
-      artwork = artBmp,
-    )
+  }
+
+  fun syncFloatingOverlay() {
+    if (!floatingOverlayEnabled || overlayDismissedThisBg || isUiForeground) {
+      floatingOverlay.hide()
+      receiverIsland.hide(reset = false)
+      return
+    }
+    if (isCapturing && role == "host") {
+      receiverIsland.hide(reset = false)
+      val snap = externalMediaSnapshot ?: WaveJamNotificationListenerService.latestSnapshot
+      val isPlayingOrUnmuted = if (captureSourceType == "file") !filePausedState else !captureMuted
+      val appLabel = snap?.sourceApp
+      val fallbackTitle = when (captureSourceType) {
+        "file" -> roomTitle ?: roomCode ?: "Offline Song"
+        "mic" -> "Live Microphone"
+        else -> if (!appLabel.isNullOrBlank()) "$appLabel Audio" else "Whole Device Audio"
+      }
+      val codecProfile = JamProtocol.getProfile(effectiveCodec)
+      val codecText = codecProfile.label.uppercase().replaceFirst(" ", " • ")
+      val volPct = (player.masterVolume * 100f).roundToInt().coerceIn(0, 140)
+      val participants = onlineListenerIds.size + 1
+      val artBmp = captureArtworkBitmap ?: if (captureSourceType == "system") snap?.artwork else null
+      floatingOverlay.showOrUpdate(
+        title = captureNowPlaying.ifBlank { fallbackTitle },
+        codecLabel = codecText,
+        participantCount = participants,
+        isPlaying = isPlayingOrUnmuted,
+        volumePct = volPct,
+        isDark = overlayDarkTheme,
+        artwork = artBmp,
+      )
+      return
+    }
+    if (role != "host" && roomCode != null) {
+      floatingOverlay.hide()
+      val isPlayingOrUnmuted = remoteStreamActive && player.isEnabled() && !player.muted
+      val parsed = splitTrackTitleAndArtist(remoteNowPlaying)
+      val fallbackRoom = roomTitle?.takeIf { it.isNotBlank() } ?: roomCode ?: "WaveJam Live"
+      val title = when {
+        !remoteStreamActive -> fallbackRoom
+        remoteSourceType == "mic" -> "Live Microphone"
+        parsed.first.isNotBlank() -> parsed.first
+        else -> "Live Device Audio"
+      }
+      val subtitle = when {
+        !remoteStreamActive -> "Waiting for host audio"
+        remoteSourceType == "mic" -> "Host Mic"
+        parsed.second.isNotBlank() -> parsed.second
+        remoteSourceType == "file" -> "Offline Song"
+        else -> fallbackRoom
+      }
+      val volPct = (player.volume * 100f).roundToInt().coerceIn(0, 150)
+      receiverIsland.showOrUpdate(
+        title = title,
+        subtitle = subtitle,
+        participantCount = roomMemberCount.coerceAtLeast(1),
+        isPlaying = isPlayingOrUnmuted,
+        streamActive = remoteStreamActive,
+        volumePct = volPct,
+        artwork = remoteArtworkBitmap,
+      )
+      return
+    }
+    floatingOverlay.hide()
+    receiverIsland.hide(reset = false)
   }
 
   fun connect(serverUrl: String) {
@@ -752,6 +868,13 @@ class WaveJamCoordinator(
     stopOfflineUdpTransport()
     resetP2pState()
     remoteStreamActive = false
+    remoteNowPlaying = ""
+    remoteSourceType = "none"
+    remoteArtworkData = ""
+    remoteArtworkBitmap = null
+    roomMemberCount = 1
+    floatingOverlay.hide()
+    receiverIsland.hide(reset = true)
     clockSync.stop()
     player.disable()
     stopCaptureService(keepRoomAlive = false)
@@ -1135,8 +1258,10 @@ class WaveJamCoordinator(
           val sc = room.optJSONObject("streamConfig")
           if (sc != null) {
             player.offlineSourceType = sc.optString("sourceType", "system")
+            remoteSourceType = player.offlineSourceType
             remoteStreamActive = sc.optBoolean("active", false)
             remoteNowPlaying = sc.optString("nowPlaying", "")
+            updateRemoteArtwork(sc.optString("artworkData", ""))
             lastConfigGeneration = sc.optInt("generation", -1)
           }
           val roomUdp = room.optInt("udpPort", remoteUdpPort)
@@ -1147,6 +1272,7 @@ class WaveJamCoordinator(
             startOfflineUdpTransport(roomUdp)
           }
           updateOnlinePeersFromRoom(room)
+          syncFloatingOverlay()
         }
         acquireRoomKeepAlive()
         if (!isCapturing && !player.isEnabled()) {
@@ -1178,11 +1304,18 @@ class WaveJamCoordinator(
           val sc = room.optJSONObject("streamConfig")
           if (sc != null) {
             player.offlineSourceType = sc.optString("sourceType", player.offlineSourceType)
+            remoteSourceType = player.offlineSourceType
+            val prevActive = remoteStreamActive
             remoteStreamActive = sc.optBoolean("active", remoteStreamActive)
             val np = sc.optString("nowPlaying", "")
+            val metaChanged = np != remoteNowPlaying || prevActive != remoteStreamActive
             if (np != remoteNowPlaying) {
               remoteNowPlaying = np
               refreshCaptureServiceMedia()
+            }
+            updateRemoteArtwork(sc.optString("artworkData", ""))
+            if (metaChanged && role != "host") {
+              syncFloatingOverlay()
             }
           }
           updateOnlinePeersFromRoom(room)
@@ -1194,7 +1327,13 @@ class WaveJamCoordinator(
         role = null
         remoteStreamActive = false
         remoteNowPlaying = ""
+        remoteSourceType = "none"
+        remoteArtworkData = ""
+        remoteArtworkBitmap = null
+        roomMemberCount = 1
         lastConfigGeneration = -1
+        floatingOverlay.hide()
+        receiverIsland.hide(reset = true)
         stopOfflineUdpTransport()
         resetP2pState()
         player.disable()
@@ -1209,7 +1348,13 @@ class WaveJamCoordinator(
         role = null
         remoteStreamActive = false
         remoteNowPlaying = ""
+        remoteSourceType = "none"
+        remoteArtworkData = ""
+        remoteArtworkBitmap = null
+        roomMemberCount = 1
         lastConfigGeneration = -1
+        floatingOverlay.hide()
+        receiverIsland.hide(reset = true)
         stopOfflineUdpTransport()
         resetP2pState()
         player.disable()
@@ -1238,9 +1383,11 @@ class WaveJamCoordinator(
         remoteStreamActive = true
         lastUdpRxWallMs = System.currentTimeMillis()
         val sc = msg.optJSONObject("streamConfig")
-        player.offlineSourceType = sc?.optString("sourceType") ?: msg.optString("sourceType", player.offlineSourceType)
+        remoteSourceType = sc?.optString("sourceType") ?: msg.optString("sourceType", player.offlineSourceType)
+        player.offlineSourceType = remoteSourceType
         val nextGen = sc?.optInt("generation", lastConfigGeneration) ?: msg.optInt("generation", lastConfigGeneration)
         val nextNp = sc?.optString("nowPlaying") ?: msg.optString("nowPlaying", remoteNowPlaying)
+        val nextArt = sc?.optString("artworkData") ?: msg.optString("artworkData", "")
         val cfgReason = msg.optString("reason", sc?.optString("reason", "") ?: "")
         val genChanged = !wasActive || nextGen != lastConfigGeneration
         lastConfigGeneration = nextGen
@@ -1248,6 +1395,8 @@ class WaveJamCoordinator(
           remoteNowPlaying = nextNp
           if (role != "host") refreshCaptureServiceMedia()
         }
+        updateRemoteArtwork(nextArt)
+        if (role != "host") syncFloatingOverlay()
         if (wasActive && genChanged && role != "host" && player.isEnabled()) {
           player.onStreamGenerationRestarted(clearCushion = !isOnlineMode)
         }
@@ -1301,10 +1450,13 @@ class WaveJamCoordinator(
       "host:stream-stop" -> {
         remoteStreamActive = false
         remoteNowPlaying = ""
+        remoteSourceType = "none"
+        updateRemoteArtwork("")
         lastConfigGeneration = -1
         if (role != "host") {
           player.resetBuffer()
           refreshCaptureServiceMedia()
+          syncFloatingOverlay()
         }
         emitEvent("wj:room", mapOf("json" to rawText))
       }
@@ -1713,10 +1865,19 @@ class WaveJamCoordinator(
           ))
           emitEvent("wj:media-action", mapOf("action" to "toggle-capture-mute", "muted" to nextMuted))
         } else if (role != "host" && roomCode != null) {
-          val nextMuted = !player.muted
-          player.muted = nextMuted
-          refreshCaptureServiceMedia()
-          emitEvent("wj:media-action", mapOf("action" to "toggle-receiver-mute", "muted" to nextMuted))
+          if (!player.isEnabled()) {
+            player.enable()
+            player.muted = false
+            refreshCaptureServiceMedia()
+            syncFloatingOverlay()
+            emitEvent("wj:media-action", mapOf("action" to "enable-receiver-audio", "muted" to false))
+          } else {
+            val nextMuted = !player.muted
+            player.muted = nextMuted
+            refreshCaptureServiceMedia()
+            syncFloatingOverlay()
+            emitEvent("wj:media-action", mapOf("action" to "toggle-receiver-mute", "muted" to nextMuted))
+          }
         }
       }
       WaveJamCaptureService.ACTION_PREV -> {

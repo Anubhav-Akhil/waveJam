@@ -158,6 +158,8 @@ class WaveJamPlayerEngine(
   private var smoothRR: Float = 1f
   private var smoothSub: Float = 0f
   private val dspTelemetryFloat = FloatArray(1024)
+  private val islandBars4 = FloatArray(4)
+  private var lastIslandLevelsMs: Long = 0L
 
   private var lastOutL = 0f
   private var lastOutR = 0f
@@ -831,7 +833,32 @@ class WaveJamPlayerEngine(
     if (coord != null && coord.partyController.isEnabled()) {
       coord.partyController.processFloat(signal, blockFrames, trackSampleRate, muted)
     }
-    if (coord != null && !coord.isUiForeground) return
+    if (coord != null && !coord.isUiForeground) {
+      if (coord.shouldFeedReceiverIslandLevels()) {
+        val nowIsland = System.currentTimeMillis()
+        if (nowIsland - lastIslandLevelsMs >= 55L) {
+          lastIslandLevelsMs = nowIsland
+          val stride = (blockFrames / 4).coerceAtLeast(1)
+          for (b in 0 until 4) {
+            var peakBand = 0f
+            val base = min(blockFrames - 1, b * stride)
+            val end = min(blockFrames, base + stride)
+            var prev = signal[base]
+            for (k in base until end) {
+              val v = signal[k]
+              val diff = abs(v - prev)
+              prev = v
+              val blend = if (b == 0) abs(v) * 1.45f else (abs(v) * 0.55f + diff * (0.85f + b * 0.25f))
+              if (blend > peakBand) peakBand = blend
+            }
+            val tgt = if (muted) 0f else min(1f, peakBand * 1.55f)
+            islandBars4[b] = islandBars4[b] * 0.35f + tgt * 0.65f
+          }
+          coord.onReceiverIslandLevels(islandBars4)
+        }
+      }
+      return
+    }
     val nowWall = System.currentTimeMillis()
     if (nowWall - lastLevelsReportMs >= 75L) {
       lastLevelsReportMs = nowWall

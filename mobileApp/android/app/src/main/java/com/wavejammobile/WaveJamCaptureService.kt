@@ -348,6 +348,7 @@ class WaveJamCaptureService : Service() {
       isReceiver -> {
         val np = coord?.remoteNowPlaying?.trim().orEmpty()
         val roomLabel = coord?.roomTitle?.takeIf { it.isNotBlank() } ?: "waveJam Room"
+        art = coord?.remoteArtworkBitmap
         if (np.isNotBlank()) {
           val parsed = splitTitleAndArtist(np, roomLabel)
           title = parsed.first

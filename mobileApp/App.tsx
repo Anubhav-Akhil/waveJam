@@ -1442,10 +1442,19 @@ function WaveJamApp({
         } else if (act === 'toggle-capture-mute') {
           const mutedFlag = Boolean(p?.muted);
           setCaptureMuted(mutedFlag);
+        } else if (act === 'enable-receiver-audio') {
+          setAudioUnlocked(true);
+          setPlayerMuted(false);
         } else if (act === 'toggle-receiver-mute') {
           setPlayerMuted(Boolean(p?.muted));
         } else if (act === 'resync') {
           showStatusEvent('resyncing');
+        }
+      }),
+      WaveJamNative.addListener('wj:receiver-volume', (p) => {
+        const nextVol = Number(p?.volume);
+        if (Number.isFinite(nextVol)) {
+          setVol(Math.max(0, Math.min(2.5, nextVol)));
         }
       }),
       WaveJamNative.addListener('wj:telemetry', (p) => {
@@ -2352,6 +2361,63 @@ function WaveJamApp({
       showToast(err?.message || 'Failed to start microphone capture.');
     }
   };
+
+  const handleToggleFloatingOverlay = () => {
+    if (!canDrawOverlay) {
+      WaveJamNative.openOverlaySettings();
+      return;
+    }
+    const next = !floatingOverlayEnabled;
+    setFloatingOverlayEnabled(next);
+    WaveJamNative.setPref('wavejam_floating_overlay', next ? '1' : '0');
+    WaveJamNative.setFloatingOverlayEnabled(next);
+  };
+
+  const renderFloatingOverlayStrip = (opts: {
+    testID: string;
+    title: string;
+    activeSub: string;
+    offSub: string;
+    permSub: string;
+    icon: React.ReactNode;
+    marginTop?: number;
+  }) => (
+    <Pressable
+      testID={opts.testID}
+      style={[styles.mediaListenerStrip, opts.marginTop ? { marginTop: opts.marginTop } : null]}
+      onPress={handleToggleFloatingOverlay}
+    >
+      <View style={styles.mediaListenerIconCircle}>{opts.icon}</View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={styles.mediaListenerTitle} numberOfLines={1}>
+          {opts.title}
+        </Text>
+        <Text style={styles.mutedXs} numberOfLines={2}>
+          {canDrawOverlay
+            ? floatingOverlayEnabled
+              ? opts.activeSub
+              : opts.offSub
+            : opts.permSub}
+        </Text>
+      </View>
+      <View
+        style={[
+          styles.chipBtn,
+          canDrawOverlay && floatingOverlayEnabled && styles.chipBtnActive,
+          { marginRight: 0, flexShrink: 0 },
+        ]}
+      >
+        <Text
+          style={[
+            styles.chipText,
+            canDrawOverlay && floatingOverlayEnabled && styles.chipTextActive,
+          ]}
+        >
+          {!canDrawOverlay ? 'Allow' : floatingOverlayEnabled ? 'ON' : 'OFF'}
+        </Text>
+      </View>
+    </Pressable>
+  );
 
   const togglePlayPause = () => {
     if (!audioUnlocked) {
@@ -4044,52 +4110,14 @@ function WaveJamApp({
                   </Pressable>
                 )}
 
-                <Pressable
-                  testID="floating-overlay-toggle"
-                  style={styles.mediaListenerStrip}
-                  onPress={() => {
-                    if (!canDrawOverlay) {
-                      WaveJamNative.openOverlaySettings();
-                      return;
-                    }
-                    const next = !floatingOverlayEnabled;
-                    setFloatingOverlayEnabled(next);
-                    WaveJamNative.setPref('wavejam_floating_overlay', next ? '1' : '0');
-                    WaveJamNative.setFloatingOverlayEnabled(next);
-                  }}
-                >
-                  <View style={styles.mediaListenerIconCircle}>
-                    <PhoneAudioIcon size={16} color={theme.onInk} />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.mediaListenerTitle} numberOfLines={1}>
-                      Floating Mini Controller
-                    </Text>
-                    <Text style={styles.mutedXs} numberOfLines={2}>
-                      {canDrawOverlay
-                        ? floatingOverlayEnabled
-                          ? 'Active • Floats controls over JioSaavn or YT Music while hosting'
-                          : 'Off • Float live Mute, Song & Listener controls over other apps'
-                        : 'Grant Display Over Other Apps to float host controls over JioSaavn / YT Music'}
-                    </Text>
-                  </View>
-                  <View
-                    style={[
-                      styles.chipBtn,
-                      canDrawOverlay && floatingOverlayEnabled && styles.chipBtnActive,
-                      { marginRight: 0, flexShrink: 0 },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        canDrawOverlay && floatingOverlayEnabled && styles.chipTextActive,
-                      ]}
-                    >
-                      {!canDrawOverlay ? 'Allow' : floatingOverlayEnabled ? 'ON' : 'OFF'}
-                    </Text>
-                  </View>
-                </Pressable>
+                {renderFloatingOverlayStrip({
+                  testID: 'floating-overlay-toggle',
+                  title: 'Floating Mini Controller',
+                  activeSub: 'Active • Floats controls over JioSaavn or YT Music while hosting',
+                  offSub: 'Off • Float live Mute, Song & Listener controls over other apps',
+                  permSub: 'Grant Display Over Other Apps to float host controls over JioSaavn / YT Music',
+                  icon: <PhoneAudioIcon size={16} color={theme.onInk} />,
+                })}
 
                 {showOfflineSongPlayer && (
                   <View style={styles.playerCard}>
@@ -4531,6 +4559,16 @@ function WaveJamApp({
                     </View>
                   </View>
                 )}
+
+                {renderFloatingOverlayStrip({
+                  testID: 'receiver-floating-island-toggle',
+                  title: 'Dynamic Island Mini Player',
+                  activeSub: 'Active • Floats compact Dynamic Island over other apps while listening',
+                  offSub: 'Off • Float live Song, Pause & Volume Island when app is minimized',
+                  permSub: 'Grant Display Over Other Apps to float the Dynamic Island over other apps',
+                  icon: <MusicNoteIcon size={16} color={theme.onInk} />,
+                  marginTop: 10,
+                })}
               </View>
             )}
 

@@ -2875,3 +2875,139 @@ it('permanently removes Opus from CODEC_OPTIONS and native files, and wires Onli
     });
   }
 });
+
+test('Receiver Dynamic Island overlay toggles in Sound & Sync and syncs volume, play/pause, artwork, and native files', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const prevAvailable = WaveJamNative.isAvailable;
+  const listeners: Record<string, (p: any) => void> = {};
+  const origAddListener = WaveJamNative.addListener;
+  const origConnect = WaveJamNative.connect;
+  const origGetPref = WaveJamNative.getPref;
+  const origSetPref = WaveJamNative.setPref;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const origCanOverlay = WaveJamNative.canDrawFloatingOverlay;
+  const origSetOverlay = WaveJamNative.setFloatingOverlayEnabled;
+  const origEnableRecv = WaveJamNative.enableReceiverAudio;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.addListener = jest.fn((event, cb) => {
+    listeners[event] = cb;
+    return { remove: () => {} };
+  });
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getPref = jest.fn().mockResolvedValue(null);
+  WaveJamNative.setPref = jest.fn();
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 101,
+    versionName: '1.0.101',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.canDrawFloatingOverlay = jest.fn().mockResolvedValue(true);
+  WaveJamNative.setFloatingOverlayEnabled = jest.fn();
+  WaveJamNative.enableReceiverAudio = jest.fn();
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:hello']?.({ clientId: 'recv-1' });
+      listeners['wj:room']?.({
+        json: JSON.stringify({
+          type: 'room:joined',
+          role: 'listener',
+          room: {
+            code: 'ISL12',
+            title: 'Car Jam',
+            hostId: 'host-1',
+            targetLatencyMs: 480,
+            masterVolume: 1,
+            streamConfig: {
+              active: true,
+              generation: 1,
+              codec: 'adpcm',
+              sampleRate: 48000,
+              channels: 2,
+              sourceType: 'system',
+              nowPlaying: 'Sprint — Navaan Sandhu',
+              artworkData: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+            },
+            members: [
+              { id: 'host-1', name: 'Host', role: 'host', deviceType: 'android', spatialMode: 'stereo' },
+              { id: 'recv-1', name: 'Listener', role: 'listener', deviceType: 'android', spatialMode: 'stereo' },
+            ],
+          },
+        }),
+      });
+    });
+
+    const toggle = tree!.root.findByProps({ testID: 'receiver-floating-island-toggle' });
+    expect(toggle).toBeDefined();
+    expect(toggle.findAll((n) => n.props?.children === 'OFF').length).toBeGreaterThanOrEqual(1);
+
+    await ReactTestRenderer.act(async () => {
+      toggle.props.onPress();
+    });
+    expect(WaveJamNative.setPref).toHaveBeenCalledWith('wavejam_floating_overlay', '1');
+    expect(WaveJamNative.setFloatingOverlayEnabled).toHaveBeenCalledWith(true);
+    expect(
+      tree!.root
+        .findByProps({ testID: 'receiver-floating-island-toggle' })
+        .findAll((n) => n.props?.children === 'ON').length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Enabling audio & adjusting receiver volume from the Dynamic Island syncs React Native state cleanly
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:media-action']?.({ action: 'enable-receiver-audio', muted: false });
+      listeners['wj:receiver-volume']?.({ volume: 0.85 });
+    });
+    expect(
+      tree!.root.findAll(
+        (n) => Array.isArray(n.props?.children) && n.props.children.join('') === '85%',
+      ).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    const rootDir = fs.existsSync(path.resolve('android/app/src/main/java/com/wavejammobile'))
+      ? path.resolve('.')
+      : path.resolve('mobileApp');
+    const androidDir = path.join(rootDir, 'android/app/src/main/java/com/wavejammobile');
+    const islandKt = fs.readFileSync(path.join(androidDir, 'WaveJamReceiverIsland.kt'), 'utf8');
+    const coordKt = fs.readFileSync(path.join(androidDir, 'WaveJamCoordinator.kt'), 'utf8');
+    const engineKt = fs.readFileSync(path.join(androidDir, 'WaveJamPlayerEngine.kt'), 'utf8');
+    const moduleKt = fs.readFileSync(path.join(androidDir, 'WaveJamModule.kt'), 'utf8');
+
+    expect(islandKt).toContain('class WaveJamReceiverIsland');
+    expect(islandKt).toContain('#FF9F38');
+    expect(islandKt).toContain('150f');
+    expect(islandKt).toContain('Minimize receiver island');
+    expect(islandKt).toContain('Close receiver island');
+    expect(coordKt).toContain('private val receiverIsland by lazy { WaveJamReceiverIsland(appContext) }');
+    expect(coordKt).toContain('fun setReceiverVolumeFromOverlay');
+    expect(coordKt).toContain('fun shouldFeedReceiverIslandLevels');
+    expect(coordKt).toContain('remoteArtworkBitmap');
+    expect(engineKt).toContain('coord.shouldFeedReceiverIslandLevels()');
+    expect(moduleKt).toContain('coordinator.syncFloatingOverlay()');
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.setPref = origSetPref;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
+    WaveJamNative.canDrawFloatingOverlay = origCanOverlay;
+    WaveJamNative.setFloatingOverlayEnabled = origSetOverlay;
+    WaveJamNative.enableReceiverAudio = origEnableRecv;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});

@@ -526,6 +526,7 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   fun enableReceiverAudio() {
     coordinator.player.enable()
     coordinator.refreshCaptureServiceMedia()
+    coordinator.syncFloatingOverlay()
   }
 
   @ReactMethod
@@ -535,6 +536,7 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
       coordinator.partyController.silence()
     }
     coordinator.refreshCaptureServiceMedia()
+    coordinator.syncFloatingOverlay()
   }
 
   @ReactMethod
@@ -544,6 +546,7 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
       coordinator.partyController.silence()
     }
     coordinator.refreshCaptureServiceMedia()
+    coordinator.syncFloatingOverlay()
   }
 
   @ReactMethod
@@ -650,6 +653,7 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   @ReactMethod
   fun setReceiverVolume(vol: Double) {
     coordinator.player.volume = vol.toFloat().coerceIn(0f, 2.5f)
+    coordinator.syncFloatingOverlay()
   }
 
   @ReactMethod
