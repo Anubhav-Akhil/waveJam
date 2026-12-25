@@ -246,9 +246,9 @@
             <button class="arvo-filter-pill preset-codec-pill" data-codec="adpcm-ultra" type="button">Ultra-Slow 77k Mono</button>
             <button class="arvo-filter-pill preset-codec-pill" data-codec="pcm16" type="button">Hi-Fi PCM 1.5M</button>
             <button class="arvo-filter-pill preset-lat-pill" data-latency="80" type="button">80ms Tight Sync</button>
-            <button class="arvo-filter-pill preset-lat-pill" data-latency="260" type="button">260ms Fast Online</button>
-            <button class="arvo-filter-pill active preset-lat-pill" data-latency="360" type="button">360ms Online / 4G-5G</button>
-            <button class="arvo-filter-pill preset-lat-pill" data-latency="400" type="button">400ms High-Jitter</button>
+            <button class="arvo-filter-pill preset-lat-pill" data-latency="260" type="button">260ms Fast Wi-Fi</button>
+            <button class="arvo-filter-pill preset-lat-pill" data-latency="360" type="button">360ms Balanced Online</button>
+            <button class="arvo-filter-pill active preset-lat-pill" data-latency="480" type="button">480ms Online / 4G-5G</button>
             <button class="arvo-filter-pill preset-lat-pill" data-latency="700" type="button">700ms Slow Internet</button>
           </div>
         </div>
@@ -303,8 +303,9 @@
                     <option value="80">80ms (Tight Sync Wi-Fi)</option>
                     <option value="120">120ms (Balanced Wi-Fi)</option>
                     <option value="260">260ms (Fast Online Wi-Fi)</option>
-                    <option value="360" selected>360ms (Online / Mobile Data)</option>
+                    <option value="360">360ms (Balanced Online)</option>
                     <option value="400">400ms (High-Jitter Online)</option>
+                    <option value="480" selected>480ms (Online / Mobile Data)</option>
                     <option value="700">700ms (Very Slow Internet)</option>
                   </select>
                 </label>
@@ -961,6 +962,6 @@
   </div>
 
   <div id="globalReactionOverlay" class="global-reaction-overlay" aria-hidden="true"></div>
-  <script type="module" src="/js/app.js?v=42"></script>
+  <script type="module" src="/js/app.js?v=43"></script>
 </body>
 </html>

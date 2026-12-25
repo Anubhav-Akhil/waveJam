@@ -173,7 +173,7 @@ export class WaveJamRtcPeer {
         (entry?.dc && entry.dc.readyState === 'open') ||
         (entry?.fastDc && entry.fastDc.readyState === 'open');
       const heartbeatOk =
-        entry?.lastP2pHeartbeatWallMs > 0 && now - entry.lastP2pHeartbeatWallMs <= 8000;
+        entry?.lastP2pHeartbeatWallMs > 0 && now - entry.lastP2pHeartbeatWallMs <= 3500;
       if (!hasAudioDc || !entry.iceHealthy || !heartbeatOk) {
         return true;
       }

@@ -749,7 +749,7 @@ class WaveJamCaptureService : Service() {
       var lastObstacleResetMonoMs = 0.0
       var consecutiveFastBurstReads = 0
       var totalCapturedChunks = 0
-      val fastBurstThreshold = if (isOfflineSystem) 28 else 22
+      val fastBurstThreshold = if (isOfflineSystem) 28 else 55
 
       fun isCallAudioMode(m: Int): Boolean {
         return m == AudioManager.MODE_RINGTONE ||
@@ -883,7 +883,7 @@ class WaveJamCaptureService : Service() {
         val monoNowMs = readDoneMonoMs
         val clockNowMs = monoNowMs + c.clockSync.offsetMs
         val chunkDurMs = (framesRead * 1000.0) / sampleRate
-        val measuredStartMs = if (isOfflineSystem) {
+        val measuredStartMs = if (sourceType == "system") {
           clockNowMs - chunkDurMs
         } else {
           val hasRecTs = try {

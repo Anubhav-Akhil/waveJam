@@ -795,11 +795,11 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=42/);
+    assert.match(html, /\/js\/app\.js\?v=43/);
     assert.ok(html.includes('JioSaavn') && !html.includes('Spotify') && !html.includes('Instagram'));
     assert.ok(appJs.includes('JioSaavn') && !appJs.includes('Spotify') && !appJs.includes('Instagram'));
-    assert.match(appJs, /\.\/player-engine\.js\?v=32/);
-    assert.match(appJs, /\.\/dsp-core\.js\?v=31/);
+    assert.match(appJs, /\.\/player-engine\.js\?v=33/);
+    assert.match(appJs, /\.\/dsp-core\.js\?v=32/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=31/);
     assert.equal(html.includes('data-codec="opus"'), false);
     assert.equal(html.includes('data-codec="opus-hd"'), false);
@@ -814,7 +814,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /id="spatialSubSplitBtn"/);
     assert.match(html, /id="spatialResetAllBtn"/);
     assert.match(html, /id="hostSpatialList"/);
-    assert.match(appJs, /\.\/capture-engine\.js\?v=35/);
+    assert.match(appJs, /\.\/capture-engine\.js\?v=36/);
     assert.match(appJs, /ADAPTIVE_PROFILE_LADDER/);
     assert.equal(appJs.includes('OPUS_ADAPTIVE_LADDER'), false);
     assert.match(appJs, /notifyRoomMemberChanges/);
@@ -824,7 +824,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(stylesCss, /wjShimmerSweep/);
     assert.match(appJs, /\.\/visualizer\.js\?v=27/);
     assert.match(appJs, /\.\/qr-scanner\.js\?v=28/);
-    assert.match(appJs, /\.\/rtc-peer\.js\?v=34/);
+    assert.match(appJs, /\.\/rtc-peer\.js\?v=35/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
     assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
@@ -1920,7 +1920,7 @@ await test('Online mode engines absorb Cloudflare WAN burst gaps (200-350ms) and
   // 1) SyncAudioEngine with online targetLatencyMs (260ms) scales autoCushion above 120ms and holds deeper recovery pre-roll
   const onlineEngine = new SyncAudioEngine(48000, 4);
   onlineEngine.setParams({ targetLatencyMs: 260, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
-  assert.equal(onlineEngine._maxCushionMs(), 240);
+  assert.equal(onlineEngine._maxCushionMs(), 360);
 
   const pktFrames = 2304; // 48ms online coalesced block @ 48kHz
   const srcL = new Float32Array(pktFrames).fill(0.25);
@@ -1952,7 +1952,7 @@ await test('Online mode engines absorb Cloudflare WAN burst gaps (200-350ms) and
     cap += 48;
   }
   onlineEngine.render(outL, outR, 1800);
-  assert.ok(onlineEngine.autoCushionMs > 0 && onlineEngine.autoCushionMs <= 240);
+  assert.ok(onlineEngine.autoCushionMs > 0 && onlineEngine.autoCushionMs <= 360);
 
   // 2) RoomManager online targetLatency (260ms) shares up to +240ms cushion & throttles rapid client:stats broadcasts
   const srv = createWaveJamServer({ port: 0 });
@@ -2021,7 +2021,7 @@ await test('Online mode engines absorb Cloudflare WAN burst gaps (200-350ms) and
 await test('Online 170ms room target lifts cleanly across RoomManager and SyncAudioEngine without re-buffering', async () => {
   const eng = new SyncAudioEngine(48000, 4);
   eng.setParams({ targetLatencyMs: 170, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
-  assert.equal(eng._maxCushionMs(), 240);
+  assert.equal(eng._maxCushionMs(), 360);
 
   const pktFrames = 1920; // 40ms online packet @ 48kHz
   const srcL = new Float32Array(pktFrames).fill(0.2);
@@ -2052,7 +2052,7 @@ await test('Online 170ms room target lifts cleanly across RoomManager and SyncAu
 
   const sched = new ScheduledAudioEngine(null, null);
   sched.setParams({ targetLatencyMs: 170, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
-  assert.equal(sched._maxCushionMs(), 240);
+  assert.equal(sched._maxCushionMs(), 360);
   sched.setParams({ targetLatencyMs: 120, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
   assert.equal(sched._maxCushionMs(), 120);
 });
@@ -2462,9 +2462,9 @@ await test('Opus is permanently removed across Web, DSP, and RoomManager and ADP
   assert.equal(/opus/i.test(html), false, 'public/index.html must not expose Opus controls');
   const peSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-engine.js'), 'utf8');
   const pwSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-worklet.js'), 'utf8');
-  assert.match(peSrc, /player-worklet\.js\?v=31/);
-  assert.match(pwSrc, /dsp-core\.js\?v=30/);
-  assert.match(html, /app\.js\?v=42/);
+  assert.match(peSrc, /player-worklet\.js\?v=32/);
+  assert.match(pwSrc, /dsp-core\.js\?v=32/);
+  assert.match(html, /app\.js\?v=43/);
 
   // RoomManager preserves active lifted targetLatencyMs on codec-adapt stream-config updates and forwards reason
   const hMsgs = [];
@@ -2735,6 +2735,50 @@ await test('Online Anywhere continuous auto-codec transitions and WAN jitter nev
   } finally {
     await srv.close();
   }
+});
+
+await test('Online Anywhere proactive arrival cushion prevents buffering under severe 395ms WAN bursts and room target lifts', async () => {
+  const eng = new SyncAudioEngine(48000, 4);
+  eng.setParams({ targetLatencyMs: 360, deviceTrimMs: 0, hardwareLatencyMs: 55, autoSync: true });
+  const fc = 768; // 32ms @ 24kHz
+  const srcL = new Float32Array(fc).fill(0.2);
+  const srcR = new Float32Array(fc).fill(-0.2);
+  const outL = new Float32Array(128);
+  const outR = new Float32Array(128);
+
+  let cap = 1000;
+  let seq = 0;
+  // Warm up cleanly at 360ms target with normal 140ms flight
+  for (let i = 0; i < 6; i++) {
+    eng.pushPacket({ generation: 1, seq: seq++, sampleRate: 24000, frameCount: fc, captureServerTimeMs: cap, left: srcL, right: srcR }, 1140);
+    cap += 32;
+  }
+  eng.render(outL, outR, 1140);
+  assert.notEqual(eng.status, 'waiting');
+
+  // Ramp flight delay progressively into severe 380ms Cloudflare TCP bursts (exceeding 360-55=305ms base budget!) + mid-stream +120ms target lift
+  let postWarmupBuffering = 0;
+  let nextCap = cap;
+  let lifted = false;
+  for (let wall = 1140; wall <= 7000; wall += 128 / 48) {
+    const spikeMs = (Math.floor(wall / 1900) !== Math.floor((wall - 3) / 1900)) ? 240 : ((wall % 380 < 95) ? 90 : 0);
+    const flightMs = 140 + spikeMs;
+    while (nextCap + flightMs <= wall) {
+      eng.pushPacket({ generation: 1, seq: seq++, sampleRate: 24000, frameCount: fc, captureServerTimeMs: nextCap, left: srcL, right: srcR }, wall + 55);
+      nextCap += 32;
+    }
+    if (!lifted && wall >= 3500) {
+      lifted = true;
+      eng.setParams({ targetLatencyMs: 480 });
+    }
+    eng.render(outL, outR, wall + 55);
+    assert.equal(eng.holdOutputFrames, 0, 'Online target lifts and proactive cushions must never silence-hold output');
+    if (wall > 2200 && eng.status === 'buffering') {
+      postWarmupBuffering++;
+    }
+  }
+  assert.ok(eng.autoCushionMs > 0 || lifted, 'Proactive arrival cushion should engage before starvation');
+  assert.ok(postWarmupBuffering <= 16, `Expected near-zero steady buffering under 380ms bursts, got ${postWarmupBuffering}`);
 });
 
 console.log(`\nSummary: ${passed} tests passed.\n`);

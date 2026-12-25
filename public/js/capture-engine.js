@@ -3,7 +3,7 @@ import {
   downsampleAudioFrames,
   encodeAudioPacket,
   getStreamProfile,
-} from './dsp-core.js?v=30';
+} from './dsp-core.js?v=32';
 
 /**
  * Captures system audio, browser tab audio, local audio files, mic/line-in,
@@ -509,7 +509,7 @@ export class AudioCaptureEngine {
       this.captureOriginServerMs + (this.captureSampleCount / this.sampleRate) * 1000;
     const driftMs = measuredStartMs - expectedStartMs;
 
-    if (Math.abs(driftMs) > 120) {
+    if (Math.abs(driftMs) > 220) {
       this.captureOriginServerMs =
         measuredStartMs - (this.captureSampleCount / this.sampleRate) * 1000;
     } else {

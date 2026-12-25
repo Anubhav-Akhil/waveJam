@@ -270,7 +270,7 @@ function WaveJamApp({
   const [hostRoomTitle, setHostRoomTitle] = useState('');
   const [hostCustomCode, setHostCustomCode] = useState('');
   const [hostCodec, setHostCodec] = useState('auto');
-  const [hostLatency, setHostLatency] = useState(360);
+  const [hostLatency, setHostLatency] = useState(480);
 
   const [joinCode, setJoinCode] = useState('');
   const [listenerName, setListenerName] = useState('');
@@ -326,7 +326,7 @@ function WaveJamApp({
   });
   const lastCaptureNoticeRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   const [inputGain, setInputGain] = useState(0.5);
-  const [roomLatency, setRoomLatency] = useState(260);
+  const [roomLatency, setRoomLatency] = useState(480);
   const [masterVol, setMasterVol] = useState(1.0);
   const lastNonZeroMaster = useRef(1.0);
 
@@ -1138,7 +1138,7 @@ function WaveJamApp({
               setRoom(msg.room);
               setRoomDeckTab('studio');
               setUnreadVibes(false);
-              setRoomLatency(msg.room.targetLatencyMs ?? (msg.room.offline || netModeRef.current === 'offline' ? 0 : 120));
+              setRoomLatency(msg.room.targetLatencyMs ?? (msg.room.offline || netModeRef.current === 'offline' ? 0 : 480));
               setMasterVol(msg.room.masterVolume ?? 1.0);
               prevMasterVolRef.current = msg.room.masterVolume ?? 1.0;
               if (typeof msg.room.autoSync === 'boolean') {
@@ -1240,7 +1240,7 @@ function WaveJamApp({
                 : prev
             );
           } else if (msg.type === 'room:target-latency') {
-            setRoomLatency(msg.targetLatencyMs ?? (netModeRef.current === 'offline' ? 0 : 120));
+            setRoomLatency(msg.targetLatencyMs ?? (netModeRef.current === 'offline' ? 0 : 480));
           } else if (msg.type === 'room:master-volume') {
             const nextMv = msg.masterVolume ?? 1.0;
             if (prevMasterVolRef.current > 0 && nextMv === 0) {
@@ -1753,7 +1753,7 @@ function WaveJamApp({
     setPartyConfig(offParty);
     setPartyDropdownOpen(false);
     WaveJamNative.setPartyConfig(offParty);
-    const defaultLat = netModeRef.current === 'offline' ? 0 : 260;
+    const defaultLat = netModeRef.current === 'offline' ? 0 : 480;
     setHostLatency(defaultLat);
     setRoomLatency(defaultLat);
     setTelemetry({
@@ -1841,7 +1841,7 @@ function WaveJamApp({
       WaveJamNative.stopOfflineServer();
       WaveJamNative.disconnect();
       setHostCodec('auto');
-      setHostLatency(360);
+      setHostLatency(480);
       WaveJamNative.connect(serverUrl);
     }
   };
@@ -1912,7 +1912,7 @@ function WaveJamApp({
     WaveJamNative.connect(clean);
     setShowServerConfig(false);
     setNetMode('online');
-    setHostLatency(260);
+    setHostLatency(480);
     setHostCodec('auto');
   };
 

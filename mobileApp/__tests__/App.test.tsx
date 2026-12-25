@@ -860,7 +860,7 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(coordinatorSrc).toContain('tcpNoDelay = true');
   expect(coordinatorSrc).toContain('val candidates = if (v4.isNotEmpty()) v4.take(4) else v6.take(4)');
   expect(coordinatorSrc).toContain('!isOnlineMode -> 48 * 1024L');
-  expect(coordinatorSrc).toContain('else -> 64 * 1024L');
+  expect(coordinatorSrc).toContain('else -> 128 * 1024L');
   expect(coordinatorSrc).toContain('player.updateTargetLatency(targetLatencyMs.toDouble())');
   expect(coordinatorSrc).toContain('p2pClockSync.sampleCount() >= 4');
   expect(coordinatorSrc).toContain('msg.put("cushionMs", player.latestAutoCushionMs)');
@@ -869,14 +869,13 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(coordinatorSrc).toContain('msg.put("p2pActive", isOnlineMode && p2pActive)');
   expect(coordinatorSrc).toContain('player.requestManualResync()');
   expect(clockSrc).toContain('backgroundIdleMode');
-  expect(playerSrc).toContain('remAfterSkipMs < min(36.0, minResumeMs * 0.72)');
+  expect(playerSrc).toContain('remAfterSkipMs < min(48.0, minResumeMs * 0.55)');
   expect(playerSrc).toContain('fun updateTargetLatency');
   expect(playerSrc).toContain('fun requestManualResync()');
-  expect(playerSrc).toContain('p2pTransportActive -> 90.0');
-  expect(playerSrc).toContain('else -> 160.0');
+  expect(playerSrc).toContain('else -> 360.0');
   expect(playerSrc).toContain('crossfadeBlend = true');
   expect(coordinatorSrc).toContain('onlineListenerIds.size <= 1');
-  expect(playerSrc).toContain('!isOfflineDirect -> 65.0');
+  expect(playerSrc).toContain('!isOfflineDirect -> 320.0');
   expect(playerSrc).toContain('smoothedOnlineHwDelayMs');
   expect(playerSrc).toContain('if (doAudit && isOfflineDirect && autoCushionMs > trimFloor');
   expect(aaudioSrc).toContain('actualRate / 55');
@@ -929,7 +928,7 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(rtcMgrSrc).toContain('"wjq"');
   expect(captureSrc).toContain('dispatchEncodedAudio');
   expect(captureSrc).toContain('profile.codecId == JamProtocol.CODEC_PCM16) 240');
-  expect(coordinatorSrc).toContain('isPcm16 -> 12 * 1024L');
+  expect(coordinatorSrc).toContain('isPcm16 -> 64 * 1024L');
 });
 
 test('3D pill notifications automatically animate out backwards when not dismissed manually', async () => {
@@ -2835,8 +2834,8 @@ it('permanently removes Opus from CODEC_OPTIONS and native files, and wires Onli
     expect(captureKt).not.toContain('WaveJamOpusEncoder');
     expect(engineKt).not.toContain('opusDecoder');
     expect(engineKt).toContain('onlineMinWanMargin');
-    expect(engineKt).toContain('minResumeMs + 12.0');
-    expect(engineKt).toContain('14000L');
+    expect(engineKt).toContain('minResumeMs + 32.0');
+    expect(engineKt).toContain('25000L');
     const rtcKt = fs.readFileSync(path.join(androidDir, 'WaveJamRtcManager.kt'), 'utf8');
     expect(engineKt).toContain('fun recoverAfterObstacle');
     expect(engineKt).toContain('AudioDeviceCallback');
@@ -2844,7 +2843,7 @@ it('permanently removes Opus from CODEC_OPTIONS and native files, and wires Onli
     expect(engineKt).not.toContain('highHalThresh');
     expect(engineKt).toContain('loopGapMs > 450.0');
     expect(captureKt).toContain('onHostObstacleRecovered()');
-    expect(captureKt).toContain('val fastBurstThreshold = if (isOfflineSystem) 28 else 22');
+    expect(captureKt).toContain('val fastBurstThreshold = if (isOfflineSystem) 28 else 55');
     expect(coordKt).toContain('fun onHostObstacleRecovered(');
     expect(coordKt).not.toContain('fallbackFromUnsupportedOpus');
     expect(rtcKt).toContain('val preferFast = isPcm16');
@@ -2853,8 +2852,9 @@ it('permanently removes Opus from CODEC_OPTIONS and native files, and wires Onli
     expect(rtcKt).toContain('lastP2pHeartbeatWallMs');
     expect(engineKt).toContain('lastOnlineBumpAtMs');
     expect(engineKt).toContain('continuousGenChange');
-    expect(engineKt).toContain('!isOfflineDirect -> if (autoSyncEnabled) 55.0 else 68.0');
-    expect(coordKt).toContain('cfgReason != "adapt"');
+    expect(engineKt).toContain('!isOfflineDirect -> if (autoSyncEnabled) 140.0 else 155.0');
+    expect(coordKt).toContain('clearCushion = !isOnlineMode');
+    expect(coordKt).toContain('onlineWsFallbackListenerIds');
     expect(coordKt).toContain('p2pSuppressedUntilWallMs');
     const appTsx = fs.readFileSync(path.join(rootDir, 'App.tsx'), 'utf8');
     expect(appTsx).toContain('JioSaavn');

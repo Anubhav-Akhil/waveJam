@@ -448,6 +448,8 @@ export class SyncAudioEngine {
     this.autoCushionMs = 0;
     this.lateStreaks = 0;
     this.lastUnderrunAtSampleMs = -10000;
+    this.lastLowMarginAtSampleMs = -10000;
+    this.lastProactiveBumpAtSampleMs = -10000;
     this.engineSampleMs = 0;
     this.lastOutL = 0;
     this.lastOutR = 0;
@@ -455,7 +457,7 @@ export class SyncAudioEngine {
   }
 
   _maxCushionMs() {
-    return this.targetLatencyMs >= 150 ? 240 : 120;
+    return this.targetLatencyMs >= 150 ? 360 : 120;
   }
 
   _bumpCushion(deltaMs) {
@@ -781,19 +783,22 @@ export class SyncAudioEngine {
     let queuedFrames = this.writePos - this.readPos;
     this.bufferedMs = Math.max(0, (queuedFrames / this.sourceSampleRate) * 1000);
 
-    // Keep post-underrun recovery brisk so transient WAN/P2P jitter never causes prolonged silence blackouts
+    // Keep post-underrun recovery deep enough on Online WAN links so bursts do not starve immediately
     const isOnlineLatency = this.targetLatencyMs >= 150;
     const resumeMs = isOnlineLatency
-      ? Math.min(0.115, Math.max(0.068, this.targetLatencyMs * 0.00028) + this.autoCushionMs * 0.00022)
+      ? Math.min(0.145, Math.max(0.088, this.targetLatencyMs * 0.00024) + this.autoCushionMs * 0.00018)
       : Math.min(0.034, 0.022 + this.autoCushionMs * 0.0001);
     const resumeFrames = Math.max(4, Math.round(resumeMs * this.sourceSampleRate));
     if (queuedFrames <= 2 || (this.underrunHysteresis && queuedFrames < resumeFrames)) {
       this._fillDecayingSilence(outL, outR, 0);
       if (!this.underrunHysteresis) {
-        // Keep underrun cushion bumps minimal and bounded so browsers stay close to room target
         const sinceLastMs = this.engineSampleMs - this.lastUnderrunAtSampleMs;
-        this._bumpCushion(sinceLastMs <= 3000 ? 12 : 8);
+        const stepBump = isOnlineLatency
+          ? (sinceLastMs <= 4000 ? 48 : 32)
+          : (sinceLastMs <= 3000 ? 12 : 8);
+        this._bumpCushion(stepBump);
         this.lastUnderrunAtSampleMs = this.engineSampleMs;
+        this.lastLowMarginAtSampleMs = this.engineSampleMs;
       }
       this.status = 'buffering';
       this.underrunHysteresis = true;
@@ -804,10 +809,13 @@ export class SyncAudioEngine {
     if (this.underrunHysteresis) {
       // Ensure writePosServerMs leads nowServerMs before unmuting so snap doesn't wipe the recovery buffer
       const headroomMs = this.writePosServerMs - nowServerMs;
-      const minHeadroom = isOnlineLatency ? 64 : 18;
+      const minHeadroom = isOnlineLatency ? 120 : 18;
       if (headroomMs < minHeadroom) {
-        this._bumpCushion(Math.max(4, Math.min(isOnlineLatency ? 56 : 18, (isOnlineLatency ? 72 : 20) - headroomMs)));
+        const maxBump = isOnlineLatency ? 180 : 18;
+        const targetHead = isOnlineLatency ? 145 : 20;
+        this._bumpCushion(Math.max(4, Math.min(maxBump, targetHead - headroomMs)));
       }
+      this.lastLowMarginAtSampleMs = this.engineSampleMs;
       this.underrunHysteresis = false;
       this.lateStreaks = 0;
       this.filteredErrorMs = 0;
@@ -821,7 +829,7 @@ export class SyncAudioEngine {
     const rawErrorMs = nowServerMs - scheduledReadServerMs;
     this.syncErrorMs = rawErrorMs;
 
-    // Explicit manual Resync always snaps tightly; periodic Auto Sync uses smooth inaudible PLL on Online links (<55ms)
+    // Explicit manual Resync always snaps tightly; periodic Auto Sync uses smooth inaudible PLL on Online links (<140ms)
     const doManual = this._manualResyncRequested;
     this._manualResyncRequested = false;
     const wantAutoSnap = this.autoSync && this._resyncRequested;
@@ -829,7 +837,7 @@ export class SyncAudioEngine {
     const snapThresholdMs = doManual
       ? 6.0
       : isOnlineLatency
-        ? (this.autoSync ? 55 : 68)
+        ? (this.autoSync ? 140 : 155)
         : wantAutoSnap
           ? 6.5
           : this.autoSync
@@ -838,13 +846,13 @@ export class SyncAudioEngine {
     const negSnapThresholdMs = doManual
       ? 6.0
       : isOnlineLatency
-        ? 65
+        ? 320
         : snapThresholdMs;
-    const isLargeStepJump = Math.abs(rawErrorMs) >= 120;
+    const isLargeStepJump = Math.abs(rawErrorMs) >= 140;
     const minSafeSnapSec =
       doManual || !isOnlineLatency || isLargeStepJump
         ? (doManual || this.autoSync ? 0.008 : 0.022)
-        : 0.038;
+        : 0.120;
     const minSafeSnapFrames = Math.max(128, Math.round(minSafeSnapSec * this.sourceSampleRate));
     let effectiveRawErrorMs = rawErrorMs;
     if (rawErrorMs > snapThresholdMs) {
@@ -869,7 +877,7 @@ export class SyncAudioEngine {
       } else {
         this.lateStreaks++;
         if (this.lateStreaks >= 24) {
-          this._bumpCushion(12);
+          this._bumpCushion(isOnlineLatency ? 24 : 12);
           this.lateStreaks = 0;
         }
         effectiveRawErrorMs = Math.min(20, rawErrorMs);
@@ -889,12 +897,28 @@ export class SyncAudioEngine {
       return;
     } else {
       this.lateStreaks = 0;
-      const decayWaitMs = isOnlineLatency ? 14000 : 2800;
-      if (this.autoCushionMs > 0 && this.engineSampleMs - this.lastUnderrunAtSampleMs > decayWaitMs) {
+      const decayWaitMs = isOnlineLatency ? 25000 : 2800;
+      const lastTroubleMs = Math.max(this.lastUnderrunAtSampleMs, this.lastLowMarginAtSampleMs);
+      if (this.autoCushionMs > 0 && this.engineSampleMs - lastTroubleMs > decayWaitMs) {
         const headroomMs = this.writePosServerMs - nowServerMs;
         // Return temporary cushion slowly once WAN link settles cleanly without starving buffer
-        if (headroomMs > (isOnlineLatency ? 72 : 20) && this.bufferedMs > (isOnlineLatency ? 85 : 22)) {
-          this._decayCushion(isOnlineLatency ? 0.005 : 0.008);
+        if (headroomMs > (isOnlineLatency ? 150 : 20) && this.bufferedMs > (isOnlineLatency ? 150 : 22)) {
+          this._decayCushion(isOnlineLatency ? 0.004 : 0.008);
+        }
+      }
+    }
+
+    // Proactive WAN margin protection during active Online streaming (ignores negative Bluetooth trim & healthy >110ms pre-fill)
+    if (isOnlineLatency && !this.underrunHysteresis && Math.abs(rawErrorMs) < snapThresholdMs && this.bufferedMs < 110) {
+      const netHeadroomMs = this.writePosServerMs - Math.min(0, this.deviceTrimMs) - nowServerMs;
+      if (netHeadroomMs < 115) {
+        this.lastLowMarginAtSampleMs = this.engineSampleMs;
+        if (netHeadroomMs < 85 && this.autoCushionMs < this._maxCushionMs() && this.engineSampleMs - this.lastProactiveBumpAtSampleMs >= 200) {
+          const added = this._bumpCushion(Math.min(90, Math.max(16, 125 - netHeadroomMs)));
+          if (added > 0) {
+            this.lastProactiveBumpAtSampleMs = this.engineSampleMs;
+            effectiveRawErrorMs = 0;
+          }
         }
       }
     }

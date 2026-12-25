@@ -203,7 +203,7 @@ class WaveJamCoordinator(
   @Volatile var autoAdaptMode: Boolean = false
   @Volatile var isOnlineMode: Boolean = true
   @Volatile var currentGeneration: Int = 1
-  @Volatile var targetLatencyMs: Int = 80
+  @Volatile var targetLatencyMs: Int = 480
   @Volatile var roomAutoSync: Boolean = true
   @Volatile var hostFileMonitor: Boolean = true
   @Volatile var isUiForeground: Boolean = true
@@ -237,6 +237,7 @@ class WaveJamCoordinator(
   @Volatile private var p2pActive: Boolean = false
   @Volatile private var p2pSuppressedUntilWallMs: Long = 0L
   @Volatile private var onlineListenerIds: List<String> = emptyList()
+  @Volatile private var onlineWsFallbackListenerIds: Set<String> = emptySet()
 
   val clockSync: ClockSyncClient = ClockSyncClient { clientSendMs ->
     if (!isOnlineMode && udpVerified) {
@@ -311,7 +312,9 @@ class WaveJamCoordinator(
             sendJson(JSONObject().put("type", "rtc:state").put("p2p", true))
           }
           player.p2pTransportActive = true
-          player.setActiveClockSync(p2pClockSync)
+          if (kotlin.math.abs(p2pClockSync.offsetMs - clockSync.offsetMs) <= 45.0) {
+            player.setActiveClockSync(p2pClockSync)
+          }
         }
         emitClockSnapshotIfDue()
       },
@@ -430,6 +433,7 @@ class WaveJamCoordinator(
     }
     val members = room.optJSONArray("members")
     val list = ArrayList<String>()
+    val wsFallback = HashSet<String>()
     if (members != null) {
       for (i in 0 until members.length()) {
         val m = members.optJSONObject(i) ?: continue
@@ -437,11 +441,15 @@ class WaveJamCoordinator(
         val mRole = m.optString("role", "")
         if (id.isNotEmpty() && id != clientId && mRole != "host") {
           list.add(id)
+          if (m.optJSONObject("stats")?.optBoolean("p2pActive", false) != true) {
+            wsFallback.add(id)
+          }
         }
       }
     }
     val prevList = onlineListenerIds
     onlineListenerIds = list
+    onlineWsFallbackListenerIds = wsFallback
     if (list != prevList) {
       syncFloatingOverlay()
     }
@@ -469,6 +477,7 @@ class WaveJamCoordinator(
     p2pActive = false
     p2pSuppressedUntilWallMs = 0L
     onlineListenerIds = emptyList()
+    onlineWsFallbackListenerIds = emptySet()
     p2pClockSync.stop()
     p2pClockSync.clearSamplesForUdpLock()
     if (::rtcManager.isInitialized) {
@@ -877,7 +886,7 @@ class WaveJamCoordinator(
     if (isOnlineMode && role == "host") {
       if (onlineListenerIds.size <= 1) {
         rtcManager.broadcastBinary(bytes)
-        if (!rtcManager.needsWsFallback(onlineListenerIds)) {
+        if (onlineWsFallbackListenerIds.isEmpty() && !rtcManager.needsWsFallback(onlineListenerIds)) {
           return
         }
       }
@@ -886,12 +895,12 @@ class WaveJamCoordinator(
     val isPcm16 = isOnlineMode && bytes.size >= 5 && bytes[4].toInt() == 1
     val maxQueueBytes = when {
       !isOnlineMode -> 48 * 1024L
-      isPcm16 -> 12 * 1024L
-      else -> 64 * 1024L
+      isPcm16 -> 64 * 1024L
+      else -> 128 * 1024L
     }
     val queued = socket.queueSize()
-    if (isOnlineMode && queued > 16 * 1024L) {
-      maybeAdaptQuality(if (queued > 40 * 1024L) "poor" else "moderate", "adpcm-low")
+    if (isOnlineMode && queued > 48 * 1024L) {
+      maybeAdaptQuality(if (queued > 96 * 1024L) "poor" else "moderate", "adpcm-low")
     }
     if (queued > maxQueueBytes) {
       maybeAdaptQuality("poor", "adpcm-low")
@@ -1117,7 +1126,7 @@ class WaveJamCoordinator(
           clockSync.lowLatencyLanMode = offlineFlag
           roomCode = room.optString("code")
           roomTitle = room.optString("title")
-          targetLatencyMs = room.optInt("targetLatencyMs", if (offlineFlag) 0 else 360)
+          targetLatencyMs = room.optInt("targetLatencyMs", if (offlineFlag) 0 else 480)
           player.updateTargetLatency(targetLatencyMs.toDouble())
           roomAutoSync = room.optBoolean("autoSync", true)
           player.autoSyncEnabled = roomAutoSync
@@ -1160,7 +1169,7 @@ class WaveJamCoordinator(
           clockSync.lowLatencyLanMode = offlineFlag
           roomCode = room.optString("code")
           roomTitle = room.optString("title")
-          targetLatencyMs = room.optInt("targetLatencyMs", if (offlineFlag) 0 else 360)
+          targetLatencyMs = room.optInt("targetLatencyMs", if (offlineFlag) 0 else 480)
           player.updateTargetLatency(targetLatencyMs.toDouble())
           roomAutoSync = room.optBoolean("autoSync", roomAutoSync)
           player.autoSyncEnabled = roomAutoSync
@@ -1240,7 +1249,7 @@ class WaveJamCoordinator(
           if (role != "host") refreshCaptureServiceMedia()
         }
         if (wasActive && genChanged && role != "host" && player.isEnabled()) {
-          player.onStreamGenerationRestarted(clearCushion = !isOnlineMode || cfgReason != "adapt")
+          player.onStreamGenerationRestarted(clearCushion = !isOnlineMode)
         }
         val cfgUdp = msg.optInt("udpPort", remoteUdpPort)
         if (offlineFlag && role != "host") {
@@ -1252,7 +1261,7 @@ class WaveJamCoordinator(
         emitEvent("wj:room", mapOf("json" to rawText))
       }
       "room:target-latency" -> {
-        targetLatencyMs = msg.optInt("targetLatencyMs", if (!isOnlineMode) 0 else 120)
+        targetLatencyMs = msg.optInt("targetLatencyMs", if (!isOnlineMode) 0 else 480)
         player.updateTargetLatency(targetLatencyMs.toDouble())
         emitEvent("wj:room", mapOf("json" to rawText))
       }
@@ -1343,7 +1352,7 @@ class WaveJamCoordinator(
       player.recoverAfterObstacle(reopenStream = reopenStream)
     }
     if (isCapturing) {
-      broadcastStreamConfig()
+      broadcastStreamConfig(reason = if (reopenStream) "recover" else "adapt")
     }
     return nextGen
   }

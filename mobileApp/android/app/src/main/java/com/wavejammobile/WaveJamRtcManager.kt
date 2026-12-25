@@ -40,6 +40,7 @@ class WaveJamRtcManager(
     private const val MAX_PCM_DC_BUFFER_BYTES = 16L * 1024L
     private const val RETRY_DELAY_MS = 6000L
     private const val MAX_RETRY_COUNT = 2
+    private const val OOO_HOLD_MS = 10L
 
     @Volatile private var webrtcInitialized = false
     private val initLock = Any()
@@ -63,6 +64,10 @@ class WaveJamRtcManager(
     @Volatile var retryCount: Int = 0
     @Volatile var closed: Boolean = false
     var retryFuture: ScheduledFuture<*>? = null
+    var reorderGen: Int = -1
+    var reorderExpectedSeq: Long = -1L
+    val reorderStash = HashMap<Long, ByteArray>(16)
+    var reorderFuture: ScheduledFuture<*>? = null
     val dcLock = Any()
   }
 
@@ -268,7 +273,7 @@ class WaveJamRtcManager(
     for (id in listenerIds) {
       val entry = peers[id] ?: return true
       val hasAudioDc = (entry.dcOpen && entry.dc != null) || (entry.fastDcOpen && entry.fastDc != null)
-      val heartbeatOk = offlineLocalOnly || (entry.lastP2pHeartbeatWallMs > 0L && (now - entry.lastP2pHeartbeatWallMs) <= 8000L)
+      val heartbeatOk = offlineLocalOnly || (entry.lastP2pHeartbeatWallMs > 0L && (now - entry.lastP2pHeartbeatWallMs) <= 3500L)
       if (entry.closed || !hasAudioDc || !entry.iceHealthy || !heartbeatOk) return true
     }
     return false
@@ -334,6 +339,9 @@ class WaveJamRtcManager(
     entry.ctrlDcOpen = false
     try { entry.retryFuture?.cancel(false) } catch (_: Throwable) {}
     entry.retryFuture = null
+    try { entry.reorderFuture?.cancel(false) } catch (_: Throwable) {}
+    entry.reorderFuture = null
+    entry.reorderStash.clear()
     synchronized(entry.dcLock) {
       val dc = entry.dc
       entry.dc = null
@@ -698,7 +706,7 @@ class WaveJamRtcManager(
           if (role != "host") {
             lastBinaryRxWallMs = System.currentTimeMillis()
             binaryRxCount++
-            onBinaryPacket(bytes)
+            handleIncomingBinaryPacket(entry, bytes, isFast)
           }
         } else {
           handleControlPayload(entry, String(bytes, Charsets.UTF_8))
@@ -777,6 +785,87 @@ class WaveJamRtcManager(
         handleControlPayload(entry, String(bytes, Charsets.UTF_8))
       }
     })
+  }
+
+  private fun handleIncomingBinaryPacket(entry: PeerEntry, bytes: ByteArray, isFast: Boolean) {
+    if (bytes.size < JamProtocol.HEADER_BYTES) return
+    val buf = ByteBuffer.wrap(bytes, 0, 12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    if (buf.getInt(0) != JamProtocol.MAGIC_JAM1) {
+      onBinaryPacket(bytes)
+      return
+    }
+    val codecId = bytes[4].toInt() and 0xff
+    val gen = buf.getShort(6).toInt() and 0xffff
+    val seq = buf.getInt(8).toLong() and 0xffffffffL
+
+    synchronized(entry.dcLock) {
+      if (entry.closed) return
+      if (entry.reorderGen != gen || (entry.reorderExpectedSeq >= 0L && seq + 12L < entry.reorderExpectedSeq)) {
+        clearReorderLocked(entry)
+        entry.reorderGen = gen
+        entry.reorderExpectedSeq = seq + 1L
+        onBinaryPacket(bytes)
+        return
+      }
+      if (isFast || codecId == JamProtocol.CODEC_PCM16) {
+        clearReorderLocked(entry)
+        if (seq >= entry.reorderExpectedSeq) {
+          entry.reorderExpectedSeq = seq + 1L
+          onBinaryPacket(bytes)
+        }
+        return
+      }
+      if (entry.reorderExpectedSeq < 0L || seq == entry.reorderExpectedSeq) {
+        entry.reorderExpectedSeq = seq + 1L
+        onBinaryPacket(bytes)
+        while (true) {
+          val nextBytes = entry.reorderStash.remove(entry.reorderExpectedSeq) ?: break
+          entry.reorderExpectedSeq++
+          onBinaryPacket(nextBytes)
+        }
+        if (entry.reorderStash.isEmpty()) {
+          try { entry.reorderFuture?.cancel(false) } catch (_: Throwable) {}
+          entry.reorderFuture = null
+        }
+        return
+      }
+      if (seq < entry.reorderExpectedSeq) return
+      if (seq - entry.reorderExpectedSeq <= 8L) {
+        entry.reorderStash[seq] = bytes
+        if (entry.reorderFuture == null) {
+          entry.reorderFuture = executor.schedule({
+            flushReorder(entry)
+          }, OOO_HOLD_MS, TimeUnit.MILLISECONDS)
+        }
+        return
+      }
+    }
+    flushReorder(entry)
+    synchronized(entry.dcLock) {
+      entry.reorderExpectedSeq = seq + 1L
+    }
+    onBinaryPacket(bytes)
+  }
+
+  private fun flushReorder(entry: PeerEntry) {
+    synchronized(entry.dcLock) {
+      entry.reorderFuture = null
+      if (entry.closed || entry.reorderStash.isEmpty()) return
+      val keys = entry.reorderStash.keys.sorted()
+      for (k in keys) {
+        val bytes = entry.reorderStash.remove(k) ?: continue
+        if (k >= entry.reorderExpectedSeq) {
+          entry.reorderExpectedSeq = k + 1L
+        }
+        if (!entry.closed) onBinaryPacket(bytes)
+      }
+    }
+  }
+
+  private fun clearReorderLocked(entry: PeerEntry) {
+    try { entry.reorderFuture?.cancel(false) } catch (_: Throwable) {}
+    entry.reorderFuture = null
+    entry.reorderStash.clear()
   }
 
   private fun emitListenerP2pStateIfChanged() {

@@ -1,8 +1,8 @@
 import { ClockSync } from './clock-sync.js?v=27';
-import { AudioCaptureEngine } from './capture-engine.js?v=35';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=31';
-import { SyncPlayerEngine } from './player-engine.js?v=32';
-import { WaveJamRtcPeer } from './rtc-peer.js?v=34';
+import { AudioCaptureEngine } from './capture-engine.js?v=36';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=32';
+import { SyncPlayerEngine } from './player-engine.js?v=33';
+import { WaveJamRtcPeer } from './rtc-peer.js?v=35';
 import { renderQrSvg } from './qrcode.js?v=27';
 import { QrCameraScanner } from './qr-scanner.js?v=28';
 import { AudioVisualizer } from './visualizer.js?v=27';
@@ -134,7 +134,9 @@ rtcPeer = new WaveJamRtcPeer({
         p2pActive = true;
         sendJson({ type: 'rtc:state', p2p: true });
       }
-      playerEngine.setClockSync(p2pClockSync);
+      if (Math.abs(p2pClockSync.offsetMs - clockSync.offsetMs) <= 45) {
+        playerEngine.setClockSync(p2pClockSync);
+      }
       playerEngine.setP2pTransport(true);
     }
     updateClockPill();
@@ -172,17 +174,16 @@ const captureEngine = new AudioCaptureEngine({
       rtcPeer.broadcastBinary(buffer);
     }
     const listenerNeedsWs = state.networkMode === 'online' && members.some((m) => (
-      m.role !== 'host' &&
-      (m.stats?.status === 'buffering' || !m.stats?.p2pActive)
+      m.role !== 'host' && !m.stats?.p2pActive
     ));
     const needWs = state.networkMode !== 'online' || listenerCount > 1 || listenerNeedsWs || rtcPeer.needsWsFallback(members);
     if (needWs && state.ws && state.ws.readyState === WebSocket.OPEN) {
       const hdr = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : null;
       const isPcm16 = Boolean(hdr && hdr.byteLength >= 5 && hdr[4] === 1);
-      const maxWsQueued = isPcm16 ? 12 * 1024 : 64 * 1024;
+      const maxWsQueued = isPcm16 ? 64 * 1024 : 128 * 1024;
       const queued = state.ws.bufferedAmount;
-      if (queued > 24 * 1024) {
-        maybeAdaptStreamQuality(queued > 48 * 1024 ? 'poor' : 'moderate', 'adpcm-low');
+      if (queued > 48 * 1024) {
+        maybeAdaptStreamQuality(queued > 96 * 1024 ? 'poor' : 'moderate', 'adpcm-low');
       }
       if (queued <= maxWsQueued) {
         state.ws.send(buffer);
@@ -391,7 +392,7 @@ function handleServerMessage(msg) {
           name: $('hostName').value.trim() || 'Host',
           deviceType: isMobile ? 'mobile' : 'desktop',
           codec: $('hostLiveCodec').value,
-          targetLatencyMs: msg.room.targetLatencyMs || 360,
+          targetLatencyMs: msg.room.targetLatencyMs || 480,
         };
         persistActiveSession(state.desiredSession);
         if (captureEngine.isCapturing) {
@@ -815,9 +816,9 @@ function enterRoomUI() {
     $('receiverMiniDock').classList.remove('hidden');
   }
 
-  playerEngine.setTargetLatency(state.room.targetLatencyMs || 120);
-  $('roomLatencySlider').value = String(state.room.targetLatencyMs || 120);
-  $('roomLatencyVal').textContent = `${state.room.targetLatencyMs || 120}ms`;
+  playerEngine.setTargetLatency(state.room.targetLatencyMs || 480);
+  $('roomLatencySlider').value = String(state.room.targetLatencyMs || 480);
+  $('roomLatencyVal').textContent = `${state.room.targetLatencyMs || 480}ms`;
   state.autoSyncEnabled = state.room.autoSync !== false;
   syncAutoSyncUI();
   playerEngine.setAutoSync(state.autoSyncEnabled);
@@ -1711,14 +1712,14 @@ function updateHostGuides() {
   $('hostGuideTitle').innerHTML = '<strong>Online</strong> broadcast setup';
   $('hostGuideList').innerHTML = `
     <li><strong>Works Everywhere:</strong> Listeners can join on 4G/5G mobile data or any Wi-Fi network around you.</li>
-    <li><strong>Online Buffer &amp; Bitrate:</strong> Uses <code>Smart Auto</code> (206k→77k) and <code>260ms</code> buffer to absorb internet &amp; mobile ping cleanly.</li>
+    <li><strong>Online Buffer &amp; Bitrate:</strong> Uses <code>Smart Auto</code> (206k→77k) and <code>480ms</code> buffer to absorb internet &amp; mobile ping cleanly.</li>
     <li><strong>Public Invite Link &amp; Offline App:</strong> Click <em>QR</em> inside your room to share the invite link; use the Android app for offline Hotspot jams without internet.</li>
   `;
   $('roomGuideTitle').textContent = 'Online Broadcast Setup (4G / 5G / Remote):';
   $('roomGuideList').innerHTML = `
     <li>Click <b>Whole Device Audio</b> or <b>Browser Tab (Echo-Free)</b> above to share audio.</li>
     <li>Open <b>QR</b> (bottom bar or header) to share the live invite link or QR code.</li>
-    <li>If remote phones report >200ms ping, adjust <b>Room Buffer</b> around <b>260ms–400ms</b> below.</li>
+    <li>If remote phones report >200ms ping, adjust <b>Room Buffer</b> around <b>480ms–700ms</b> below.</li>
   `;
   $('roomGuideTip').innerHTML =
     'Online tip: Use <b>Browser Tab (Echo-Free)</b> or headphones if any listener is physically in the same room with you.';
@@ -1732,7 +1733,7 @@ function setNetworkMode(_mode = 'online', { applyPresets = true } = {}) {
 
   if (applyPresets) {
     const codec = 'auto';
-    const lat = '360';
+    const lat = '480';
     $('hostInitCodec').value = codec;
     $('hostLiveCodec').value = codec;
     $('hostInitLatency').value = lat;

@@ -365,10 +365,10 @@ export class RoomManager {
       let quality = 'good';
       let suggestedCodec = null;
       if (isOnlineTarget) {
-        if (drops >= 5 || maxRttMs >= 380 || maxCushionMs >= 165 || anyBuffering) {
+        if (drops >= 6 || maxRttMs >= 420 || maxCushionMs >= 260 || (anyBuffering && maxCushionMs >= 160)) {
           quality = 'poor';
           suggestedCodec = 'adpcm-ultra';
-        } else if (drops >= 2 || maxRttMs >= 260 || maxBufferedBytes > 24576 || maxCushionMs >= 120) {
+        } else if (drops >= 3 || maxRttMs >= 300 || maxBufferedBytes > 48 * 1024 || maxCushionMs >= 200) {
           quality = 'moderate';
           suggestedCodec = 'adpcm-low';
         }
@@ -959,7 +959,7 @@ export class RoomManager {
 
     const now = Date.now();
     const baseMs = Number.isFinite(room.baseTargetLatencyMs) ? room.baseTargetLatencyMs : room.targetLatencyMs;
-    const cushionMs = clampNumber(msg.cushionMs, 0, baseMs >= 150 ? 240 : 120, 0);
+    const cushionMs = clampNumber(msg.cushionMs, 0, baseMs >= 150 ? 360 : 120, 0);
     if (typeof msg.p2pActive === 'boolean') {
       meta.p2pActive = msg.p2pActive;
     }
@@ -1007,7 +1007,7 @@ export class RoomManager {
 
     if (activeReceivers === 0) return;
 
-    const maxLift = isOnlineBase ? 240 : 110;
+    const maxLift = isOnlineBase ? 360 : 110;
     const minNeededForLift = isOnlineBase ? 18 : 8;
     const minLiftIntervalMs = isOnlineBase ? 1500 : 800;
     if (maxNeededCushion >= minNeededForLift || anyBuffering) {
@@ -1028,10 +1028,10 @@ export class RoomManager {
       desiredLift === 0 &&
       !anyBuffering &&
       current > baseMs &&
-      sinceAdjust >= (isOnlineBase ? 4000 : room.autoSync !== false ? 2000 : 6000) &&
-      (!isOnlineBase || sinceNeed >= 15000)
+      sinceAdjust >= (isOnlineBase ? 6000 : room.autoSync !== false ? 2000 : 6000) &&
+      (!isOnlineBase || sinceNeed >= 25000)
     ) {
-      // Hold lifted Online WAN buffer stable for >=15s after last buffering/cushion spike before relaxing slowly
+      // Hold lifted Online WAN buffer stable for >=25s after last buffering/cushion spike before relaxing slowly
       nextTarget = Math.max(baseMs, current - 10);
     }
 
