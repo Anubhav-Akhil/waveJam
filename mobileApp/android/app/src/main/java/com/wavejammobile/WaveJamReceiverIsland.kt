@@ -1362,20 +1362,6 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     openMuteBtn = null
     islandSlider = null
     clearBarFill = null
-    miniArtView = null
-    miniWaveView = null
-    miniRingView = null
-    openArtView = null
-    openTitleView = null
-    openArtistRow = null
-    openSubTextView = null
-    openCountView = null
-    openDragVolTextView = null
-    openPlayPauseBtn = null
-    openMuteBtn = null
-    islandSlider = null
-    clearBarFill = null
-    ringDial = null
     try {
       windowMgr?.removeView(rv)
     } catch (_: Exception) {
