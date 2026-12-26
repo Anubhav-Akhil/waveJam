@@ -42,6 +42,7 @@ import {
   SkipPrevIcon,
   SpeakerIcon,
   SunIcon,
+  TrashIcon,
   UpdateArrowIcon,
 } from './src/components/Icons';
 import { QrCodeSvg } from './src/components/QrCodeSvg';
@@ -313,7 +314,7 @@ function WaveJamApp({
   const [overlayHasPunchHole, setOverlayHasPunchHole] = useState(true);
   const [overlayCustomizerOpen, setOverlayCustomizerOpen] = useState(false);
   const [overlayCustomizerTab, setOverlayCustomizerTab] = useState<'receiver' | 'host'>('receiver');
-  const [overlayDemoActive, setOverlayDemoActive] = useState(false);
+  const [overlayDemoMode, setOverlayDemoMode] = useState<'none' | 'mini' | 'expanded'>('none');
   const [partyConfig, setPartyConfig] = useState<PartyConfig>(DEFAULT_PARTY_CONFIG);
   const partyConfigRef = useRef<PartyConfig>(DEFAULT_PARTY_CONFIG);
   const [partyCaps, setPartyCaps] = useState<PartyCapabilities>({
@@ -1497,6 +1498,13 @@ function WaveJamApp({
           setIslandCalibWidth(Math.round(Number(p.widthDp)));
         }
       }),
+      WaveJamNative.addListener('wj:demo-state', (p) => {
+        if (!p?.active) {
+          setOverlayDemoMode('none');
+        } else {
+          setOverlayDemoMode(p.collapsed ? 'mini' : 'expanded');
+        }
+      }),
       WaveJamNative.addListener('wj:telemetry', (p) => {
         const nextStatus = p.status || 'waiting';
         if (nextStatus === 'synced' && prevTelemetryStatusRef.current !== 'synced') {
@@ -2451,8 +2459,8 @@ function WaveJamApp({
   };
 
   const closeOverlayCustomizer = () => {
-    if (overlayDemoActive) {
-      setOverlayDemoActive(false);
+    if (overlayDemoMode !== 'none') {
+      setOverlayDemoMode('none');
       WaveJamNative.stopOverlayDemo();
     }
     setOverlayCustomizerOpen(false);
@@ -3454,7 +3462,7 @@ function WaveJamApp({
                     <View style={{ flex: 1, paddingRight: 8 }}>
                       <Text style={styles.cardSubTitle}>Floating Players &amp; Island Calibration</Text>
                       <Text style={styles.mutedXs}>
-                        Choose Smoked Glass, Color Cover, Hardware Knob, Felt Tile, Dynamic Island, Clear Bar or Ring &amp; test position live.
+                        Choose Smoked Glass, Color Cover, Hardware Knob, Dynamic Island or Clear Bar &amp; test position live.
                       </Text>
                     </View>
                     <Pressable
@@ -5630,7 +5638,9 @@ function WaveJamApp({
                   testID="customizer-tab-receiver"
                   onPress={() => {
                     setOverlayCustomizerTab('receiver');
-                    if (overlayDemoActive) WaveJamNative.startOverlayDemo('receiver', true);
+                    if (overlayDemoMode !== 'none') {
+                      WaveJamNative.startOverlayDemo('receiver', overlayDemoMode === 'mini');
+                    }
                   }}
                   style={[styles.switchPill, overlayCustomizerTab === 'receiver' && styles.switchPillActive]}
                 >
@@ -5642,7 +5652,9 @@ function WaveJamApp({
                   testID="customizer-tab-host"
                   onPress={() => {
                     setOverlayCustomizerTab('host');
-                    if (overlayDemoActive) WaveJamNative.startOverlayDemo('host', false);
+                    if (overlayDemoMode !== 'none') {
+                      WaveJamNative.startOverlayDemo('host', overlayDemoMode === 'mini');
+                    }
                   }}
                   style={[styles.switchPill, overlayCustomizerTab === 'host' && styles.switchPillActive]}
                 >
@@ -5664,8 +5676,8 @@ function WaveJamApp({
                         style={[styles.styleOptionCard, selected && styles.styleOptionCardActive]}
                         onPress={() => {
                           handleSelectHostOverlayStyle(st.id);
-                          if (overlayDemoActive) {
-                            WaveJamNative.startOverlayDemo('host', false);
+                          if (overlayDemoMode !== 'none') {
+                            WaveJamNative.startOverlayDemo('host', overlayDemoMode === 'mini');
                           }
                         }}
                       >
@@ -5709,8 +5721,8 @@ function WaveJamApp({
                         style={[styles.styleOptionCard, selected && styles.styleOptionCardActive]}
                         onPress={() => {
                           handleSelectReceiverOverlayStyle(st.id);
-                          if (overlayDemoActive) {
-                            WaveJamNative.startOverlayDemo('receiver', st.id === 'island');
+                          if (overlayDemoMode !== 'none') {
+                            WaveJamNative.startOverlayDemo('receiver', overlayDemoMode === 'mini');
                           }
                         }}
                       >
@@ -5820,43 +5832,75 @@ function WaveJamApp({
               <View style={styles.subBox}>
                 <Text style={styles.sliderLabel}>Interactive Live Screen Demo</Text>
                 <Text style={styles.mutedXs}>
-                  {overlayDemoActive
-                    ? 'Demo active! Tap the pill to expand/collapse, test Mute & Rotary controls, or drag the Island anywhere on screen to save placement.'
+                  {overlayDemoMode !== 'none'
+                    ? 'Demo active! Tap the pill to expand/collapse, test Mute & Rotary controls, or tap the active button again to hide.'
                     : 'Launch the real floating overlay right here to test taps, animations, and drag position.'}
                 </Text>
-                <View style={styles.quickUrlRow}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 }}>
                   <Pressable
                     testID="overlay-demo-collapsed"
-                    style={[styles.chipBtn, overlayDemoActive && styles.chipBtnActive]}
+                    style={[
+                      styles.chipBtn,
+                      overlayDemoMode === 'mini' && styles.chipBtnActive,
+                      { marginRight: 0, paddingHorizontal: 11 },
+                    ]}
                     onPress={async () => {
+                      if (overlayDemoMode === 'mini') {
+                        setOverlayDemoMode('none');
+                        WaveJamNative.stopOverlayDemo();
+                        return;
+                      }
                       const ok = await WaveJamNative.startOverlayDemo(overlayCustomizerTab, true);
-                      setOverlayDemoActive(Boolean(ok));
+                      setOverlayDemoMode(ok ? 'mini' : 'none');
                     }}
                   >
-                    <Text style={[styles.chipText, overlayDemoActive && styles.chipTextActive]}>
+                    <Text style={[styles.chipText, overlayDemoMode === 'mini' && styles.chipTextActive]}>
                       Show Mini Pill
                     </Text>
                   </Pressable>
                   <Pressable
                     testID="overlay-demo-expanded"
-                    style={styles.chipBtn}
+                    style={[
+                      styles.chipBtn,
+                      overlayDemoMode === 'expanded' && styles.chipBtnActive,
+                      { marginRight: 0, paddingHorizontal: 11 },
+                    ]}
                     onPress={async () => {
+                      if (overlayDemoMode === 'expanded') {
+                        setOverlayDemoMode('none');
+                        WaveJamNative.stopOverlayDemo();
+                        return;
+                      }
                       const ok = await WaveJamNative.startOverlayDemo(overlayCustomizerTab, false);
-                      setOverlayDemoActive(Boolean(ok));
+                      setOverlayDemoMode(ok ? 'expanded' : 'none');
                     }}
                   >
-                    <Text style={styles.chipText}>Show Expanded</Text>
+                    <Text style={[styles.chipText, overlayDemoMode === 'expanded' && styles.chipTextActive]}>
+                      Show Expanded
+                    </Text>
                   </Pressable>
-                  {overlayDemoActive && (
+                  {overlayDemoMode !== 'none' && (
                     <Pressable
                       testID="overlay-demo-stop"
-                      style={[styles.chipBtn, { marginRight: 0 }]}
+                      accessibilityLabel="Hide Demo"
+                      style={[
+                        styles.chipBtn,
+                        {
+                          marginRight: 0,
+                          paddingHorizontal: 9,
+                          paddingVertical: 7,
+                          backgroundColor: theme.dangerBg,
+                          borderColor: theme.dangerBorder,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        },
+                      ]}
                       onPress={() => {
-                        setOverlayDemoActive(false);
+                        setOverlayDemoMode('none');
                         WaveJamNative.stopOverlayDemo();
                       }}
                     >
-                      <Text style={styles.chipText}>Hide Demo</Text>
+                      <TrashIcon size={14} color={theme.danger} />
                     </Pressable>
                   )}
                 </View>

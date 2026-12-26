@@ -37,16 +37,14 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Receiver Floating Player supporting three selectable styles from Floating_player_code.zip:
+ * Receiver Floating Player supporting two selectable styles:
  * 1) "island" (`island.html`) — Dynamic Island around center punch-hole cutout + calibration/demo offsets
- * 2) "clear-bar" (`clear-bar.html`) — Frosted horizontal bar rolling smoothly out from circular cover art
- * 3) "ring" (`ring.html`) — Circular rotary volume ring player with widening arc & mini progress circle
+ * 2) "clear-bar" (`clear-bar.html`) — Frosted horizontal bar rolling out from circular cover with volume ring
  */
 class WaveJamReceiverIsland(private val appContext: Context) {
   companion object {
     const val STYLE_ISLAND = "island"
     const val STYLE_CLEAR_BAR = "clear-bar"
-    const val STYLE_RING = "ring"
 
     const val CALIB_AUTO = "auto"
     const val CALIB_BELOW = "below"
@@ -54,7 +52,6 @@ class WaveJamReceiverIsland(private val appContext: Context) {
 
     fun normalizeStyle(raw: String?): String = when (raw?.trim()?.lowercase()) {
       STYLE_CLEAR_BAR, "clearbar", "clear" -> STYLE_CLEAR_BAR
-      STYLE_RING -> STYLE_RING
       else -> STYLE_ISLAND
     }
   }
@@ -73,6 +70,8 @@ class WaveJamReceiverIsland(private val appContext: Context) {
   @Volatile private var attachedFlag: Boolean = false
   @Volatile private var demoMode: Boolean = false
   var onCalibrationMoved: ((offsetXdp: Float, offsetYdp: Float) -> Unit)? = null
+  var onDemoStateChanged: ((active: Boolean, collapsed: Boolean) -> Unit)? = null
+  var onDemoValuesChanged: ((volumePct: Int, isMuted: Boolean, isPlaying: Boolean) -> Unit)? = null
 
   // Calibration for punch-hole / notch / custom placement (dp relative to auto anchor)
   private var calibPreset: String = CALIB_AUTO
@@ -87,7 +86,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
   // Shared views across current style
   private var miniArtView: ImageView? = null
   private var miniWaveView: IslandWaveBarsView? = null
-  private var miniRingView: WjRingDialView? = null
+  private var clearMiniRingView: WjClearMiniVolumeRingView? = null
 
   private var openArtView: ImageView? = null
   private var openTitleView: TextView? = null
@@ -99,7 +98,6 @@ class WaveJamReceiverIsland(private val appContext: Context) {
   private var openMuteBtn: ImageView? = null
   private var islandSlider: CapsuleVolumeBar? = null
   private var clearBarFill: WjClearBarFillView? = null
-  private var ringDial: WjRingDialView? = null
 
   private var curVolPct: Int = 140
   private var prevVolPct: Int = 100
@@ -266,6 +264,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     isMuted: Boolean = false,
     artwork: Bitmap? = null,
     demo: Boolean = false,
+    forceCollapsed: Boolean? = null,
   ) {
     if (!WaveJamFloatingOverlay.canDrawOverlays(appContext)) {
       hide(reset = false)
@@ -285,7 +284,14 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     mainHandler.post {
       if (!WaveJamFloatingOverlay.canDrawOverlays(appContext)) return@post
       lastState = nextState
+      val wasAttached = attachedFlag
+      if (forceCollapsed != null) {
+        collapsed = forceCollapsed
+      }
       ensureAttached()
+      if (forceCollapsed != null && wasAttached) {
+        switchCollapsedState(forceCollapsed, animate = true)
+      }
       applyState(nextState)
     }
   }
@@ -315,15 +321,11 @@ class WaveJamReceiverIsland(private val appContext: Context) {
 
   private fun openWidthPx(): Int {
     val screenW = appContext.resources.displayMetrics.widthPixels
-    return when (currentStyle) {
-      STYLE_RING -> dp(244f)
-      else -> min(dp(366f), screenW - dp(24f))
-    }
+    return min(dp(366f), screenW - dp(24f))
   }
 
   private fun openHeightPx(): Int = when (currentStyle) {
     STYLE_CLEAR_BAR -> dp(68f)
-    STYLE_RING -> dp(308f)
     else -> dp(156f)
   }
 
@@ -392,15 +394,11 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     val dm = appContext.resources.displayMetrics
     val screenW = dm.widthPixels
     val screenH = dm.heightPixels
-    if (currentStyle == STYLE_CLEAR_BAR || currentStyle == STYLE_RING) {
-      val shell = dp(58f)
-      val art = if (currentStyle == STYLE_CLEAR_BAR) dp(48f) else dp(44f)
+    if (currentStyle == STYLE_CLEAR_BAR) {
+      val shell = dp(62f)
+      val art = dp(44f)
       val defaultX = (screenW - shell - dp(16f)).coerceAtLeast(dp(12f))
-      val defaultY = if (currentStyle == STYLE_CLEAR_BAR) {
-        (screenH - shell - dp(84f)).coerceAtLeast(statusBarHeightPx() + dp(20f))
-      } else {
-        (screenH - shell - dp(136f)).coerceAtLeast(statusBarHeightPx() + dp(20f))
-      }
+      val defaultY = (screenH - shell - dp(84f)).coerceAtLeast(statusBarHeightPx() + dp(20f))
       return MiniGeometry(
         shellW = shell,
         shellH = shell,
@@ -481,7 +479,6 @@ class WaveJamReceiverIsland(private val appContext: Context) {
 
     when (currentStyle) {
       STYLE_CLEAR_BAR -> buildClearBarViews(container, miniHit, miniGeom, openW, openH)
-      STYLE_RING -> buildRingViews(container, miniHit, miniGeom, openW, openH)
       else -> buildIslandViews(container, miniHit, miniGeom, openW, openH)
     }
 
@@ -496,11 +493,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       computeIslandBaseOrigin(openW, openH)
     } else {
       val openX = ((screenW - openW) / 2).coerceAtLeast(dp(12f))
-      val openY = if (currentStyle == STYLE_CLEAR_BAR) {
-        (screenH - openH - dp(80f)).coerceAtLeast(statusBarHeightPx() + dp(16f))
-      } else {
-        (screenH - openH) / 2
-      }
+      val openY = (screenH - openH - dp(80f)).coerceAtLeast(statusBarHeightPx() + dp(16f))
       openX to openY
     }
 
@@ -532,8 +525,10 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       onSwipeUp = { switchCollapsedState(nextCollapsed = true, animate = true) },
       onSwipeDownDismiss = if (currentStyle == STYLE_CLEAR_BAR) {
         {
-          if (!demoMode) WaveJamCoordinator.shared?.dismissOverlayForBackground()
+          val wasDemo = demoMode
+          if (!wasDemo) WaveJamCoordinator.shared?.dismissOverlayForBackground()
           hide(reset = false)
+          if (wasDemo) onDemoStateChanged?.invoke(false, false)
         }
       } else null,
       onTap = null,
@@ -825,7 +820,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     openWrap = card
     miniArtView = mArt
     miniWaveView = mWave
-    miniRingView = null
+    clearMiniRingView = null
     openArtView = oArt
     openTitleView = oTitle
     openArtistRow = artistRow
@@ -836,7 +831,6 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     openMuteBtn = vLow
     islandSlider = slider
     clearBarFill = null
-    ringDial = null
   }
 
   private fun buildClearBarViews(
@@ -846,11 +840,14 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     openW: Int,
     openH: Int,
   ) {
-    // 1. Floating circular cover mini (`clear-bar.html`: 58x58dp light glass circle + 48x48dp cover)
+    // 1. Floating circular cover mini (`clear-bar.html` + circular volume percentage ring around album art)
     val miniCircle = FrameLayout(appContext).apply {
       layoutParams = FrameLayout.LayoutParams(miniGeom.shellW, miniGeom.shellH, Gravity.CENTER)
-      background = pillDrawable(Color.argb(145, 255, 255, 255), 29f, Color.argb(190, 255, 255, 255), 1.1f)
+      background = pillDrawable(Color.argb(220, 234, 238, 248), 31f, Color.argb(225, 255, 255, 255), 1.1f)
       elevation = dpf(14f)
+    }
+    val mRing = WjClearMiniVolumeRingView(appContext, maxPct = 150).apply {
+      layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
     }
     val mArt = ImageView(appContext).apply {
       layoutParams = FrameLayout.LayoutParams(miniGeom.artSize, miniGeom.artSize, Gravity.CENTER)
@@ -864,6 +861,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       setImageBitmap(appLogoBitmap)
     }
     miniCircle.addView(mArt)
+    miniCircle.addView(mRing)
     miniHit.addView(miniCircle)
     miniShell = miniCircle
 
@@ -891,6 +889,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
         curVolPct = pct
         isMutedState = pct <= 0
         if (pct > 0) prevVolPct = pct
+        clearMiniRingView?.setVolumeState(pct, isMutedState)
         openDragVolTextView?.text = if (pct <= 0) "Muted • Volume 0%" else "Volume ${pct}%"
         if (finalRelease || abs(pct - lastState.volumePct) >= 2) {
           dispatchVolumeFromOverlay(pct)
@@ -1016,7 +1015,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     openWrap = barWrap
     miniArtView = mArt
     miniWaveView = null
-    miniRingView = null
+    clearMiniRingView = mRing
     openArtView = oArt
     openTitleView = oTitle
     openArtistRow = artistRow
@@ -1027,257 +1026,6 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     openMuteBtn = null
     islandSlider = null
     clearBarFill = fillSurface
-    ringDial = null
-  }
-
-  private fun buildRingViews(
-    container: FrameLayout,
-    miniHit: FrameLayout,
-    miniGeom: MiniGeometry,
-    openW: Int,
-    @Suppress("UNUSED_PARAMETER") openH: Int,
-  ) {
-    // 1. Mini circular ring (`ring.html`: 58x58dp circle + 44dp circular cover inside progress ring)
-    val miniCircle = FrameLayout(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(miniGeom.shellW, miniGeom.shellH, Gravity.CENTER)
-      background = pillDrawable(Color.argb(180, 14, 17, 32), 29f)
-      elevation = dpf(14f)
-    }
-    val mRing = WjRingDialView(appContext, maxPct = 150, isMiniRing = true).apply {
-      layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-    }
-    val mArt = ImageView(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(miniGeom.artSize, miniGeom.artSize, Gravity.CENTER)
-      scaleType = ImageView.ScaleType.CENTER_CROP
-      outlineProvider = object : ViewOutlineProvider() {
-        override fun getOutline(view: View, outline: Outline) {
-          outline.setOval(0, 0, view.width, view.height)
-        }
-      }
-      clipToOutline = true
-      setImageBitmap(appLogoBitmap)
-    }
-    miniCircle.addView(mArt)
-    miniCircle.addView(mRing)
-    miniHit.addView(miniCircle)
-    miniShell = miniCircle
-
-    // 2. Open Ring Player (`ring.html`: 244dp circular dial + frosted label pill underneath)
-    val rootCol = LinearLayout(appContext).apply {
-      orientation = LinearLayout.VERTICAL
-      gravity = Gravity.CENTER_HORIZONTAL
-      layoutParams = FrameLayout.LayoutParams(openW, FrameLayout.LayoutParams.WRAP_CONTENT)
-    }
-
-    val ringBox = FrameLayout(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(236f), dp(236f))
-      elevation = dpf(18f)
-    }
-
-    val dialBg = View(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(232f), dp(232f), Gravity.CENTER)
-      background = pillDrawable(Color.argb(145, 16, 19, 32), 116f)
-    }
-
-    val oArt = ImageView(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(186f), dp(186f), Gravity.CENTER)
-      scaleType = ImageView.ScaleType.CENTER_CROP
-      outlineProvider = object : ViewOutlineProvider() {
-        override fun getOutline(view: View, outline: Outline) {
-          outline.setOval(0, 0, view.width, view.height)
-        }
-      }
-      clipToOutline = true
-      setImageBitmap(appLogoBitmap)
-    }
-
-    val artScrim = View(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(186f), dp(186f), Gravity.CENTER)
-      background = pillDrawable(Color.argb(58, 0, 0, 0), 93f)
-    }
-
-    val rDial = WjRingDialView(appContext, maxPct = 150, isMiniRing = false).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(236f), dp(236f), Gravity.CENTER)
-      onDragStateChanged = { draggingNow, pctNow ->
-        if (draggingNow) {
-          openArtistRow?.visibility = View.GONE
-          openDragVolTextView?.text = if (pctNow <= 0) "Muted (0%)" else "Volume ${pctNow}%"
-          openDragVolTextView?.visibility = View.VISIBLE
-        } else {
-          openDragVolTextView?.visibility = View.GONE
-          openArtistRow?.visibility = View.VISIBLE
-        }
-      }
-      onVolumeChange = { pct, finalRelease ->
-        curVolPct = pct
-        isMutedState = pct <= 0
-        if (pct > 0) prevVolPct = pct
-        miniRingView?.setVolumeState(pct, isMutedState)
-        refreshMuteGlyph()
-        openDragVolTextView?.text = if (pct <= 0) "Muted (0%)" else "Volume ${pct}%"
-        if (finalRelease || abs(pct - lastState.volumePct) >= 2) {
-          dispatchVolumeFromOverlay(pct)
-        }
-      }
-    }
-
-    val ppBtn = ImageView(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(74f), dp(74f), Gravity.CENTER)
-      scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(Color.argb(66, 0, 0, 0), 37f)
-      contentDescription = "Play or pause WaveJam receiver audio"
-      setOnClickListener {
-        handleOverlayPlayPauseTap()
-      }
-    }
-
-    // Subtle top utility buttons (Mute, Minimize, Close)
-    val microFill = Color.argb(185, 22, 24, 34)
-    val microStroke = Color.argb(72, 255, 255, 255)
-    val topBar = LinearLayout(appContext).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-      layoutParams = FrameLayout.LayoutParams(
-        FrameLayout.LayoutParams.WRAP_CONTENT,
-        FrameLayout.LayoutParams.WRAP_CONTENT,
-        Gravity.TOP or Gravity.END,
-      ).apply {
-        topMargin = dp(4f)
-        rightMargin = dp(4f)
-      }
-    }
-
-    val muteBtn = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(26f), dp(26f)).apply { rightMargin = dp(5f) }
-      scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(microFill, 13f, microStroke, 0.8f)
-      contentDescription = "Mute receiver audio"
-      setImageDrawable(WjSpeakerWaveDrawable(Color.WHITE, 1, dpf(14f)))
-      setOnClickListener { handleOverlayMuteToggle() }
-    }
-
-    val mBtn = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(26f), dp(26f)).apply { rightMargin = dp(5f) }
-      scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(microFill, 13f, microStroke, 0.8f)
-      contentDescription = "Minimize Ring player"
-      setImageDrawable(WjMinimizeDrawable(Color.WHITE, dpf(13f)))
-      setOnClickListener { switchCollapsedState(nextCollapsed = true, animate = true) }
-    }
-
-    val cBtn = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(26f), dp(26f))
-      scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(microFill, 13f, microStroke, 0.8f)
-      contentDescription = "Close Ring player"
-      setImageDrawable(WjCloseDrawable(Color.WHITE, dpf(12f)))
-      setOnClickListener {
-        if (!demoMode) WaveJamCoordinator.shared?.dismissOverlayForBackground()
-        hide(reset = false)
-      }
-    }
-    topBar.addView(muteBtn)
-    topBar.addView(mBtn)
-    topBar.addView(cBtn)
-
-    ringBox.addView(dialBg)
-    ringBox.addView(oArt)
-    ringBox.addView(artScrim)
-    ringBox.addView(rDial)
-    ringBox.addView(ppBtn)
-    ringBox.addView(topBar)
-
-    val labelPill = LinearLayout(appContext).apply {
-      orientation = LinearLayout.VERTICAL
-      gravity = Gravity.CENTER_HORIZONTAL
-      background = pillDrawable(Color.argb(190, 14, 17, 30), 18f, Color.argb(55, 255, 255, 255), 0.8f)
-      setPadding(dp(16f), dp(7f), dp(16f), dp(7f))
-      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(8f)
-      }
-    }
-
-    val mutedWhite = Color.argb(198, 255, 255, 255)
-    val oTitle = TextView(appContext).apply {
-      setTextColor(Color.WHITE)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-      maxLines = 1
-      ellipsize = TextUtils.TruncateAt.END
-      gravity = Gravity.CENTER
-      text = "WaveJam Live"
-    }
-
-    val artistRow = LinearLayout(appContext).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER
-      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(1f)
-      }
-    }
-
-    val oSub = TextView(appContext).apply {
-      setTextColor(mutedWhite)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-      maxLines = 1
-      ellipsize = TextUtils.TruncateAt.END
-      maxWidth = dp(148f)
-      text = "Live Audio"
-    }
-
-    val oPeople = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(12f), dp(12f)).apply {
-        leftMargin = dp(6f)
-        rightMargin = dp(3f)
-      }
-      scaleType = ImageView.ScaleType.FIT_CENTER
-      setImageDrawable(WjPeopleDrawable(mutedWhite, dpf(12f)))
-    }
-
-    val oCount = TextView(appContext).apply {
-      setTextColor(mutedWhite)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-      maxLines = 1
-      text = "1"
-    }
-
-    artistRow.addView(oSub)
-    artistRow.addView(oPeople)
-    artistRow.addView(oCount)
-
-    val oDragVol = TextView(appContext).apply {
-      setTextColor(Color.WHITE)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-      maxLines = 1
-      visibility = View.GONE
-      text = "Volume 100%"
-    }
-
-    labelPill.addView(oTitle)
-    labelPill.addView(artistRow)
-    labelPill.addView(oDragVol)
-
-    rootCol.addView(ringBox)
-    rootCol.addView(labelPill)
-
-    container.addView(miniHit)
-    container.addView(rootCol)
-
-    openWrap = rootCol
-    miniArtView = mArt
-    miniWaveView = null
-    miniRingView = mRing
-    openArtView = oArt
-    openTitleView = oTitle
-    openArtistRow = artistRow
-    openSubTextView = oSub
-    openCountView = oCount
-    openDragVolTextView = oDragVol
-    openPlayPauseBtn = ppBtn
-    openMuteBtn = muteBtn
-    islandSlider = null
-    clearBarFill = null
-    ringDial = rDial
   }
 
   private fun handleOverlayPlayPauseTap() {
@@ -1285,6 +1033,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       val nextPlay = !lastState.isPlaying
       lastState = lastState.copy(isPlaying = nextPlay)
       applyState(lastState)
+      onDemoValuesChanged?.invoke(curVolPct, isMutedState, nextPlay)
       return
     }
     WaveJamCoordinator.shared?.handleLockScreenAction(WaveJamCaptureService.ACTION_TOGGLE_PLAY)
@@ -1298,6 +1047,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       curVolPct = nextPct
       lastState = lastState.copy(isMuted = nextMuted, volumePct = nextPct)
       applyState(lastState)
+      onDemoValuesChanged?.invoke(nextPct, nextMuted, lastState.isPlaying)
       return
     }
     WaveJamCoordinator.shared?.toggleReceiverMuteFromOverlay()
@@ -1307,6 +1057,8 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     if (demoMode) {
       lastState = lastState.copy(volumePct = pct, isMuted = pct <= 0)
       refreshMuteGlyph()
+      clearMiniRingView?.setVolumeState(pct, pct <= 0)
+      onDemoValuesChanged?.invoke(pct, pct <= 0, lastState.isPlaying)
       return
     }
     WaveJamCoordinator.shared?.setReceiverVolumeFromOverlay(pct)
@@ -1315,12 +1067,11 @@ class WaveJamReceiverIsland(private val appContext: Context) {
   private fun refreshMuteGlyph() {
     val btn = openMuteBtn ?: return
     val muted = isMutedState || curVolPct <= 0
-    val iconSz = if (currentStyle == STYLE_RING) dpf(14f) else dpf(17f)
-    val ink = when {
-      muted && currentStyle == STYLE_ISLAND -> Color.parseColor("#FF9168")
-      muted && currentStyle == STYLE_RING -> Color.parseColor("#FF9168")
-      currentStyle == STYLE_RING -> Color.WHITE
-      else -> Color.argb(168, 255, 255, 255)
+    val iconSz = dpf(17f)
+    val ink = if (muted && currentStyle == STYLE_ISLAND) {
+      Color.parseColor("#FF9168")
+    } else {
+      Color.argb(168, 255, 255, 255)
     }
     btn.setImageDrawable(if (muted) WjSpeakerMutedDrawable(ink, iconSz) else WjSpeakerWaveDrawable(ink, 0, iconSz))
     btn.contentDescription = if (muted) "Unmute receiver audio" else "Mute receiver audio"
@@ -1415,16 +1166,13 @@ class WaveJamReceiverIsland(private val appContext: Context) {
         val origin = computeIslandBaseOrigin(openW, openH)
         lp.x = origin.first
         lp.y = origin.second
-      } else if (currentStyle == STYLE_CLEAR_BAR) {
+      } else {
         lp.x = ((screenW - openW) / 2).coerceAtLeast(dp(12f))
         lp.y = if (hasCustomMiniPos) {
           savedMiniY.coerceIn(statusBarHeightPx() + dp(8f), (screenH - openH - dp(16f)).coerceAtLeast(statusBarHeightPx() + dp(8f)))
         } else {
           (screenH - openH - dp(80f)).coerceAtLeast(statusBarHeightPx() + dp(16f))
         }
-      } else {
-        lp.x = ((screenW - openW) / 2).coerceAtLeast(dp(12f))
-        lp.y = ((screenH - openH) / 2).coerceAtLeast(statusBarHeightPx() + dp(8f))
       }
       miniHit.visibility = View.GONE
       miniHit.scaleX = 1f
@@ -1466,6 +1214,9 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     try {
       windowMgr?.updateViewLayout(rv, lp)
     } catch (_: Exception) {
+    }
+    if (demoMode) {
+      onDemoStateChanged?.invoke(true, nextCollapsed)
     }
   }
 
@@ -1574,23 +1325,18 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     }
 
     miniWaveView?.setActiveState(s.isPlaying && !s.isMuted && s.volumePct > 0)
-    miniRingView?.setVolumeState(s.volumePct, s.isMuted || s.volumePct <= 0)
+    clearMiniRingView?.setVolumeState(s.volumePct, s.isMuted || s.volumePct <= 0)
     openTitleView?.text = s.title
     openSubTextView?.text = s.subtitle
     openCountView?.text = s.participantCount.toString()
 
     val ppInk = if (currentStyle == STYLE_CLEAR_BAR) Color.parseColor("#0E1120") else Color.WHITE
-    val ppSz = when (currentStyle) {
-      STYLE_CLEAR_BAR -> dpf(26f)
-      STYLE_RING -> dpf(44f)
-      else -> dpf(30f)
-    }
+    val ppSz = if (currentStyle == STYLE_CLEAR_BAR) dpf(26f) else dpf(30f)
     openPlayPauseBtn?.setImageDrawable(WjPlayPauseDrawable(ppInk, s.isPlaying, ppSz))
     refreshMuteGlyph()
 
     islandSlider?.setValue(if (s.isMuted) 0 else s.volumePct)
     clearBarFill?.setVolumeState(s.volumePct, s.isMuted || s.volumePct <= 0)
-    ringDial?.setVolumeState(s.volumePct, s.isMuted || s.volumePct <= 0)
   }
 
   private fun detachInternal() {
@@ -1603,6 +1349,19 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     miniShell = null
     openWrap = null
     params = null
+    miniArtView = null
+    miniWaveView = null
+    clearMiniRingView = null
+    openArtView = null
+    openTitleView = null
+    openArtistRow = null
+    openSubTextView = null
+    openCountView = null
+    openDragVolTextView = null
+    openPlayPauseBtn = null
+    openMuteBtn = null
+    islandSlider = null
+    clearBarFill = null
     miniArtView = null
     miniWaveView = null
     miniRingView = null

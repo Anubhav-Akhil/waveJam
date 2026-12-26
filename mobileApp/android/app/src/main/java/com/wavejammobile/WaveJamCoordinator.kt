@@ -191,6 +191,11 @@ class WaveJamCoordinator(
   @Volatile private var islandCalibOffsetYdp: Float = 0f
   @Volatile private var islandCalibWidthDp: Float = 0f
   @Volatile private var demoOverlayRole: String? = null
+  @Volatile private var demoHostVolPct: Int = 100
+  @Volatile private var demoHostPlaying: Boolean = true
+  @Volatile private var demoRecvVolPct: Int = 100
+  @Volatile private var demoRecvMuted: Boolean = false
+  @Volatile private var demoRecvPlaying: Boolean = true
   @Volatile private var lastConfigGeneration: Int = -1
   private val overlayPrefs by lazy {
     appContext.getSharedPreferences("wavejam_prefs", Context.MODE_PRIVATE)
@@ -665,6 +670,39 @@ class WaveJamCoordinator(
         ))
       }
     }
+    floatingOverlay.onDemoStateChanged = { active, collapsedNow ->
+      if (!active) {
+        if (demoOverlayRole == "host") demoOverlayRole = null
+      }
+      if (isUiForeground) {
+        emitEvent("wj:demo-state", mapOf(
+          "active" to active,
+          "collapsed" to collapsedNow,
+          "role" to "host",
+        ))
+      }
+    }
+    floatingOverlay.onDemoValuesChanged = { volPct, playingNow ->
+      demoHostVolPct = volPct.coerceIn(0, 140)
+      demoHostPlaying = playingNow
+    }
+    receiverIsland.onDemoStateChanged = { active, collapsedNow ->
+      if (!active) {
+        if (demoOverlayRole == "receiver") demoOverlayRole = null
+      }
+      if (isUiForeground) {
+        emitEvent("wj:demo-state", mapOf(
+          "active" to active,
+          "collapsed" to collapsedNow,
+          "role" to "receiver",
+        ))
+      }
+    }
+    receiverIsland.onDemoValuesChanged = { volPct, mutedNow, playingNow ->
+      demoRecvVolPct = volPct.coerceIn(0, 150)
+      demoRecvMuted = mutedNow
+      demoRecvPlaying = playingNow
+    }
   }
 
   private fun acquireRoomWifiLock() {
@@ -828,19 +866,32 @@ class WaveJamCoordinator(
   fun startOverlayDemo(roleDemo: String, collapsed: Boolean): Boolean {
     if (!WaveJamFloatingOverlay.canDrawOverlays(appContext)) return false
     val cleanRole = if (roleDemo.trim().lowercase() == "host") "host" else "receiver"
-    demoOverlayRole = cleanRole
-    if (cleanRole == "host") {
-      floatingOverlay.setCollapsedState(collapsed)
-    } else {
-      receiverIsland.setCollapsedState(collapsed)
+    if (demoOverlayRole == null) {
+      demoHostVolPct = (player.masterVolume * 100f).roundToInt().coerceIn(25, 140)
+      demoHostPlaying = if (isCapturing) (if (captureSourceType == "file") !filePausedState else !captureMuted) else true
+      demoRecvVolPct = (player.volume * 100f).roundToInt().coerceIn(25, 150)
+      demoRecvMuted = player.muted
+      demoRecvPlaying = true
     }
-    syncFloatingOverlay()
+    demoOverlayRole = cleanRole
+    syncFloatingOverlay(forceCollapsed = collapsed)
+    emitEvent("wj:demo-state", mapOf(
+      "active" to true,
+      "collapsed" to collapsed,
+      "role" to cleanRole,
+    ))
     return true
   }
 
   fun stopOverlayDemo() {
+    val prevRole = demoOverlayRole
     demoOverlayRole = null
     syncFloatingOverlay()
+    emitEvent("wj:demo-state", mapOf(
+      "active" to false,
+      "collapsed" to false,
+      "role" to (prevRole ?: "receiver"),
+    ))
   }
 
   fun setMasterVolumeFromOverlay(volPct: Int) {
@@ -952,7 +1003,7 @@ class WaveJamCoordinator(
     }
   }
 
-  fun syncFloatingOverlay() {
+  fun syncFloatingOverlay(forceCollapsed: Boolean? = null) {
     val demo = demoOverlayRole
     if (demo != null) {
       if (demo == "host") {
@@ -966,11 +1017,12 @@ class WaveJamCoordinator(
           title = demoTitle,
           codecLabel = codecText,
           participantCount = (onlineListenerIds.size + 1).coerceAtLeast(2),
-          isPlaying = true,
-          volumePct = (player.masterVolume * 100f).roundToInt().coerceIn(20, 140),
+          isPlaying = demoHostPlaying,
+          volumePct = demoHostVolPct,
           isDark = overlayDarkTheme,
           artwork = artBmp,
           demo = true,
+          forceCollapsed = forceCollapsed,
         )
       } else {
         floatingOverlay.hide()
@@ -981,12 +1033,13 @@ class WaveJamCoordinator(
           title = parsed.first.ifBlank { "Sprint" },
           subtitle = parsed.second.ifBlank { "Navaan Sandhu" },
           participantCount = roomMemberCount.coerceAtLeast(2),
-          isPlaying = true,
+          isPlaying = demoRecvPlaying,
           streamActive = true,
-          volumePct = (player.volume * 100f).roundToInt().coerceIn(20, 150),
-          isMuted = false,
+          volumePct = demoRecvVolPct,
+          isMuted = demoRecvMuted,
           artwork = artBmp,
           demo = true,
+          forceCollapsed = forceCollapsed,
         )
       }
       return

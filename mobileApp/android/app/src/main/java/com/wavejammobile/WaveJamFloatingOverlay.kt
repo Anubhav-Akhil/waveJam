@@ -41,23 +41,20 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Host Floating Controller supporting four selectable styles from Floating_player_code.zip:
+ * Host Floating Controller supporting three selectable styles:
  * 1) "smoked-glass" (`smoked-glass.html`) — Translucent smoked glass panel + small cover pill
  * 2) "cover-colour" (`cover-colour.html`) — Dynamic album-art palette panel & mini art+count pill
  * 3) "hardware" (`hardware.html`) — Tactile silver chassis, amber OLED display & working rotary knob
- * 4) "felt-tile" (`felt-tile.html`) — Sculpted white tile housing warm caramel felt bed & pebble keys
  */
 class WaveJamFloatingOverlay(private val appContext: Context) {
   companion object {
     const val STYLE_SMOKED_GLASS = "smoked-glass"
     const val STYLE_COVER_COLOUR = "cover-colour"
     const val STYLE_HARDWARE = "hardware"
-    const val STYLE_FELT_TILE = "felt-tile"
 
     fun normalizeStyle(raw: String?): String = when (raw?.trim()?.lowercase()) {
       STYLE_COVER_COLOUR, "cover-color", "cover", "color-cover" -> STYLE_COVER_COLOUR
       STYLE_HARDWARE -> STYLE_HARDWARE
-      STYLE_FELT_TILE, "felt" -> STYLE_FELT_TILE
       else -> STYLE_SMOKED_GLASS
     }
 
@@ -103,6 +100,8 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
   @Volatile private var collapsed: Boolean = false
   @Volatile private var attachedFlag: Boolean = false
   @Volatile private var demoMode: Boolean = false
+  var onDemoStateChanged: ((active: Boolean, collapsed: Boolean) -> Unit)? = null
+  var onDemoValuesChanged: ((volumePct: Int, isPlaying: Boolean) -> Unit)? = null
 
   // Persistent corner/side coordinates preserved across minimize/expand & close/reopen
   private var hasSavedPos: Boolean = false
@@ -284,6 +283,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     @Suppress("UNUSED_PARAMETER") isDark: Boolean,
     artwork: Bitmap? = null,
     demo: Boolean = false,
+    forceCollapsed: Boolean? = null,
   ) {
     if (!canDrawOverlays(appContext)) {
       hide()
@@ -304,7 +304,14 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     mainHandler.post {
       if (!canDrawOverlays(appContext)) return@post
       lastState = nextState
+      val wasAttached = attachedFlag
+      if (forceCollapsed != null) {
+        collapsed = forceCollapsed
+      }
       ensureAttached()
+      if (forceCollapsed != null && wasAttached) {
+        switchCollapsedState(forceCollapsed, animate = true)
+      }
       applyState(nextState)
     }
   }
@@ -333,7 +340,6 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     val wantedDp = when (currentStyle) {
       STYLE_COVER_COLOUR -> 356f
       STYLE_HARDWARE -> 352f
-      STYLE_FELT_TILE -> 348f
       else -> 344f
     }
     return min(dp(wantedDp), screenW - dp(24f))
@@ -344,7 +350,6 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     if (w > dp(48f)) return w
     return when (currentStyle) {
       STYLE_HARDWARE -> dp(74f)
-      STYLE_FELT_TILE -> dp(76f)
       STYLE_COVER_COLOUR -> dp(104f)
       else -> dp(96f)
     }
@@ -366,6 +371,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       val nextPlay = !lastState.isPlaying
       lastState = lastState.copy(isPlaying = nextPlay)
       applyState(lastState)
+      onDemoValuesChanged?.invoke(curVolPct, nextPlay)
       return
     }
     WaveJamCoordinator.shared?.handleLockScreenAction(WaveJamCaptureService.ACTION_TOGGLE_PLAY)
@@ -379,6 +385,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     if (demoMode) {
       lastState = lastState.copy(volumePct = pct)
       applyState(lastState)
+      onDemoValuesChanged?.invoke(pct, lastState.isPlaying)
       return
     }
     if (finalRelease || abs(pct - lastState.volumePct) >= 2) {
@@ -399,14 +406,17 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     if (demoMode) {
       lastState = lastState.copy(volumePct = nextVol)
       applyState(lastState)
+      onDemoValuesChanged?.invoke(nextVol, lastState.isPlaying)
       return
     }
     WaveJamCoordinator.shared?.setMasterVolumeFromOverlay(nextVol)
   }
 
   private fun handleCloseTap() {
-    if (!demoMode) WaveJamCoordinator.shared?.dismissOverlayForBackground()
+    val wasDemo = demoMode
+    if (!wasDemo) WaveJamCoordinator.shared?.dismissOverlayForBackground()
     hide()
+    if (wasDemo) onDemoStateChanged?.invoke(false, false)
   }
 
   @SuppressLint("ClickableViewAccessibility")
@@ -432,7 +442,6 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     when (currentStyle) {
       STYLE_COVER_COLOUR -> buildCoverColourStyle(container, winWidth)
       STYLE_HARDWARE -> buildHardwareStyle(container, winWidth)
-      STYLE_FELT_TILE -> buildFeltTileStyle(container, winWidth)
       else -> buildSmokedGlassStyle(container, winWidth)
     }
 
@@ -1268,280 +1277,6 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     muteBtn = muteB
   }
 
-  private fun buildFeltTileStyle(container: FrameLayout, winWidth: Int) {
-    val bezelGrad = GradientDrawable(
-      GradientDrawable.Orientation.TOP_BOTTOM,
-      intArrayOf(Color.parseColor("#FFFFFF"), Color.parseColor("#DDE0E8")),
-    ).apply {
-      shape = GradientDrawable.RECTANGLE
-      cornerRadius = dpf(38f)
-      setStroke(dp(1.2f).coerceAtLeast(1), Color.WHITE)
-    }
-    val miniBezelGrad = GradientDrawable(
-      GradientDrawable.Orientation.TOP_BOTTOM,
-      intArrayOf(Color.parseColor("#FFFFFF"), Color.parseColor("#DDE0E8")),
-    ).apply {
-      shape = GradientDrawable.RECTANGLE
-      cornerRadius = dpf(20f)
-      setStroke(dp(1f).coerceAtLeast(1), Color.WHITE)
-    }
-
-    // 1. Mini Felt Tile (`felt-tile.html`: 58x58 cream bezel + warm felt + 4 white eq bars + #1f7a3f count badge + title caption)
-    val miniCol = LinearLayout(appContext).apply {
-      orientation = LinearLayout.VERTICAL
-      gravity = Gravity.CENTER_HORIZONTAL
-      visibility = View.GONE
-      isClickable = true
-      layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT)
-    }
-    val tileBox = FrameLayout(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(64f), dp(62f))
-    }
-    val miniTile = FrameLayout(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(58f), dp(58f), Gravity.BOTTOM or Gravity.START)
-      background = miniBezelGrad
-      setPadding(dp(5f), dp(5f), dp(5f), dp(5f))
-      elevation = dpf(14f)
-    }
-    val miniFelt = FrameLayout(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-      background = WjFeltBedDrawable(14f, appContext.resources.displayMetrics.density)
-    }
-    val bWave = HostWaveBarsView(appContext, Color.WHITE).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(26f), dp(18f), Gravity.CENTER)
-    }
-    miniFelt.addView(bWave)
-    miniTile.addView(miniFelt)
-
-    val bCount = TextView(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(20f), dp(20f), Gravity.TOP or Gravity.END)
-      gravity = Gravity.CENTER
-      setTextColor(Color.WHITE)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-      background = pillDrawable(Color.parseColor("#1F7A3F"), 10f, Color.WHITE, 1.4f)
-      elevation = dpf(16f)
-      text = "1"
-    }
-    tileBox.addView(miniTile)
-    tileBox.addView(bCount)
-
-    val bTitle = TextView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(3f)
-      }
-      setPadding(dp(7f), dp(2f), dp(7f), dp(2f))
-      setTextColor(Color.WHITE)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-      background = pillDrawable(Color.argb(150, 18, 20, 28), 8f)
-      maxLines = 1
-      maxWidth = dp(78f)
-      ellipsize = TextUtils.TruncateAt.END
-      text = "WaveJam"
-    }
-    miniCol.addView(tileBox)
-    miniCol.addView(bTitle)
-
-    // 2. Expanded Felt Tile (`felt-tile.html`: outer cream bezel framing caramel felt bed + brown ink `#3b2300`)
-    val outerCard = FrameLayout(appContext).apply {
-      background = bezelGrad
-      setPadding(dp(11f), dp(11f), dp(11f), dp(11f))
-      elevation = dpf(18f)
-      layoutParams = FrameLayout.LayoutParams(winWidth, FrameLayout.LayoutParams.WRAP_CONTENT)
-    }
-    val feltBed = LinearLayout(appContext).apply {
-      orientation = LinearLayout.VERTICAL
-      background = WjFeltBedDrawable(28f, appContext.resources.displayMetrics.density)
-      setPadding(dp(16f), dp(15f), dp(16f), dp(15f))
-      layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
-    }
-
-    val espresso = Color.parseColor("#3B2300")
-    val espressoSub = Color.parseColor("#543400")
-    val pebbleWhite = Color.parseColor("#FBFBFD")
-
-    val topRow = LinearLayout(appContext).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-    }
-    val pebbleArtWrap = FrameLayout(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(48f), dp(48f)).apply { rightMargin = dp(11f) }
-      background = pillDrawable(pebbleWhite, 24f)
-      setPadding(dp(3f), dp(3f), dp(3f), dp(3f))
-      elevation = dpf(4f)
-    }
-    val oArt = ImageView(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-      scaleType = ImageView.ScaleType.CENTER_CROP
-      outlineProvider = object : ViewOutlineProvider() {
-        override fun getOutline(view: View, outline: Outline) {
-          outline.setOval(0, 0, view.width, view.height)
-        }
-      }
-      clipToOutline = true
-      setImageBitmap(appLogoBitmap)
-    }
-    pebbleArtWrap.addView(oArt)
-
-    val centerCol = LinearLayout(appContext).apply {
-      orientation = LinearLayout.VERTICAL
-      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-    }
-    val titleTv = TextView(appContext).apply {
-      setTextColor(espresso)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-      maxLines = 1
-      ellipsize = TextUtils.TruncateAt.END
-      text = "WaveJam Live"
-    }
-    val subTv = TextView(appContext).apply {
-      setTextColor(espressoSub)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-      maxLines = 1
-      ellipsize = TextUtils.TruncateAt.END
-      text = "waveJam Host"
-    }
-    centerCol.addView(titleTv)
-    centerCol.addView(subTv)
-
-    val mBtn = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(28f), dp(28f)).apply { rightMargin = dp(6f) }
-      scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(Color.argb(190, 255, 255, 255), 14f)
-      setImageDrawable(WjMinimizeDrawable(espresso, dpf(14f)))
-      setOnClickListener { switchCollapsedState(nextCollapsed = true, animate = true) }
-    }
-    val cBtn = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(28f), dp(28f))
-      scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(Color.argb(190, 255, 255, 255), 14f)
-      setImageDrawable(WjCloseDrawable(espresso, dpf(14f)))
-      setOnClickListener { handleCloseTap() }
-    }
-    topRow.addView(pebbleArtWrap)
-    topRow.addView(centerCol)
-    topRow.addView(mBtn)
-    topRow.addView(cBtn)
-
-    val sliderRow = LinearLayout(appContext).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(34f)).apply {
-        topMargin = dp(12f)
-        bottomMargin = dp(12f)
-      }
-    }
-    val slider = StyledLinearSlider(
-      appContext,
-      maxPct = 140,
-      trackColor = Color.parseColor("#9B5E04"),
-      fillColor = Color.parseColor("#734202"),
-      thumbColor = Color.WHITE,
-      trackHeightDp = 12f,
-      thumbRadiusDp = 12.5f,
-    ).apply {
-      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { rightMargin = dp(9f) }
-      onChanged = { pct, finalRelease -> handleVolumeChanged(pct, finalRelease) }
-    }
-    val pctTv = TextView(appContext).apply {
-      setTextColor(espresso)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-      gravity = Gravity.END
-      layoutParams = LinearLayout.LayoutParams(dp(38f), LinearLayout.LayoutParams.WRAP_CONTENT)
-      text = "100%"
-    }
-    sliderRow.addView(slider)
-    sliderRow.addView(pctTv)
-
-    val botRow = LinearLayout(appContext).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-    }
-    val metaCol = LinearLayout(appContext).apply {
-      orientation = LinearLayout.VERTICAL
-      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8f) }
-    }
-    val listTv = TextView(appContext).apply {
-      setTextColor(espresso)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-      text = "1 listening"
-    }
-    val cdTv = TextView(appContext).apply {
-      setTextColor(espressoSub)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-      maxLines = 1
-      ellipsize = TextUtils.TruncateAt.END
-      text = "ADPCM, 398K"
-    }
-    metaCol.addView(listTv)
-    metaCol.addView(cdTv)
-
-    val muteB = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(42f), dp(42f)).apply { rightMargin = dp(7f) }
-      scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(pebbleWhite, 21f)
-      elevation = dpf(4f)
-      setOnClickListener { handleToggleMute() }
-    }
-    val appB = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(42f), dp(42f)).apply { rightMargin = dp(7f) }
-      scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(pebbleWhite, 21f)
-      elevation = dpf(4f)
-      setImageDrawable(WjOpenAppDrawable(espresso, dpf(19f)))
-      setOnClickListener { openAppFromOverlay() }
-    }
-    val ppB = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(64f), dp(44f))
-      scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(pebbleWhite, 22f)
-      elevation = dpf(5f)
-      setOnClickListener { handlePlayPauseTap() }
-    }
-    botRow.addView(metaCol)
-    botRow.addView(muteB)
-    botRow.addView(appB)
-    botRow.addView(ppB)
-
-    feltBed.addView(topRow)
-    feltBed.addView(sliderRow)
-    feltBed.addView(botRow)
-    outerCard.addView(feltBed)
-
-    container.addView(miniCol)
-    container.addView(outerCard)
-
-    bubbleView = miniCol
-    expandedCard = outerCard
-    bubbleArtView = null
-    bubbleWaveView = bWave
-    bubbleCountView = bCount
-    bubbleTitleView = bTitle
-    bubblePlayPauseBtn = null
-    bubbleMiniKnob = null
-    bubbleBgFrame = miniTile
-    cardBgContainer = outerCard
-    openArtView = oArt
-    titleView = titleTv
-    subtitleView = subTv
-    listeningDotView = null
-    listeningTextView = listTv
-    codecView = cdTv
-    smokedSlider = null
-    linearSlider = slider
-    hardwareKnob = null
-    oledMeterView = null
-    volPctLabelView = pctTv
-    playPauseBtn = ppB
-    muteBtn = muteB
-  }
-
   private fun computeTargetX(targetWidth: Int): Int {
     val screenW = appContext.resources.displayMetrics.widthPixels
     val minX = dp(8f)
@@ -1632,6 +1367,9 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     try {
       windowMgr?.updateViewLayout(rv, lp)
     } catch (_: Exception) {
+    }
+    if (demoMode) {
+      onDemoStateChanged?.invoke(true, nextCollapsed)
     }
   }
 
@@ -1732,7 +1470,6 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     val muteInk = when (currentStyle) {
       STYLE_COVER_COLOUR -> if (muted) curCoverTheme.accentColor else curCoverTheme.inkColor
       STYLE_HARDWARE -> if (muted) Color.parseColor("#D8420F") else Color.parseColor("#1D1E22")
-      STYLE_FELT_TILE -> if (muted) Color.parseColor("#9E2A0E") else Color.parseColor("#3B2300")
       else -> Color.WHITE
     }
     muteBtn?.setImageDrawable(
@@ -1787,7 +1524,6 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     val ppInk = when (currentStyle) {
       STYLE_COVER_COLOUR -> curCoverTheme.pillDark
       STYLE_HARDWARE -> Color.WHITE
-      STYLE_FELT_TILE -> Color.parseColor("#3B2300")
       else -> Color.parseColor("#171922")
     }
     playPauseBtn?.setImageDrawable(WjPlayPauseDrawable(ppInk, s.isPlaying, dpf(23f)))

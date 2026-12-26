@@ -502,31 +502,23 @@ internal class WjHardwareMiniKnobView(ctx: Context, private val maxPct: Int = 14
 }
 
 /**
- * Interactive Circular Progress/Volume Ring dial for the Receiver `Ring` overlay style (`ring.html`).
+ * Circular volume progress ring wrapping Clear Bar's minimized album cover (`0..maxPct`),
+ * matching the volume selected in the Clear Bar slider.
  */
-internal class WjRingDialView(
+internal class WjClearMiniVolumeRingView(
   ctx: Context,
   private val maxPct: Int = 150,
-  private val isMiniRing: Boolean = false,
 ) : View(ctx) {
   private var valPct: Float = 100f
   private var isMutedState: Boolean = false
-  private var dragging: Boolean = false
-  private var strokeExtraFrac: Float = 0f
-  private var strokeAnim: ValueAnimator? = null
-  private var lastAngleDeg: Float = 0f
-  private var lastDispatchedAt: Long = 0L
-
-  var onVolumeChange: ((Int, Boolean) -> Unit)? = null
-  var onDragStateChanged: ((Boolean, Int) -> Unit)? = null
 
   private val density = ctx.resources.displayMetrics.density
   private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = Color.argb(88, 255, 255, 255)
+    color = Color.argb(48, 14, 17, 32)
     style = Paint.Style.STROKE
   }
   private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = Color.WHITE
+    color = Color.parseColor("#0E1120")
     style = Paint.Style.STROKE
     strokeCap = Paint.Cap.ROUND
   }
@@ -534,90 +526,19 @@ internal class WjRingDialView(
 
   fun setVolumeState(pct: Int, muted: Boolean) {
     val c = pct.coerceIn(0, maxPct).toFloat()
-    if (!dragging && (abs(c - valPct) >= 0.4f || muted != isMutedState)) {
+    if (abs(c - valPct) >= 0.4f || muted != isMutedState) {
       valPct = c
       isMutedState = muted
       invalidate()
     }
   }
 
-  private fun animateStroke(expanded: Boolean) {
-    strokeAnim?.cancel()
-    strokeAnim = ValueAnimator.ofFloat(strokeExtraFrac, if (expanded) 1f else 0f).apply {
-      duration = 160L
-      interpolator = DecelerateInterpolator(1.4f)
-      addUpdateListener {
-        strokeExtraFrac = it.animatedValue as Float
-        invalidate()
-      }
-      start()
-    }
-  }
-
-  private fun pointerAngleDeg(ev: MotionEvent): Float {
-    val cx = width / 2f
-    val cy = height / 2f
-    return (atan2((ev.y - cy).toDouble(), (ev.x - cx).toDouble()) * 180.0 / PI).toFloat()
-  }
-
-  @SuppressLint("ClickableViewAccessibility")
-  override fun onTouchEvent(event: MotionEvent): Boolean {
-    if (isMiniRing) return false
-    val cx = width / 2f
-    val cy = height / 2f
-    val dist = kotlin.math.hypot((event.x - cx).toDouble(), (event.y - cy).toDouble()).toFloat()
-    val outerR = min(width, height) / 2f
-    val innerR = outerR * 0.56f
-    when (event.actionMasked) {
-      MotionEvent.ACTION_DOWN -> {
-        if (dist < innerR) return false
-        dragging = true
-        parent?.requestDisallowInterceptTouchEvent(true)
-        lastAngleDeg = pointerAngleDeg(event)
-        animateStroke(true)
-        onDragStateChanged?.invoke(true, valPct.roundToInt())
-        return true
-      }
-      MotionEvent.ACTION_MOVE -> {
-        if (!dragging) return false
-        val nowAngle = pointerAngleDeg(event)
-        val turned = ((nowAngle - lastAngleDeg + 540f) % 360f) - 180f
-        lastAngleDeg = nowAngle
-        val next = (valPct + (turned / 360f) * maxPct.toFloat()).coerceIn(0f, maxPct.toFloat())
-        valPct = next
-        if (next > 0f) isMutedState = false
-        invalidate()
-        val nowMs = System.currentTimeMillis()
-        if (nowMs - lastDispatchedAt >= 45L) {
-          lastDispatchedAt = nowMs
-          onVolumeChange?.invoke(next.roundToInt(), false)
-        }
-        return true
-      }
-      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-        if (!dragging) return false
-        dragging = false
-        parent?.requestDisallowInterceptTouchEvent(false)
-        animateStroke(false)
-        val finalPct = valPct.roundToInt().coerceIn(0, maxPct)
-        onDragStateChanged?.invoke(false, finalPct)
-        onVolumeChange?.invoke(finalPct, true)
-        return true
-      }
-    }
-    return false
-  }
-
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
-    val strokeW = if (isMiniRing) {
-      3.5f * density
-    } else {
-      (10.5f + 5.5f * strokeExtraFrac) * density
-    }
+    val strokeW = 3.8f * density
     trackPaint.strokeWidth = strokeW
     fillPaint.strokeWidth = strokeW
-    val pad = strokeW / 2f + 1.5f * density
+    val pad = strokeW / 2f + 2.5f * density
     val w = width.toFloat().coerceAtLeast(pad * 2f + 2f)
     val h = height.toFloat().coerceAtLeast(pad * 2f + 2f)
     arcRect.set(pad, pad, w - pad, h - pad)
@@ -769,66 +690,4 @@ internal class WjClearBarFillView(ctx: Context, private val maxPct: Int = 150) :
     canvas.restore()
     canvas.drawRoundRect(pillRect, r, r, strokePaint)
   }
-}
-
-/**
- * Warm textured caramel-amber felt bed (`felt-tile.html`) drawn crisply with inset rim lighting.
- */
-internal class WjFeltBedDrawable(private val cornerDp: Float, private val density: Float) : Drawable() {
-  private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-  private val grainDark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = Color.argb(38, 92, 49, 0)
-    style = Paint.Style.FILL
-  }
-  private val grainLight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = Color.argb(34, 245, 190, 90)
-    style = Paint.Style.FILL
-  }
-  private val innerRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = Color.argb(72, 74, 38, 0)
-    style = Paint.Style.STROKE
-    strokeWidth = 2.2f * density
-  }
-  private val rect = RectF()
-  private var lastW = 0
-  private var lastH = 0
-
-  override fun draw(canvas: Canvas) {
-    val w = bounds.width().toFloat()
-    val h = bounds.height().toFloat()
-    if (w <= 0f || h <= 0f) return
-    val rad = cornerDp * density
-    if (lastW != bounds.width() || lastH != bounds.height()) {
-      lastW = bounds.width()
-      lastH = bounds.height()
-      basePaint.shader = RadialGradient(
-        w * 0.5f, h * 0.25f, w * 0.85f,
-        intArrayOf(Color.parseColor("#C77C12"), Color.parseColor("#B8700C"), Color.parseColor("#9C5B04")),
-        floatArrayOf(0f, 0.55f, 1f),
-        Shader.TileMode.CLAMP,
-      )
-    }
-    rect.set(0f, 0f, w, h)
-    canvas.drawRoundRect(rect, rad, rad, basePaint)
-    val step = 11f * density
-    var idx = 0
-    var py = 6f * density
-    while (py < h - 4f * density) {
-      var px = 6f * density + if ((idx and 1) == 1) step * 0.45f else 0f
-      while (px < w - 4f * density) {
-        val hVal = ((idx * 31 + px.toInt() * 17) and 7)
-        canvas.drawCircle(px, py, 1.0f * density, if (hVal < 4) grainDark else grainLight)
-        px += step
-      }
-      idx++
-      py += step * 0.85f
-    }
-    rect.set(1.1f * density, 1.1f * density, w - 1.1f * density, h - 1.1f * density)
-    canvas.drawRoundRect(rect, (rad - density).coerceAtLeast(4f), (rad - density).coerceAtLeast(4f), innerRim)
-  }
-
-  override fun setAlpha(alpha: Int) {}
-  override fun setColorFilter(cf: android.graphics.ColorFilter?) {}
-  @Deprecated("Deprecated in Java")
-  override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }

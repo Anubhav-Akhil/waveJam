@@ -22,12 +22,13 @@ import {
   ShuffleIcon,
   SkipNextIcon,
   SkipPrevIcon,
+  TrashIcon,
   UpdateArrowIcon,
 } from '../src/components/Icons';
 import { QrCodeSvg } from '../src/components/QrCodeSvg';
 import { TouchSlider } from '../src/components/TouchSlider';
 import { normalizeServerUrl, parseScannedQrPayload, WaveJamNative } from '../src/native/WaveJamNative';
-import { STATUS_EVENTS } from '../src/types/jam';
+import { HOST_OVERLAY_STYLES, RECEIVER_OVERLAY_STYLES, STATUS_EVENTS } from '../src/types/jam';
 
 jest.setTimeout(15000);
 
@@ -3032,7 +3033,11 @@ test('Floating style pickers, Island calibration, Demo setup & native style buil
   const fs = require('fs');
   const path = require('path');
 
+  expect(HOST_OVERLAY_STYLES.map((s) => s.id)).toEqual(['smoked-glass', 'cover-colour', 'hardware']);
+  expect(RECEIVER_OVERLAY_STYLES.map((s) => s.id)).toEqual(['island', 'clear-bar']);
+
   const prevAvailable = WaveJamNative.isAvailable;
+  const origAddListener = WaveJamNative.addListener;
   const origConnect = WaveJamNative.connect;
   const origGetPref = WaveJamNative.getPref;
   const origSetPref = WaveJamNative.setPref;
@@ -3046,7 +3051,13 @@ test('Floating style pickers, Island calibration, Demo setup & native style buil
   const origStartDemo = WaveJamNative.startOverlayDemo;
   const origStopDemo = WaveJamNative.stopOverlayDemo;
 
+  const listeners: Record<string, (p: any) => void> = {};
+
   WaveJamNative.isAvailable = true;
+  WaveJamNative.addListener = jest.fn((event: string, cb: (p: any) => void) => {
+    listeners[event] = cb;
+    return { remove: jest.fn() };
+  });
   WaveJamNative.connect = jest.fn();
   WaveJamNative.getPref = jest.fn().mockResolvedValue('');
   WaveJamNative.setPref = jest.fn();
@@ -3100,18 +3111,14 @@ test('Floating style pickers, Island calibration, Demo setup & native style buil
 
     expect(tree!.root.findByProps({ testID: 'overlay-customizer-modal' })).toBeTruthy();
 
-    // Test selecting Clear Bar & Ring on Receiver tab
+    // Felt Tile & Ring Dial must be removed; Clear Bar & Dynamic Island present
+    expect(tree!.root.findAllByProps({ testID: 'modal-receiver-style-ring' })).toHaveLength(0);
     await ReactTestRenderer.act(async () => {
       tree!.root.findByProps({ testID: 'modal-receiver-style-clear-bar' }).props.onPress();
     });
     expect(WaveJamNative.setReceiverOverlayStyle).toHaveBeenCalledWith('clear-bar');
 
-    await ReactTestRenderer.act(async () => {
-      tree!.root.findByProps({ testID: 'modal-receiver-style-ring' }).props.onPress();
-    });
-    expect(WaveJamNative.setReceiverOverlayStyle).toHaveBeenCalledWith('ring');
-
-    // Switch back to Island & test Calibration + Live Demo
+    // Switch back to Island & test Calibration + Interactive Demo toggle & Trash hide button
     await ReactTestRenderer.act(async () => {
       tree!.root.findByProps({ testID: 'modal-receiver-style-island' }).props.onPress();
     });
@@ -3120,28 +3127,64 @@ test('Floating style pickers, Island calibration, Demo setup & native style buil
     });
     expect(WaveJamNative.setIslandCalibration).toHaveBeenCalledWith('below', 0, 0, expect.any(Number));
 
+    const isChipSelected = (node: any) =>
+      Array.isArray(node.props.style) && Boolean(node.props.style[1]);
+
+    // Click Show Expanded -> highlights Show Expanded, shows Trash hide button beside it
+    await ReactTestRenderer.act(async () => {
+      await tree!.root.findByProps({ testID: 'overlay-demo-expanded' }).props.onPress();
+    });
+    expect(WaveJamNative.startOverlayDemo).toHaveBeenCalledWith('receiver', false);
+    expect(isChipSelected(tree!.root.findByProps({ testID: 'overlay-demo-expanded' }))).toBe(true);
+    expect(isChipSelected(tree!.root.findByProps({ testID: 'overlay-demo-collapsed' }))).toBe(false);
+
+    const stopBtn = tree!.root.findByProps({ testID: 'overlay-demo-stop' });
+    expect(stopBtn.findByType(TrashIcon)).toBeTruthy();
+    const rowChildren = stopBtn.parent!.children as any[];
+    const expandedIdx = rowChildren.findIndex((c) => c?.props?.testID === 'overlay-demo-expanded');
+    const stopIdx = rowChildren.findIndex((c) => c?.props?.testID === 'overlay-demo-stop');
+    expect(expandedIdx).toBeGreaterThanOrEqual(0);
+    expect(stopIdx).toBe(expandedIdx + 1);
+
+    // Click Show Mini Pill -> deselects Show Expanded & highlights only Show Mini Pill
     await ReactTestRenderer.act(async () => {
       await tree!.root.findByProps({ testID: 'overlay-demo-collapsed' }).props.onPress();
     });
     expect(WaveJamNative.startOverlayDemo).toHaveBeenCalledWith('receiver', true);
+    expect(isChipSelected(tree!.root.findByProps({ testID: 'overlay-demo-collapsed' }))).toBe(true);
+    expect(isChipSelected(tree!.root.findByProps({ testID: 'overlay-demo-expanded' }))).toBe(false);
 
-    // Switch to Host tab inside Customizer and select Color Cover, Hardware Knob & Felt Tile
+    // Click Show Mini Pill again while selected -> deselects & stops Demo
+    await ReactTestRenderer.act(async () => {
+      await tree!.root.findByProps({ testID: 'overlay-demo-collapsed' }).props.onPress();
+    });
+    expect(WaveJamNative.stopOverlayDemo).toHaveBeenCalledTimes(1);
+    expect(isChipSelected(tree!.root.findByProps({ testID: 'overlay-demo-collapsed' }))).toBe(false);
+    expect(tree!.root.findAllByProps({ testID: 'overlay-demo-stop' })).toHaveLength(0);
+
+    // Native wj:demo-state event syncs Expanded highlight & Trash button
+    await ReactTestRenderer.act(async () => {
+      listeners['wj:demo-state']?.({ active: true, collapsed: false, role: 'receiver' });
+    });
+    expect(isChipSelected(tree!.root.findByProps({ testID: 'overlay-demo-expanded' }))).toBe(true);
+    expect(tree!.root.findByProps({ testID: 'overlay-demo-stop' })).toBeTruthy();
+
+    // Switch to Host tab inside Customizer: Felt Tile removed; Color Cover & Hardware Knob work
     await ReactTestRenderer.act(async () => {
       tree!.root.findByProps({ testID: 'customizer-tab-host' }).props.onPress();
     });
+    expect(tree!.root.findAllByProps({ testID: 'modal-host-style-felt-tile' })).toHaveLength(0);
     await ReactTestRenderer.act(async () => {
       tree!.root.findByProps({ testID: 'modal-host-style-hardware' }).props.onPress();
-      tree!.root.findByProps({ testID: 'modal-host-style-felt-tile' }).props.onPress();
       tree!.root.findByProps({ testID: 'modal-host-style-cover-colour' }).props.onPress();
     });
     expect(WaveJamNative.setHostOverlayStyle).toHaveBeenCalledWith('hardware');
-    expect(WaveJamNative.setHostOverlayStyle).toHaveBeenCalledWith('felt-tile');
     expect(WaveJamNative.setHostOverlayStyle).toHaveBeenCalledWith('cover-colour');
 
     await ReactTestRenderer.act(async () => {
       tree!.root.findByProps({ testID: 'overlay-customizer-close' }).props.onPress();
     });
-    expect(WaveJamNative.stopOverlayDemo).toHaveBeenCalled();
+    expect(WaveJamNative.stopOverlayDemo).toHaveBeenCalledTimes(2);
 
     const rootDir = fs.existsSync(path.resolve('android/app/src/main/java/com/wavejammobile'))
       ? path.resolve('.')
@@ -3152,20 +3195,25 @@ test('Floating style pickers, Island calibration, Demo setup & native style buil
     const hostOverlayKt = fs.readFileSync(path.join(androidDir, 'WaveJamFloatingOverlay.kt'), 'utf8');
 
     expect(helpersKt).toContain('class WjHardwareKnobView');
-    expect(helpersKt).toContain('class WjRingDialView');
+    expect(helpersKt).not.toContain('WjRingDialView');
     expect(helpersKt).toContain('class WjClearBarFillView');
+    expect(helpersKt).toContain('class WjClearMiniVolumeRingView');
     expect(helpersKt).toContain('class WjSpeakerMutedDrawable');
-    expect(helpersKt).toContain('class WjFeltBedDrawable');
+    expect(helpersKt).not.toContain('WjFeltBedDrawable');
     expect(helpersKt).toContain('object WjCoverPalette');
     expect(islandKt).toContain('STYLE_CLEAR_BAR');
-    expect(islandKt).toContain('STYLE_RING');
+    expect(islandKt).toContain('clearMiniRingView');
+    expect(islandKt).not.toContain('STYLE_RING');
     expect(islandKt).toContain('FLAG_NOT_TOUCH_MODAL');
     expect(islandKt).toContain('fun applyCalibration');
+    expect(islandKt).toContain('onDemoStateChanged');
     expect(hostOverlayKt).toContain('STYLE_COVER_COLOUR');
     expect(hostOverlayKt).toContain('STYLE_HARDWARE');
-    expect(hostOverlayKt).toContain('STYLE_FELT_TILE');
+    expect(hostOverlayKt).not.toContain('STYLE_FELT_TILE');
+    expect(hostOverlayKt).toContain('onDemoStateChanged');
   } finally {
     WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.addListener = origAddListener;
     WaveJamNative.connect = origConnect;
     WaveJamNative.getPref = origGetPref;
     WaveJamNative.setPref = origSetPref;
