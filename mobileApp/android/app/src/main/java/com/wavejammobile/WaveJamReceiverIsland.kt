@@ -1,5 +1,6 @@
 package com.wavejammobile
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -38,19 +39,22 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Dynamic Island-style floating mini player overlay exclusively for WaveJam Receivers:
- * - Minimized Island: top-center black capsule clearing the camera cutout with rounded-square
- *   album artwork (left) and 4 live warm-orange audio equalizer bars (right).
- * - Open Island: wide sleek pitch-black top card with squircle album art, Song Title +
- *   Artist + Participant icon/count, crisp Play/Pause toggle, smooth 0-150% capsule volume
- *   slider flanked by speaker glyphs, and matching monochrome Minimize (−) / Close (✕) buttons.
+ * Exact implementation of the `island.html` Dynamic Island floating player for WaveJam Receivers:
+ * - Minimized Island (`126x37dp`, `18.5dp` radius inside a `138x49dp` hit target):
+ *   Left `24x24dp` squircle (`7dp` radius) artwork + right 4-bar coral-orange (`#FF9168`) equalizer.
+ * - Open Island (`366dp` wide max, `156dp` tall, `42dp` radius, `#000000` fill):
+ *   `62x62dp` squircle (`20dp` radius) cover, `18sp` bold title, `15sp` muted artist + listeners (`👥 2`)
+ *   which transitions dynamically to `Volume X%` while dragging the volume track, crisp white `34dp`
+ *   Play/Pause icon, animated `6dp -> 12dp` capsule track (`#FFFFFF` over `rgba(255,255,255,0.24)`),
+ *   speaker-low & speaker-3-wave icons, plus matching monochrome Minimize (−) and Close (✕) controls.
  */
 class WaveJamReceiverIsland(private val appContext: Context) {
   private val mainHandler = Handler(Looper.getMainLooper())
   private var windowMgr: WindowManager? = null
   private var rootContainer: FrameLayout? = null
-  private var minimizedPill: LinearLayout? = null
-  private var openCard: LinearLayout? = null
+  private var miniHitWrap: FrameLayout? = null
+  private var miniShell: FrameLayout? = null
+  private var openCard: FrameLayout? = null
   private var params: WindowManager.LayoutParams? = null
 
   @Volatile private var collapsed: Boolean = false
@@ -65,16 +69,13 @@ class WaveJamReceiverIsland(private val appContext: Context) {
   private var miniWaveView: IslandWaveBarsView? = null
 
   // Open Island views
-  private var openMinBtn: ImageView? = null
-  private var openCloseBtn: ImageView? = null
   private var openArtView: ImageView? = null
   private var openTitleView: TextView? = null
+  private var openArtistRow: LinearLayout? = null
   private var openSubTextView: TextView? = null
-  private var openPeopleIcon: ImageView? = null
   private var openCountView: TextView? = null
+  private var openDragVolTextView: TextView? = null
   private var openPlayPauseBtn: ImageView? = null
-  private var volLowBtn: ImageView? = null
-  private var volHighBtn: ImageView? = null
   private var volSlider: CapsuleVolumeBar? = null
 
   private var curVolPct: Int = 140
@@ -115,7 +116,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
   private fun dpf(v: Float): Float =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, appContext.resources.displayMetrics)
 
-  private fun pillDrawable(fillHex: Int, radiusDp: Float, strokeHex: Int? = null, strokeDp: Float = 0.85f): GradientDrawable {
+  private fun pillDrawable(fillHex: Int, radiusDp: Float, strokeHex: Int? = null, strokeDp: Float = 0.8f): GradientDrawable {
     return GradientDrawable().apply {
       shape = GradientDrawable.RECTANGLE
       cornerRadius = dpf(radiusDp)
@@ -133,7 +134,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       if (drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled) {
         drawable.bitmap
       } else {
-        val size = dp(48f).coerceAtLeast(96)
+        val size = dp(62f).coerceAtLeast(96)
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         drawable.setBounds(0, 0, size, size)
@@ -212,13 +213,14 @@ class WaveJamReceiverIsland(private val appContext: Context) {
 
   private fun openWidthPx(): Int {
     val screenW = appContext.resources.displayMetrics.widthPixels
-    return min(dp(352f), screenW - dp(20f))
+    return min(dp(366f), screenW - dp(24f))
   }
 
-  private fun miniWidthPx(): Int {
-    val w = minimizedPill?.width ?: 0
-    return if (w > dp(70f)) w else dp(136f)
-  }
+  private fun miniHitWidthPx(): Int = dp(138f)
+
+  private fun miniHitHeightPx(): Int = dp(49f)
+
+  private fun openHeightPx(): Int = dp(156f)
 
   private fun openAppFromIsland() {
     try {
@@ -238,151 +240,148 @@ class WaveJamReceiverIsland(private val appContext: Context) {
 
     val screenW = appContext.resources.displayMetrics.widthPixels
     val openW = openWidthPx()
-    val pillBg = Color.parseColor("#000000")
-    val pillBorder = Color.parseColor("#24FFFFFF")
-    val ink = Color.parseColor("#FFFFFF")
-    val muted = Color.parseColor("#A1A1AA")
+    val openH = openHeightPx()
+    val miniHitW = miniHitWidthPx()
+    val miniHitH = miniHitHeightPx()
+
+    val mutedText = Color.argb(168, 255, 255, 255) // rgba(255,255,255,0.66)
     val microBtnFill = Color.parseColor("#18181B")
-    val microBtnStroke = Color.parseColor("#2E2E34")
-    val microBtnInk = Color.parseColor("#E4E4E7")
-    val handleHex = Color.parseColor("#38383C")
+    val microBtnStroke = Color.parseColor("#2A2A2E")
+    val microBtnInk = Color.argb(210, 255, 255, 255)
 
     if (!hasCustomMiniPos) {
-      savedMiniX = ((screenW - dp(136f)) / 2).coerceAtLeast(dp(8f))
+      savedMiniX = ((screenW - miniHitW) / 2).coerceAtLeast(dp(6f))
       savedMiniY = statusBarHeightPx() + dp(2f)
     }
 
     val container = FrameLayout(appContext)
 
-    // 1. Minimized Top Dynamic Island Pill: [Squircle Art] [Camera Cutout Gap] [4 Orange Bars]
-    val mini = LinearLayout(appContext).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-      background = pillDrawable(pillBg, 999f, pillBorder, 0.75f)
-      setPadding(dp(7f), dp(5f), dp(10f), dp(5f))
-      elevation = dpf(14f)
+    // 1. Minimized Island (`island.html`: shell 126x37dp, r=18.5dp inside 138x49dp easy-tap zone)
+    val miniHit = FrameLayout(appContext).apply {
+      layoutParams = FrameLayout.LayoutParams(miniHitW, miniHitH)
       isClickable = true
-      layoutParams = FrameLayout.LayoutParams(dp(136f), dp(32f))
       visibility = View.GONE
     }
 
+    val miniShellView = FrameLayout(appContext).apply {
+      layoutParams = FrameLayout.LayoutParams(dp(126f), dp(37f), Gravity.CENTER)
+      background = pillDrawable(Color.BLACK, 18.5f, Color.parseColor("#1EFFFFFF"), 0.7f)
+      elevation = dpf(14f)
+    }
+
     val mArt = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(22f), dp(22f))
+      layoutParams = FrameLayout.LayoutParams(dp(24f), dp(24f), Gravity.START or Gravity.CENTER_VERTICAL).apply {
+        leftMargin = dp(7f)
+      }
       scaleType = ImageView.ScaleType.CENTER_CROP
       outlineProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: Outline) {
-          outline.setRoundRect(0, 0, view.width, view.height, dpf(6f))
+          outline.setRoundRect(0, 0, view.width, view.height, dpf(7f))
         }
       }
       clipToOutline = true
       setImageBitmap(appLogoBitmap)
     }
 
-    val cutoutSpacer = View(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(0, dp(1f), 1f)
-    }
-
     val mWave = IslandWaveBarsView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(22f), dp(18f))
-    }
-
-    mini.addView(mArt)
-    mini.addView(cutoutSpacer)
-    mini.addView(mWave)
-
-    // 2. Open Dynamic Island Card matching uploaded design + compact monochrome Minimize & Close buttons
-    val card = LinearLayout(appContext).apply {
-      orientation = LinearLayout.VERTICAL
-      background = pillDrawable(pillBg, 30f, pillBorder, 0.85f)
-      setPadding(dp(16f), dp(9f), dp(16f), dp(15f))
-      elevation = dpf(20f)
-      layoutParams = FrameLayout.LayoutParams(openW, FrameLayout.LayoutParams.WRAP_CONTENT)
-    }
-
-    // Subtle monochrome top utility row: [spacer] [center drag bar] [(−) (✕)]
-    val topBar = FrameLayout(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22f)).apply {
-        bottomMargin = dp(4f)
+      layoutParams = FrameLayout.LayoutParams(dp(20f), dp(16f), Gravity.END or Gravity.CENTER_VERTICAL).apply {
+        rightMargin = dp(13f)
       }
     }
 
-    val grabHandle = View(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(30f), dp(3.5f), Gravity.CENTER)
-      background = pillDrawable(handleHex, 999f)
+    miniShellView.addView(mArt)
+    miniShellView.addView(mWave)
+    miniHit.addView(miniShellView)
+
+    // 2. Open Island Card (`island.html`: shell width 366dp max, height 156dp, radius 42dp, pure #000)
+    val card = FrameLayout(appContext).apply {
+      layoutParams = FrameLayout.LayoutParams(openW, openH)
+      background = pillDrawable(Color.BLACK, 42f, Color.parseColor("#1EFFFFFF"), 0.75f)
+      elevation = dpf(22f)
     }
 
-    val miniCloseRow = LinearLayout(appContext).apply {
+    // Subtle monochrome top-right Minimize (−) & Close (✕) controls matching the Island theme
+    val topUtility = LinearLayout(appContext).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL)
+      layoutParams = FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.WRAP_CONTENT,
+        FrameLayout.LayoutParams.WRAP_CONTENT,
+        Gravity.TOP or Gravity.END,
+      ).apply {
+        topMargin = dp(9f)
+        rightMargin = dp(22f)
+      }
     }
 
     val mBtn = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(20f), dp(20f)).apply { rightMargin = dp(6f) }
+      layoutParams = LinearLayout.LayoutParams(dp(19f), dp(19f)).apply { rightMargin = dp(6f) }
       scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(microBtnFill, 10f, microBtnStroke, 0.8f)
+      background = pillDrawable(microBtnFill, 9.5f, microBtnStroke, 0.8f)
       contentDescription = "Minimize receiver island"
-      setImageDrawable(MinimizeDrawable(microBtnInk, dpf(11f)))
+      setImageDrawable(MinimizeDrawable(microBtnInk, dpf(10.5f)))
       setOnClickListener {
         switchCollapsedState(nextCollapsed = true, animate = true)
       }
     }
 
     val cBtn = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(20f), dp(20f))
+      layoutParams = LinearLayout.LayoutParams(dp(19f), dp(19f))
       scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(microBtnFill, 10f, microBtnStroke, 0.8f)
+      background = pillDrawable(microBtnFill, 9.5f, microBtnStroke, 0.8f)
       contentDescription = "Close receiver island"
-      setImageDrawable(CloseDrawable(microBtnInk, dpf(10.5f)))
+      setImageDrawable(CloseDrawable(microBtnInk, dpf(10f)))
       setOnClickListener {
         WaveJamCoordinator.shared?.dismissOverlayForBackground()
         hide(reset = false)
       }
     }
 
-    miniCloseRow.addView(mBtn)
-    miniCloseRow.addView(cBtn)
-    topBar.addView(grabHandle)
-    topBar.addView(miniCloseRow)
+    topUtility.addView(mBtn)
+    topUtility.addView(cBtn)
 
-    // Middle track row: [Squircle Art] [Title / Artist 👥 Count] [Crisp White Play/Pause]
-    val mediaRow = LinearLayout(appContext).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-    }
-
+    // Cover image (`island.html`: left 20dp, top 22dp, 62x62dp, radius 20dp)
     val oArt = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(50f), dp(50f)).apply { rightMargin = dp(13f) }
+      layoutParams = FrameLayout.LayoutParams(dp(62f), dp(62f), Gravity.TOP or Gravity.START).apply {
+        leftMargin = dp(20f)
+        topMargin = dp(22f)
+      }
       scaleType = ImageView.ScaleType.CENTER_CROP
-      background = pillDrawable(Color.parseColor("#161618"), 13f)
+      background = pillDrawable(Color.parseColor("#161618"), 20f)
       outlineProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: Outline) {
-          outline.setRoundRect(0, 0, view.width, view.height, dpf(13f))
+          outline.setRoundRect(0, 0, view.width, view.height, dpf(20f))
         }
       }
       clipToOutline = true
       setImageBitmap(appLogoBitmap)
     }
 
+    // Track metadata (`island.html`: left 98dp, top 30dp, between cover and Play button)
     val metaCol = LinearLayout(appContext).apply {
       orientation = LinearLayout.VERTICAL
       gravity = Gravity.CENTER_VERTICAL
-      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-        rightMargin = dp(10f)
+      layoutParams = FrameLayout.LayoutParams(
+        (openW - dp(170f)).coerceAtLeast(dp(120f)),
+        FrameLayout.LayoutParams.WRAP_CONTENT,
+        Gravity.TOP or Gravity.START,
+      ).apply {
+        leftMargin = dp(98f)
+        topMargin = dp(30f)
       }
     }
 
     val oTitle = TextView(appContext).apply {
-      setTextColor(ink)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+      setTextColor(Color.WHITE)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      letterSpacing = -0.02f
       maxLines = 1
       ellipsize = TextUtils.TruncateAt.END
       text = "WaveJam Live"
     }
 
-    val subRow = LinearLayout(appContext).apply {
+    val artistRow = LinearLayout(appContext).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -391,40 +390,60 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     }
 
     val oSub = TextView(appContext).apply {
-      setTextColor(muted)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+      setTextColor(mutedText)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
       typeface = Typeface.SANS_SERIF
+      letterSpacing = -0.01f
       maxLines = 1
       ellipsize = TextUtils.TruncateAt.END
-      maxWidth = (openW - dp(182f)).coerceAtLeast(dp(90f))
-      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        rightMargin = dp(8f)
-      }
+      maxWidth = (openW - dp(218f)).coerceAtLeast(dp(80f))
       text = "Waiting for host"
     }
 
     val oPeople = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(12f), dp(12f)).apply { rightMargin = dp(3.5f) }
+      layoutParams = LinearLayout.LayoutParams(dp(13f), dp(13f)).apply {
+        leftMargin = dp(7f)
+        rightMargin = dp(3.5f)
+      }
       scaleType = ImageView.ScaleType.FIT_CENTER
-      setImageDrawable(PeopleDrawable(muted, dpf(12f)))
+      setImageDrawable(PeopleDrawable(mutedText, dpf(13f)))
     }
 
     val oCount = TextView(appContext).apply {
-      setTextColor(muted)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      setTextColor(mutedText)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
       typeface = Typeface.SANS_SERIF
       maxLines = 1
       text = "1"
     }
 
-    subRow.addView(oSub)
-    subRow.addView(oPeople)
-    subRow.addView(oCount)
-    metaCol.addView(oTitle)
-    metaCol.addView(subRow)
+    artistRow.addView(oSub)
+    artistRow.addView(oPeople)
+    artistRow.addView(oCount)
 
+    // Shown cleanly instead of artist/listeners while dragging volume (`island.html`: .volume-text)
+    val oDragVol = TextView(appContext).apply {
+      setTextColor(mutedText)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+      typeface = Typeface.SANS_SERIF
+      maxLines = 1
+      visibility = View.GONE
+      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        topMargin = dp(2f)
+      }
+      text = "Volume 100%"
+    }
+
+    metaCol.addView(oTitle)
+    metaCol.addView(artistRow)
+    metaCol.addView(oDragVol)
+
+    // Play/Pause button (`island.html`: right 14dp, top 28dp, box 52x52dp, icon 32dp, #FFFFFF)
     val ppBtn = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(38f), dp(38f))
+      layoutParams = FrameLayout.LayoutParams(dp(52f), dp(52f), Gravity.TOP or Gravity.END).apply {
+        rightMargin = dp(14f)
+        topMargin = dp(28f)
+      }
       scaleType = ImageView.ScaleType.CENTER
       contentDescription = "Play or pause WaveJam receiver audio"
       setOnClickListener {
@@ -432,23 +451,26 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       }
     }
 
-    mediaRow.addView(oArt)
-    mediaRow.addView(metaCol)
-    mediaRow.addView(ppBtn)
-
-    // Bottom volume slider row: [Speaker Low] [Capsule Bar 0..150%] [Speaker High]
+    // Bottom volume row (`island.html`: left 22dp, right 22dp, top 98dp, height 44dp, gap 10dp)
     val volRow = LinearLayout(appContext).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(13f)
+      layoutParams = FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.MATCH_PARENT,
+        dp(44f),
+        Gravity.TOP or Gravity.START,
+      ).apply {
+        leftMargin = dp(22f)
+        rightMargin = dp(22f)
+        topMargin = dp(98f)
       }
     }
 
     val vLow = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(26f), dp(26f)).apply { rightMargin = dp(8f) }
+      layoutParams = LinearLayout.LayoutParams(dp(22f), dp(28f)).apply { rightMargin = dp(10f) }
       scaleType = ImageView.ScaleType.CENTER
       contentDescription = "Mute receiver volume"
+      setImageDrawable(SpeakerOnlyDrawable(mutedText, dpf(17f)))
       setOnClickListener {
         val nextPct = if (curVolPct > 0) {
           prevVolPct = curVolPct
@@ -458,17 +480,26 @@ class WaveJamReceiverIsland(private val appContext: Context) {
         }
         curVolPct = nextPct
         volSlider?.setValue(nextPct)
-        refreshSpeakerIcons()
         WaveJamCoordinator.shared?.setReceiverVolumeFromOverlay(nextPct)
       }
     }
 
     val slider = CapsuleVolumeBar(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(0, dp(24f), 1f)
+      layoutParams = LinearLayout.LayoutParams(0, dp(44f), 1f)
+      onDragStateChanged = { draggingNow, pctNow ->
+        if (draggingNow) {
+          openArtistRow?.visibility = View.GONE
+          openDragVolTextView?.text = "Volume ${pctNow}%"
+          openDragVolTextView?.visibility = View.VISIBLE
+        } else {
+          openDragVolTextView?.visibility = View.GONE
+          openArtistRow?.visibility = View.VISIBLE
+        }
+      }
       onChanged = { pct, finalRelease ->
         curVolPct = pct
         if (pct > 0) prevVolPct = pct
-        refreshSpeakerIcons()
+        openDragVolTextView?.text = "Volume ${pct}%"
         if (finalRelease || abs(pct - lastState.volumePct) >= 2) {
           WaveJamCoordinator.shared?.setReceiverVolumeFromOverlay(pct)
         }
@@ -476,16 +507,15 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     }
 
     val vHigh = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(26f), dp(26f)).apply { leftMargin = dp(8f) }
+      layoutParams = LinearLayout.LayoutParams(dp(24f), dp(28f)).apply { leftMargin = dp(10f) }
       scaleType = ImageView.ScaleType.CENTER
       contentDescription = "Increase receiver volume"
-      setImageDrawable(SpeakerDrawable(muted, level = 2, dpf(16f)))
+      setImageDrawable(SpeakerWavesDrawable(mutedText, dpf(20f)))
       setOnClickListener {
         val nextPct = (curVolPct + 10).coerceAtMost(150)
         curVolPct = nextPct
         if (nextPct > 0) prevVolPct = nextPct
         volSlider?.setValue(nextPct)
-        refreshSpeakerIcons()
         WaveJamCoordinator.shared?.setReceiverVolumeFromOverlay(nextPct)
       }
     }
@@ -494,11 +524,13 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     volRow.addView(slider)
     volRow.addView(vHigh)
 
-    card.addView(topBar)
-    card.addView(mediaRow)
+    card.addView(oArt)
+    card.addView(metaCol)
+    card.addView(ppBtn)
     card.addView(volRow)
+    card.addView(topUtility)
 
-    container.addView(mini)
+    container.addView(miniHit)
     container.addView(card)
 
     val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -509,21 +541,21 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     }
 
     val lp = WindowManager.LayoutParams(
-      WindowManager.LayoutParams.WRAP_CONTENT,
-      WindowManager.LayoutParams.WRAP_CONTENT,
+      openW,
+      openH,
       typeFlag,
       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
       PixelFormat.TRANSLUCENT,
     ).apply {
       gravity = Gravity.TOP or Gravity.START
-      x = ((screenW - openW) / 2).coerceAtLeast(dp(10f))
+      x = ((screenW - openW) / 2).coerceAtLeast(dp(12f))
       y = statusBarHeightPx() + dp(4f)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
       }
     }
 
-    mini.setOnTouchListener(makeIslandTouchListener(container, wm, lp, isMini = true) {
+    miniHit.setOnTouchListener(makeIslandTouchListener(container, wm, lp, isMini = true) {
       switchCollapsedState(nextCollapsed = false, animate = true)
     })
     card.setOnTouchListener(makeIslandTouchListener(
@@ -538,23 +570,21 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     try {
       wm.addView(container, lp)
       rootContainer = container
-      minimizedPill = mini
+      miniHitWrap = miniHit
+      miniShell = miniShellView
       openCard = card
       params = lp
       attachedFlag = true
 
       miniArtView = mArt
       miniWaveView = mWave
-      openMinBtn = mBtn
-      openCloseBtn = cBtn
       openArtView = oArt
       openTitleView = oTitle
+      openArtistRow = artistRow
       openSubTextView = oSub
-      openPeopleIcon = oPeople
       openCountView = oCount
+      openDragVolTextView = oDragVol
       openPlayPauseBtn = ppBtn
-      volLowBtn = vLow
-      volHighBtn = vHigh
       volSlider = slider
 
       switchCollapsedState(collapsed, animate = false)
@@ -564,7 +594,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
 
   private fun switchCollapsedState(nextCollapsed: Boolean, animate: Boolean) {
     collapsed = nextCollapsed
-    val mini = minimizedPill ?: return
+    val miniHit = miniHitWrap ?: return
     val card = openCard ?: return
     val rv = rootContainer ?: return
     val lp = params ?: return
@@ -572,20 +602,21 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     val screenW = dm.widthPixels
     val screenH = dm.heightPixels
 
-    mini.animate().cancel()
+    miniHit.animate().cancel()
     card.animate().cancel()
 
     if (nextCollapsed) {
-      val targetW = miniWidthPx().coerceAtLeast(dp(136f))
+      val targetW = miniHitWidthPx()
+      val targetH = miniHitHeightPx()
       lp.width = targetW
-      lp.height = WindowManager.LayoutParams.WRAP_CONTENT
+      lp.height = targetH
       lp.x = if (hasCustomMiniPos) {
         savedMiniX.coerceIn(dp(6f), (screenW - targetW - dp(6f)).coerceAtLeast(dp(6f)))
       } else {
         ((screenW - targetW) / 2).coerceAtLeast(dp(6f))
       }
       lp.y = if (hasCustomMiniPos) {
-        savedMiniY.coerceIn(dp(4f), (screenH - dp(40f)).coerceAtLeast(dp(4f)))
+        savedMiniY.coerceIn(dp(4f), (screenH - targetH - dp(8f)).coerceAtLeast(dp(4f)))
       } else {
         statusBarHeightPx() + dp(2f)
       }
@@ -593,44 +624,45 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       card.scaleX = 1f
       card.scaleY = 1f
       card.alpha = 1f
-      mini.visibility = View.VISIBLE
+      miniHit.visibility = View.VISIBLE
       if (animate) {
-        mini.scaleX = 1.18f
-        mini.scaleY = 1.18f
-        mini.alpha = 0.78f
-        mini.animate()
+        miniHit.scaleX = 1.18f
+        miniHit.scaleY = 1.18f
+        miniHit.alpha = 0.78f
+        miniHit.animate()
           .scaleX(1f)
           .scaleY(1f)
           .alpha(1f)
-          .setDuration(190L)
+          .setDuration(200L)
           .setInterpolator(DecelerateInterpolator(1.6f))
           .start()
       } else {
-        mini.scaleX = 1f
-        mini.scaleY = 1f
-        mini.alpha = 1f
+        miniHit.scaleX = 1f
+        miniHit.scaleY = 1f
+        miniHit.alpha = 1f
       }
     } else {
       val openW = openWidthPx()
+      val openH = openHeightPx()
       lp.width = openW
-      lp.height = WindowManager.LayoutParams.WRAP_CONTENT
-      lp.x = ((screenW - openW) / 2).coerceAtLeast(dp(10f))
+      lp.height = openH
+      lp.x = ((screenW - openW) / 2).coerceAtLeast(dp(12f))
       lp.y = statusBarHeightPx() + dp(4f)
-      mini.visibility = View.GONE
-      mini.scaleX = 1f
-      mini.scaleY = 1f
-      mini.alpha = 1f
+      miniHit.visibility = View.GONE
+      miniHit.scaleX = 1f
+      miniHit.scaleY = 1f
+      miniHit.alpha = 1f
       card.visibility = View.VISIBLE
       if (animate) {
-        card.scaleX = 0.78f
-        card.scaleY = 0.78f
+        card.scaleX = 0.72f
+        card.scaleY = 0.72f
         card.alpha = 0.78f
         card.animate()
           .scaleX(1f)
           .scaleY(1f)
           .alpha(1f)
-          .setDuration(210L)
-          .setInterpolator(OvershootInterpolator(0.85f))
+          .setDuration(220L)
+          .setInterpolator(OvershootInterpolator(0.9f))
           .start()
       } else {
         card.scaleX = 1f
@@ -678,10 +710,10 @@ class WaveJamReceiverIsland(private val appContext: Context) {
             moved = true
           }
           if (moved && isMini) {
-            val w = miniWidthPx()
-            val h = dp(32f)
+            val w = miniHitWidthPx()
+            val h = miniHitHeightPx()
             lp.x = (initX + dx).coerceIn(dp(6f), (screenW - w - dp(6f)).coerceAtLeast(dp(6f)))
-            lp.y = (initY + dy).coerceIn(dp(4f), (screenH - h - dp(20f)).coerceAtLeast(dp(4f)))
+            lp.y = (initY + dy).coerceIn(dp(4f), (screenH - h - dp(16f)).coerceAtLeast(dp(4f)))
             try { wm.updateViewLayout(root, lp) } catch (_: Exception) {}
           }
           moved
@@ -738,17 +770,9 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     openCountView?.text = s.participantCount.toString()
 
     openPlayPauseBtn?.setImageDrawable(
-      PlayPauseDrawable(Color.WHITE, s.isPlaying, dpf(20f)),
+      PlayPauseDrawable(Color.WHITE, s.isPlaying, dpf(30f)),
     )
     volSlider?.setValue(s.volumePct)
-    refreshSpeakerIcons()
-  }
-
-  private fun refreshSpeakerIcons() {
-    val mutedIconColor = Color.parseColor("#A1A1AA")
-    val level = if (curVolPct <= 0) 0 else 1
-    volLowBtn?.setImageDrawable(SpeakerDrawable(mutedIconColor, level, dpf(15f)))
-    volHighBtn?.setImageDrawable(SpeakerDrawable(mutedIconColor, 2, dpf(16f)))
   }
 
   private fun detachInternal() {
@@ -756,21 +780,19 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     attachedFlag = false
     lastAppliedArtBmp = null
     rootContainer = null
-    minimizedPill = null
+    miniHitWrap = null
+    miniShell = null
     openCard = null
     params = null
     miniArtView = null
     miniWaveView = null
-    openMinBtn = null
-    openCloseBtn = null
     openArtView = null
     openTitleView = null
+    openArtistRow = null
     openSubTextView = null
-    openPeopleIcon = null
     openCountView = null
+    openDragVolTextView = null
     openPlayPauseBtn = null
-    volLowBtn = null
-    volHighBtn = null
     volSlider = null
     try {
       windowMgr?.removeView(rv)
@@ -779,32 +801,31 @@ class WaveJamReceiverIsland(private val appContext: Context) {
   }
 
   /**
-   * 4 warm-orange animated waveform bars on the right side of the minimized Island pill.
+   * 4 coral-orange (`#FF9168`) animated equalizer bars on the right side of the minimized Island (`8, 15, 11, 6dp`).
    */
   private inner class IslandWaveBarsView(ctx: Context) : View(ctx) {
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       style = Paint.Style.FILL
-      color = Color.parseColor("#FF9F38")
+      color = Color.parseColor("#FF9168")
     }
     private val rect = RectF()
-    private val target = floatArrayOf(0.45f, 0.92f, 0.65f, 0.84f)
-    private val current = floatArrayOf(0.24f, 0.24f, 0.24f, 0.24f)
+    private val baseHeights = floatArrayOf(8f / 15f, 15f / 15f, 11f / 15f, 6f / 15f)
+    private val current = floatArrayOf(8f / 15f, 15f / 15f, 11f / 15f, 6f / 15f)
     private var playing: Boolean = false
 
     fun setActiveState(active: Boolean) {
       val wasPlaying = playing
       playing = active
       if (!active) {
-        for (i in 0 until 4) {
-          target[i] = 0.22f
-          current[i] = 0.22f
-        }
-        barPaint.color = Color.parseColor("#6E6E73")
+        for (i in 0 until 4) current[i] = baseHeights[i] * 0.42f
+        barPaint.color = Color.parseColor("#FF9168")
+        barPaint.alpha = 145
         invalidate()
       } else {
-        barPaint.color = Color.parseColor("#FF9F38")
+        barPaint.color = Color.parseColor("#FF9168")
+        barPaint.alpha = 255
         if (!wasPlaying) {
-          current[0] = 0.42f; current[1] = 0.88f; current[2] = 0.62f; current[3] = 0.80f
+          for (i in 0 until 4) current[i] = baseHeights[i]
           invalidate()
         }
       }
@@ -816,48 +837,50 @@ class WaveJamReceiverIsland(private val appContext: Context) {
         setActiveState(false)
         return
       }
-      barPaint.color = Color.parseColor("#FF9F38")
+      barPaint.color = Color.parseColor("#FF9168")
+      barPaint.alpha = 255
       for (i in 0 until 4) {
         val raw = if (i < levels4.size) levels4[i] else 0.35f
-        val base = raw.coerceIn(0.22f, 1.0f)
-        target[i] = base
-        current[i] = current[i] * 0.45f + base * 0.55f
+        val target = (baseHeights[i] * 0.45f + raw * 0.85f).coerceIn(0.28f, 1.0f)
+        current[i] = current[i] * 0.45f + target * 0.55f
       }
       invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
       super.onDraw(canvas)
-      val w = width.toFloat().coerceAtLeast(1f)
       val h = height.toFloat().coerceAtLeast(1f)
-      val count = 4
-      val gap = w * 0.14f
-      val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(dpf(2f))
-      val maxH = h * 0.88f
-      val minH = dpf(3.2f)
+      val barW = dpf(3f)
+      val gap = dpf(2.4f)
+      val maxH = min(h, dpf(15f))
+      val minH = dpf(3f)
       val cy = h / 2f
+      val startX = ((width - (barW * 4f + gap * 3f)) / 2f).coerceAtLeast(0f)
 
-      for (i in 0 until count) {
-        val amp = if (playing) current[i].coerceIn(0.24f, 1f) else 0.22f
+      for (i in 0 until 4) {
+        val amp = if (playing) current[i].coerceIn(0.25f, 1f) else (baseHeights[i] * 0.42f)
         val bh = (minH + (maxH - minH) * amp).coerceAtMost(maxH)
-        val x = i * (barW + gap)
+        val x = startX + i * (barW + gap)
         rect.set(x, cy - bh / 2f, x + barW, cy + bh / 2f)
-        canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
+        canvas.drawRoundRect(rect, dpf(2f), dpf(2f), barPaint)
       }
     }
   }
 
   /**
-   * Seamless white-on-slate capsule volume bar (0% - 150%) matching the mockup design.
+   * Animated 6dp -> 12dp white-on-slate capsule volume track (`rgba(255,255,255,0.24)` + `#FFFFFF`) matching `island.html`.
    */
   private inner class CapsuleVolumeBar(ctx: Context) : View(ctx) {
     private var valPct: Int = 140
     private var dragging: Boolean = false
+    private var trackHeightFraction: Float = 0f
+    private var trackAnim: ValueAnimator? = null
     private var lastDispatchedAt: Long = 0L
     var onChanged: ((Int, Boolean) -> Unit)? = null
+    var onDragStateChanged: ((Boolean, Int) -> Unit)? = null
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.parseColor("#3A3A3C")
+      color = Color.argb(61, 255, 255, 255) // rgba(255,255,255,0.24)
       style = Paint.Style.FILL
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -874,14 +897,29 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       }
     }
 
+    private fun animateTrackHeight(toExpanded: Boolean) {
+      trackAnim?.cancel()
+      val target = if (toExpanded) 1f else 0f
+      trackAnim = ValueAnimator.ofFloat(trackHeightFraction, target).apply {
+        duration = 190L
+        interpolator = DecelerateInterpolator(1.5f)
+        addUpdateListener { anim ->
+          trackHeightFraction = anim.animatedValue as Float
+          invalidate()
+        }
+        start()
+      }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
       when (event.actionMasked) {
         MotionEvent.ACTION_DOWN -> {
           dragging = true
           parent?.requestDisallowInterceptTouchEvent(true)
-          invalidate()
+          animateTrackHeight(true)
           updateFromX(event.x, finalRelease = false)
+          onDragStateChanged?.invoke(true, valPct)
           return true
         }
         MotionEvent.ACTION_MOVE -> {
@@ -892,7 +930,8 @@ class WaveJamReceiverIsland(private val appContext: Context) {
           updateFromX(event.x, finalRelease = true)
           dragging = false
           parent?.requestDisallowInterceptTouchEvent(false)
-          invalidate()
+          animateTrackHeight(false)
+          onDragStateChanged?.invoke(false, valPct)
           return true
         }
       }
@@ -915,10 +954,10 @@ class WaveJamReceiverIsland(private val appContext: Context) {
 
     override fun onDraw(canvas: Canvas) {
       super.onDraw(canvas)
-      val barH = dpf(if (dragging) 8.5f else 6.5f)
+      val barH = dpf(6f + 6f * trackHeightFraction)
       val cy = height / 2f
       val w = width.toFloat().coerceAtLeast(barH)
-      val radius = barH / 2f
+      val radius = dpf(9f)
 
       rect.set(0f, cy - barH / 2f, w, cy + barH / 2f)
       canvas.drawRoundRect(rect, radius, radius, trackPaint)
@@ -975,29 +1014,57 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       this.color = color
       style = Paint.Style.FILL
     }
+    private val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      this.color = color
+      style = Paint.Style.STROKE
+      strokeWidth = sz * 0.08f
+      strokeCap = Paint.Cap.ROUND
+    }
 
     override fun draw(canvas: Canvas) {
       val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
-      canvas.drawCircle(9.2f * s, 7.8f * s, 3.2f * s, p)
+      canvas.drawCircle(8.5f * s, 8f * s, 4.1f * s, p)
       val body1 = Path().apply {
-        moveTo(2.4f * s, 19.5f * s)
-        quadTo(2.4f * s, 14f * s, 9.2f * s, 14f * s)
-        quadTo(16f * s, 14f * s, 16f * s, 19.5f * s)
+        moveTo(0.8f * s, 19.5f * s)
+        quadTo(0.8f * s, 13.5f * s, 8.5f * s, 13.5f * s)
+        quadTo(16.2f * s, 13.5f * s, 16.2f * s, 19.5f * s)
         close()
       }
       canvas.drawPath(body1, p)
-      canvas.drawCircle(16.6f * s, 8.8f * s, 2.4f * s, p)
+      val head2 = RectF(13f * s, 4f * s, 19f * s, 12f * s)
+      canvas.drawArc(head2, -85f, 170f, false, strokeP)
       val body2 = Path().apply {
-        moveTo(16.2f * s, 14.3f * s)
-        quadTo(21.4f * s, 14.6f * s, 21.8f * s, 19.5f * s)
-        lineTo(17.4f * s, 19.5f * s)
+        moveTo(18.2f * s, 19.5f * s)
+        lineTo(23.2f * s, 19.5f * s)
+        quadTo(22.5f * s, 14.5f * s, 17.5f * s, 13.6f * s)
         close()
       }
       canvas.drawPath(body2, p)
     }
   }
 
-  private class SpeakerDrawable(color: Int, private val level: Int, private val sz: Float) : SvgDrawable(sz) {
+  private class SpeakerOnlyDrawable(color: Int, private val sz: Float) : SvgDrawable(sz) {
+    private val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      this.color = color
+      style = Paint.Style.FILL
+    }
+
+    override fun draw(canvas: Canvas) {
+      val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
+      val body = Path().apply {
+        moveTo(5f * s, 9.2f * s)
+        lineTo(8.2f * s, 9.2f * s)
+        lineTo(13.2f * s, 5.2f * s)
+        lineTo(13.2f * s, 18.8f * s)
+        lineTo(8.2f * s, 14.8f * s)
+        lineTo(5f * s, 14.8f * s)
+        close()
+      }
+      canvas.drawPath(body, fillP)
+    }
+  }
+
+  private class SpeakerWavesDrawable(color: Int, private val sz: Float) : SvgDrawable(sz) {
     private val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       this.color = color
       style = Paint.Style.FILL
@@ -1005,7 +1072,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     private val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       this.color = color
       style = Paint.Style.STROKE
-      strokeWidth = sz * 0.11f
+      strokeWidth = sz * 0.085f
       strokeCap = Paint.Cap.ROUND
     }
 
@@ -1013,25 +1080,17 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
       val body = Path().apply {
         moveTo(3f * s, 9.2f * s)
-        lineTo(7f * s, 9.2f * s)
-        lineTo(12f * s, 5.2f * s)
-        lineTo(12f * s, 18.8f * s)
-        lineTo(7f * s, 14.8f * s)
+        lineTo(6.2f * s, 9.2f * s)
+        lineTo(11f * s, 5.2f * s)
+        lineTo(11f * s, 18.8f * s)
+        lineTo(6.2f * s, 14.8f * s)
         lineTo(3f * s, 14.8f * s)
         close()
       }
       canvas.drawPath(body, fillP)
-      if (level == 0) {
-        canvas.drawLine(15.5f * s, 9.2f * s, 20.8f * s, 14.8f * s, strokeP)
-        canvas.drawLine(20.8f * s, 9.2f * s, 15.5f * s, 14.8f * s, strokeP)
-      } else {
-        val arc1 = RectF(13f * s, 8.2f * s, 17f * s, 15.8f * s)
-        canvas.drawArc(arc1, -55f, 110f, false, strokeP)
-        if (level >= 2) {
-          val arc2 = RectF(14.8f * s, 5.5f * s, 20.5f * s, 18.5f * s)
-          canvas.drawArc(arc2, -58f, 116f, false, strokeP)
-        }
-      }
+      canvas.drawArc(RectF(12.2f * s, 8.6f * s, 16.5f * s, 15.4f * s), -58f, 116f, false, strokeP)
+      canvas.drawArc(RectF(14.5f * s, 6.2f * s, 19.6f * s, 17.8f * s), -58f, 116f, false, strokeP)
+      canvas.drawArc(RectF(16.8f * s, 3.8f * s, 22.6f * s, 20.2f * s), -58f, 116f, false, strokeP)
     }
   }
 
@@ -1044,15 +1103,15 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     override fun draw(canvas: Canvas) {
       val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
       if (playing) {
-        val r1 = RectF(6.2f * s, 4.5f * s, 10.1f * s, 19.5f * s)
-        val r2 = RectF(13.9f * s, 4.5f * s, 17.8f * s, 19.5f * s)
-        canvas.drawRoundRect(r1, 1.4f * s, 1.4f * s, p)
-        canvas.drawRoundRect(r2, 1.4f * s, 1.4f * s, p)
+        val r1 = RectF(5f * s, 3.5f * s, 10f * s, 20.5f * s)
+        val r2 = RectF(14f * s, 3.5f * s, 19f * s, 20.5f * s)
+        canvas.drawRoundRect(r1, 1.5f * s, 1.5f * s, p)
+        canvas.drawRoundRect(r2, 1.5f * s, 1.5f * s, p)
       } else {
         val tri = Path().apply {
-          moveTo(7.5f * s, 4.5f * s)
-          lineTo(19.5f * s, 12f * s)
-          lineTo(7.5f * s, 19.5f * s)
+          moveTo(6.2f * s, 4.7f * s)
+          lineTo(19.2f * s, 12f * s)
+          lineTo(6.2f * s, 19.3f * s)
           close()
         }
         canvas.drawPath(tri, p)

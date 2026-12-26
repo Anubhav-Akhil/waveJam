@@ -41,13 +41,15 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Smoked-glass floating mini controller & corner-anchored mini pill for WaveJam Host:
- * - Minimized Pill: circular artwork (with centered warm-orange animated waveform bars) + participant badge
- * - Expandable Smoked Glass Card:
- *   Top row: [Squircle Art] [Track Title + Subtitle] [Minimize —] [Close ✕]
- *   Middle row: [Full-width frosted capsule volume bar 0..140% with inset speaker & %]
- *   Bottom row: [Green dot + N listening / Codec] [Frosted Open App pill] [White Play/Pause pill]
- * - Preserves dragged side/corner position across minimize/expand and close/reopen cycles.
+ * Exact implementation of the `smoked-glass.html` floating player for WaveJam Host:
+ * - Small Minimized Pill (`50dp` tall, `25dp` radius, smoked dark gradient):
+ *   Left `38x38dp` circular cover (dimmed `0.55` scrim) + 4 centered `#B9F24A` animated eq bars
+ *   (`9, 16, 12, 7dp`) + `17dp` people glyph & count (`2`).
+ * - Expandable Panel (`344dp` max width, `32dp` radius, `14dp` padding, smoked glass gradient):
+ *   Top: `56x56dp` squircle (`18dp` radius) art, `18sp` title, `14sp` artist, `20dp` minimize & close
+ *   Middle: `46dp` (`18dp` radius) volume bar with white fill (`6dp` inner radius), dynamic contrast
+ *   flip speaker (`>9%`) and `%` readout (`>93%`)
+ *   Bottom: `#B9F24A` `7dp` live dot + `N listening` / codec, `48x48dp` Open App pill & `72x48dp` white Play/Pause pill.
  */
 class WaveJamFloatingOverlay(private val appContext: Context) {
   companion object {
@@ -97,12 +99,12 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
   private var savedBubbleY: Int = 0
   private var savedBubbleRightAligned: Boolean = true
 
-  // Minimized pill views
+  // Minimized small pill views
   private var bubbleArtView: ImageView? = null
   private var bubbleWaveView: HostWaveBarsView? = null
   private var bubbleCountView: TextView? = null
 
-  // Expanded smoked glass card views
+  // Expanded smoked glass panel views
   private var openArtView: ImageView? = null
   private var titleView: TextView? = null
   private var subtitleView: TextView? = null
@@ -115,8 +117,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
   private var curVolPct: Int = 100
   private var prevVolPct: Int = 100
   private var lastAppliedArtBmp: Bitmap? = null
-  private var cachedTintArtBmp: Bitmap? = null
-  private var cachedCardTintColor: Int = Color.parseColor("#332E3A")
+  private var lastAppliedOpenArtBmp: Bitmap? = null
   private var lastState = OverlayState(
     title = "WaveJam Live",
     subtitle = "Whole Device Audio",
@@ -173,60 +174,26 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     }
   }
 
-  private fun smokedCardDrawable(topLeftTint: Int): GradientDrawable {
-    val midSlate = Color.parseColor("#EC222634")
-    val deepSlate = Color.parseColor("#EE171A24")
+  private fun smokedCardDrawable(): GradientDrawable {
+    // Exact smoked-glass vertical gradient (`rgba(38,41,54)` -> `rgba(20,22,31)`) with subtle glass highlight stroke
     return GradientDrawable(
-      GradientDrawable.Orientation.TL_BR,
-      intArrayOf(topLeftTint, midSlate, deepSlate),
+      GradientDrawable.Orientation.TOP_BOTTOM,
+      intArrayOf(Color.argb(206, 38, 41, 54), Color.argb(226, 20, 22, 31)),
     ).apply {
       shape = GradientDrawable.RECTANGLE
-      cornerRadius = dpf(24f)
-      setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#33FFFFFF"))
+      cornerRadius = dpf(32f)
+      setStroke(dp(1f).coerceAtLeast(1), Color.argb(46, 255, 255, 255))
     }
   }
 
   private fun smokedBubbleDrawable(): GradientDrawable {
     return GradientDrawable(
-      GradientDrawable.Orientation.LEFT_RIGHT,
-      intArrayOf(Color.parseColor("#E8292D3A"), Color.parseColor("#EC191C26")),
+      GradientDrawable.Orientation.TOP_BOTTOM,
+      intArrayOf(Color.argb(214, 38, 41, 54), Color.argb(232, 20, 22, 31)),
     ).apply {
       shape = GradientDrawable.RECTANGLE
-      cornerRadius = dpf(999f)
-      setStroke(dp(1f).coerceAtLeast(1), Color.parseColor("#36FFFFFF"))
-    }
-  }
-
-  private fun resolveSmokedTint(art: Bitmap?): Int {
-    if (art == null || art.isRecycled) return Color.parseColor("#EA322F3B")
-    if (art === cachedTintArtBmp) return cachedCardTintColor
-    return try {
-      val sample = Bitmap.createScaledBitmap(art, 4, 4, true)
-      var rSum = 0L
-      var gSum = 0L
-      var bSum = 0L
-      for (y in 0 until 4) {
-        for (x in 0 until 4) {
-          val px = sample.getPixel(x, y)
-          rSum += Color.red(px)
-          gSum += Color.green(px)
-          bSum += Color.blue(px)
-        }
-      }
-      if (sample !== art) sample.recycle()
-      val baseR = (rSum / 16L).toInt()
-      val baseG = (gSum / 16L).toInt()
-      val baseB = (bSum / 16L).toInt()
-      // Mix subtly (~34%) into dark smoked slate (#222634) so text contrast remains bright and legible
-      val outR = (0x22 * 0.66f + baseR * 0.34f).roundToInt().coerceIn(22, 92)
-      val outG = (0x26 * 0.66f + baseG * 0.34f).roundToInt().coerceIn(24, 92)
-      val outB = (0x34 * 0.66f + baseB * 0.34f).roundToInt().coerceIn(30, 108)
-      val tinted = Color.argb(0xEA, outR, outG, outB)
-      cachedTintArtBmp = art
-      cachedCardTintColor = tinted
-      tinted
-    } catch (_: Exception) {
-      Color.parseColor("#EA322F3B")
+      cornerRadius = dpf(25f)
+      setStroke(dp(1f).coerceAtLeast(1), Color.argb(46, 255, 255, 255))
     }
   }
 
@@ -250,7 +217,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       if (drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled) {
         drawable.bitmap
       } else {
-        val size = dp(48f).coerceAtLeast(96)
+        val size = dp(56f).coerceAtLeast(96)
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         drawable.setBounds(0, 0, size, size)
@@ -316,12 +283,12 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
 
   private fun cardWidthPx(): Int {
     val screenW = appContext.resources.displayMetrics.widthPixels
-    return min(dp(306f), screenW - dp(24f))
+    return min(dp(344f), screenW - dp(24f))
   }
 
   private fun estBubbleWidthPx(): Int {
     val w = bubbleView?.width ?: 0
-    return if (w > dp(52f)) w else dp(86f)
+    return if (w > dp(60f)) w else dp(96f)
   }
 
   private fun openAppFromOverlay() {
@@ -353,19 +320,20 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
 
     val container = FrameLayout(appContext)
 
-    // 1. Smoked Glass Minimized Pill: [Circle Art + Centered Orange Waveform] [👥 : N]
+    // 1. Small Minimized Pill (`smoked-glass.html`: 50dp tall, 25dp radius, 38dp art + #B9F24A eq + 👥 2)
     val bubble = LinearLayout(appContext).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       background = smokedBubbleDrawable()
-      setPadding(dp(5f), dp(4.5f), dp(10f), dp(4.5f))
-      elevation = dpf(12f)
+      setPadding(dp(6f), dp(6f), dp(12f), dp(6f))
+      elevation = dpf(14f)
       isClickable = true
+      layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, dp(50f))
       visibility = View.GONE
     }
 
     val artBadge = FrameLayout(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(27f), dp(27f)).apply { rightMargin = dp(7f) }
+      layoutParams = LinearLayout.LayoutParams(dp(38f), dp(38f)).apply { rightMargin = dp(8f) }
       outlineProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: Outline) {
           outline.setOval(0, 0, view.width, view.height)
@@ -382,11 +350,11 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
 
     val bScrim = View(appContext).apply {
       layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-      setBackgroundColor(Color.parseColor("#5C000000"))
+      setBackgroundColor(Color.argb(115, 0, 0, 0)) // brightness(0.55) equivalent scrim
     }
 
     val bWave = HostWaveBarsView(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(15f), dp(13f), Gravity.CENTER)
+      layoutParams = FrameLayout.LayoutParams(dp(22f), dp(18f), Gravity.CENTER)
     }
 
     artBadge.addView(bArt)
@@ -394,32 +362,32 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     artBadge.addView(bWave)
 
     val bPeople = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(12.5f), dp(12.5f)).apply { rightMargin = dp(3.5f) }
+      layoutParams = LinearLayout.LayoutParams(dp(17f), dp(17f)).apply { rightMargin = dp(5f) }
       scaleType = ImageView.ScaleType.FIT_CENTER
-      setImageDrawable(PeopleDrawable(Color.parseColor("#F4F4F5"), dpf(12.5f)))
+      setImageDrawable(PeopleDrawable(Color.WHITE, dpf(17f)))
     }
 
     val bCount = TextView(appContext).apply {
       setTextColor(Color.WHITE)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-      text = ": 1"
+      text = "1"
     }
 
     bubble.addView(artBadge)
     bubble.addView(bPeople)
     bubble.addView(bCount)
 
-    // 2. Expandable Smoked Glass Card matching "1. Smoked glass" screenshot
+    // 2. Expandable Smoked Glass Panel (`smoked-glass.html`: 344dp width, 32dp radius, 14dp padding, gap 14dp)
     val card = LinearLayout(appContext).apply {
       orientation = LinearLayout.VERTICAL
-      background = smokedCardDrawable(resolveSmokedTint(lastState.artwork))
-      setPadding(dp(16f), dp(13f), dp(16f), dp(14f))
-      elevation = dpf(16f)
+      background = smokedCardDrawable()
+      setPadding(dp(14f), dp(14f), dp(14f), dp(14f))
+      elevation = dpf(18f)
       layoutParams = FrameLayout.LayoutParams(winWidth, FrameLayout.LayoutParams.WRAP_CONTENT)
     }
 
-    // Top Row: [Squircle Art] [Title + Subtitle] [Minimize —] [Close ✕]
+    // Top controls row (`.controls`: 56x56dp radius 18dp cover, 18sp title / 14sp artist, 20dp - & x)
     val topRow = LinearLayout(appContext).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
@@ -427,12 +395,13 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     }
 
     val oArt = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(48f), dp(48f)).apply { rightMargin = dp(12f) }
+      layoutParams = LinearLayout.LayoutParams(dp(56f), dp(56f)).apply { rightMargin = dp(12f) }
       scaleType = ImageView.ScaleType.CENTER_CROP
-      background = pillDrawable(Color.parseColor("#242834"), 12f)
+      background = pillDrawable(Color.parseColor("#242834"), 18f)
+      elevation = dpf(4f)
       outlineProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: Outline) {
-          outline.setRoundRect(0, 0, view.width, view.height, dpf(12f))
+          outline.setRoundRect(0, 0, view.width, view.height, dpf(18f))
         }
       }
       clipToOutline = true
@@ -442,28 +411,27 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     val centerCol = LinearLayout(appContext).apply {
       orientation = LinearLayout.VERTICAL
       gravity = Gravity.CENTER_VERTICAL
-      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-        rightMargin = dp(8f)
-      }
+      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     }
 
     val titleTv = TextView(appContext).apply {
       setTextColor(Color.WHITE)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      letterSpacing = -0.02f
       maxLines = 1
       ellipsize = TextUtils.TruncateAt.END
       text = "WaveJam Live"
     }
 
     val subTv = TextView(appContext).apply {
-      setTextColor(Color.parseColor("#C6CBD8"))
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+      setTextColor(Color.argb(199, 255, 255, 255)) // rgba(255,255,255,0.78)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
       typeface = Typeface.SANS_SERIF
       maxLines = 1
       ellipsize = TextUtils.TruncateAt.END
       layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(1.5f)
+        topMargin = dp(3f)
       }
       text = "waveJam Host"
     }
@@ -476,24 +444,27 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       gravity = Gravity.CENTER_VERTICAL
       layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         gravity = Gravity.TOP
+        topMargin = -dp(4f)
+        rightMargin = -dp(2f)
       }
     }
 
+    val actionIconColor = Color.argb(217, 255, 255, 255) // rgba(255,255,255,0.85)
     val mBtn = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(26f), dp(26f)).apply { rightMargin = dp(4f) }
+      layoutParams = LinearLayout.LayoutParams(dp(36f), dp(36f))
       scaleType = ImageView.ScaleType.CENTER
       contentDescription = "Minimize floating window"
-      setImageDrawable(MinimizeDrawable(Color.parseColor("#DCE0EC"), dpf(14f)))
+      setImageDrawable(MinimizeDrawable(actionIconColor, dpf(20f)))
       setOnClickListener {
         switchCollapsedState(nextCollapsed = true, animate = true)
       }
     }
 
     val cBtn = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(26f), dp(26f))
+      layoutParams = LinearLayout.LayoutParams(dp(36f), dp(36f))
       scaleType = ImageView.ScaleType.CENTER
       contentDescription = "Close floating window"
-      setImageDrawable(CloseDrawable(Color.parseColor("#DCE0EC"), dpf(13.5f)))
+      setImageDrawable(CloseDrawable(actionIconColor, dpf(20f)))
       setOnClickListener {
         WaveJamCoordinator.shared?.dismissOverlayForBackground()
         hide()
@@ -506,11 +477,11 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     topRow.addView(centerCol)
     topRow.addView(topActions)
 
-    // Middle Row: Frosted Capsule Volume Slider (0..140%) with inset Speaker + % Readout
+    // Middle Volume Layer (`.volume-layer`: 46dp tall, 18dp radius, 14dp top/bottom gap)
     val slider = SmokedVolumeBar(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40f)).apply {
-        topMargin = dp(13f)
-        bottomMargin = dp(13f)
+      layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46f)).apply {
+        topMargin = dp(14f)
+        bottomMargin = dp(14f)
       }
       onToggleMute = {
         val nextVol = if (curVolPct > 0) {
@@ -532,7 +503,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       }
     }
 
-    // Bottom Row: [Green dot + N listening / Codec]   [Frosted Open App]  [White Play/Pause]
+    // Bottom Row (`.controls-3`: listeners `#B9F24A` 7dp dot + codec | 48x48 Open App | 72x48 White Play/Pause)
     val botRow = LinearLayout(appContext).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
@@ -542,8 +513,9 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     val statusCol = LinearLayout(appContext).apply {
       orientation = LinearLayout.VERTICAL
       gravity = Gravity.CENTER_VERTICAL
+      setPadding(dp(2f), 0, 0, 0)
       layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-        rightMargin = dp(8f)
+        rightMargin = dp(10f)
       }
     }
 
@@ -553,14 +525,14 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     }
 
     val dotView = View(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(7f), dp(7f)).apply { rightMargin = dp(6f) }
-      background = pillDrawable(Color.parseColor("#9CF43C"), 3.5f)
+      layoutParams = LinearLayout.LayoutParams(dp(7f), dp(7f)).apply { rightMargin = dp(7f) }
+      background = pillDrawable(Color.parseColor("#B9F24A"), 9f)
     }
 
     val listTv = TextView(appContext).apply {
       setTextColor(Color.WHITE)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
       maxLines = 1
       text = "1 listening"
     }
@@ -569,13 +541,13 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     listRow.addView(listTv)
 
     val cdTv = TextView(appContext).apply {
-      setTextColor(Color.parseColor("#A5AAB8"))
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+      setTextColor(Color.argb(184, 255, 255, 255)) // rgba(255,255,255,0.72)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
       typeface = Typeface.SANS_SERIF
       maxLines = 1
       ellipsize = TextUtils.TruncateAt.END
       layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(2f)
+        topMargin = dp(3f)
       }
       text = "ADPCM, 398K"
     }
@@ -584,18 +556,18 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     statusCol.addView(cdTv)
 
     val oBtn = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(44f), dp(38f)).apply { rightMargin = dp(8f) }
+      layoutParams = LinearLayout.LayoutParams(dp(48f), dp(48f)).apply { rightMargin = dp(10f) }
       scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(Color.parseColor("#28FFFFFF"), 18f, Color.parseColor("#32FFFFFF"), 1f)
+      background = pillDrawable(Color.argb(36, 255, 255, 255), 24f)
       contentDescription = "Open WaveJam app"
-      setImageDrawable(OpenAppDrawable(Color.WHITE, dpf(16f)))
+      setImageDrawable(OpenAppDrawable(Color.WHITE, dpf(20f)))
       setOnClickListener { openAppFromOverlay() }
     }
 
     val ppBtn = ImageView(appContext).apply {
-      layoutParams = LinearLayout.LayoutParams(dp(54f), dp(38f))
+      layoutParams = LinearLayout.LayoutParams(dp(72f), dp(48f))
       scaleType = ImageView.ScaleType.CENTER
-      background = pillDrawable(Color.WHITE, 19f)
+      background = pillDrawable(Color.WHITE, 24f)
       elevation = dpf(4f)
       contentDescription = "Pause or resume broadcast"
       setOnClickListener {
@@ -705,22 +677,22 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       lp.width = WindowManager.LayoutParams.WRAP_CONTENT
       lp.height = WindowManager.LayoutParams.WRAP_CONTENT
       lp.x = computeTargetX(bW)
-      lp.y = savedBubbleY.coerceIn(minY, (screenH - dp(44f) - dp(16f)).coerceAtLeast(minY))
+      lp.y = savedBubbleY.coerceIn(minY, (screenH - dp(50f) - dp(16f)).coerceAtLeast(minY))
       card.visibility = View.GONE
       card.scaleX = 1f
       card.scaleY = 1f
       card.alpha = 1f
       bubble.visibility = View.VISIBLE
       if (animate) {
-        bubble.scaleX = 1.15f
-        bubble.scaleY = 1.15f
-        bubble.alpha = 0.8f
+        bubble.scaleX = 0.9f
+        bubble.scaleY = 0.9f
+        bubble.alpha = 0.72f
         bubble.animate()
           .scaleX(1f)
           .scaleY(1f)
           .alpha(1f)
-          .setDuration(180L)
-          .setInterpolator(DecelerateInterpolator(1.5f))
+          .setDuration(220L)
+          .setInterpolator(DecelerateInterpolator(1.6f))
           .start()
       } else {
         bubble.scaleX = 1f
@@ -732,22 +704,22 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       lp.width = targetW
       lp.height = WindowManager.LayoutParams.WRAP_CONTENT
       lp.x = computeTargetX(targetW)
-      lp.y = savedBubbleY.coerceIn(minY, (screenH - dp(170f) - dp(16f)).coerceAtLeast(minY))
+      lp.y = savedBubbleY.coerceIn(minY, (screenH - dp(196f) - dp(16f)).coerceAtLeast(minY))
       bubble.visibility = View.GONE
       bubble.scaleX = 1f
       bubble.scaleY = 1f
       bubble.alpha = 1f
       card.visibility = View.VISIBLE
       if (animate) {
-        card.scaleX = 0.84f
-        card.scaleY = 0.84f
-        card.alpha = 0.78f
+        card.scaleX = 0.72f
+        card.scaleY = 0.72f
+        card.alpha = 0.75f
         card.animate()
           .scaleX(1f)
           .scaleY(1f)
           .alpha(1f)
-          .setDuration(200L)
-          .setInterpolator(OvershootInterpolator(0.8f))
+          .setDuration(240L)
+          .setInterpolator(OvershootInterpolator(0.85f))
           .start()
       } else {
         card.scaleX = 1f
@@ -793,7 +765,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
           if (abs(dx) > touchSlopPx || abs(dy) > touchSlopPx) moved = true
           if (moved) {
             val viewW = if (targetView.width > 0) targetView.width else if (isBubble) estBubbleWidthPx() else cardWidthPx()
-            val viewH = if (targetView.height > 0) targetView.height else dp(155f)
+            val viewH = if (targetView.height > 0) targetView.height else dp(186f)
             val minX = dp(6f)
             val maxX = (screenW - viewW - dp(6f)).coerceAtLeast(minX)
             val minY = dp(8f)
@@ -858,31 +830,32 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       lastAppliedArtBmp = activeBmp
       bubbleArtView?.setImageBitmap(activeBmp)
     }
-    if (openBmp != null && !openBmp.isRecycled) {
+    if (openBmp != null && !openBmp.isRecycled && openBmp !== lastAppliedOpenArtBmp) {
+      lastAppliedOpenArtBmp = openBmp
       openArtView?.setImageBitmap(openBmp)
     }
 
-    expandedCard?.background = smokedCardDrawable(resolveSmokedTint(songArt))
     bubbleWaveView?.setActiveState(hasActiveOutput)
-    bubbleCountView?.text = ": ${s.participantCount}"
+    bubbleCountView?.text = s.participantCount.toString()
 
     titleView?.text = s.title
     subtitleView?.text = if (s.isPlaying) s.subtitle else "Paused • ${s.subtitle}"
     listeningDotView?.background = pillDrawable(
-      Color.parseColor(if (hasActiveOutput) "#9CF43C" else "#9CA3AF"),
-      3.5f,
+      Color.parseColor(if (hasActiveOutput) "#B9F24A" else "#9CA3AF"),
+      9f,
     )
     listeningTextView?.text = "${s.participantCount} listening"
     codecView?.text = s.codecLabel
 
     volSlider?.setValue(s.volumePct)
-    playPauseBtn?.setImageDrawable(PlayPauseDrawable(Color.parseColor("#121318"), s.isPlaying, dpf(17f)))
+    playPauseBtn?.setImageDrawable(PlayPauseDrawable(Color.parseColor("#171922"), s.isPlaying, dpf(24f)))
   }
 
   private fun detachInternal() {
     val rv = rootContainer ?: return
     attachedFlag = false
     lastAppliedArtBmp = null
+    lastAppliedOpenArtBmp = null
     rootContainer = null
     bubbleView = null
     expandedCard = null
@@ -904,26 +877,32 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     }
   }
 
+  /**
+   * 4 lime-green (`#B9F24A`) animated equalizer bars (`9, 16, 12, 7dp`) matching `smoked-glass.html`.
+   */
   private inner class HostWaveBarsView(ctx: Context) : View(ctx) {
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       style = Paint.Style.FILL
-      color = Color.parseColor("#FF9F38")
+      color = Color.parseColor("#B9F24A")
     }
     private val rect = RectF()
-    private val current = floatArrayOf(0.45f, 0.90f, 0.62f, 0.82f)
+    private val baseHeights = floatArrayOf(9f / 16f, 16f / 16f, 12f / 16f, 7f / 16f)
+    private val current = floatArrayOf(9f / 16f, 16f / 16f, 12f / 16f, 7f / 16f)
     private var playing: Boolean = false
 
     fun setActiveState(active: Boolean) {
       val wasPlaying = playing
       playing = active
       if (!active) {
-        for (i in 0 until 4) current[i] = 0.24f
-        barPaint.color = Color.parseColor("#A1A1AA")
+        for (i in 0 until 4) current[i] = baseHeights[i] * 0.38f
+        barPaint.color = Color.parseColor("#B9F24A")
+        barPaint.alpha = 140
         invalidate()
       } else {
-        barPaint.color = Color.parseColor("#FF9F38")
+        barPaint.color = Color.parseColor("#B9F24A")
+        barPaint.alpha = 255
         if (!wasPlaying) {
-          current[0] = 0.45f; current[1] = 0.92f; current[2] = 0.64f; current[3] = 0.80f
+          for (i in 0 until 4) current[i] = baseHeights[i]
           invalidate()
         }
       }
@@ -935,39 +914,39 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
         setActiveState(false)
         return
       }
-      barPaint.color = Color.parseColor("#FF9F38")
+      barPaint.color = Color.parseColor("#B9F24A")
+      barPaint.alpha = 255
       for (i in 0 until 4) {
         val raw = if (i < levels4.size) levels4[i] else 0.35f
-        val base = raw.coerceIn(0.24f, 1f)
-        current[i] = current[i] * 0.45f + base * 0.55f
+        val target = (baseHeights[i] * 0.45f + raw * 0.85f).coerceIn(0.28f, 1.0f)
+        current[i] = current[i] * 0.45f + target * 0.55f
       }
       invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
       super.onDraw(canvas)
-      val w = width.toFloat().coerceAtLeast(1f)
       val h = height.toFloat().coerceAtLeast(1f)
-      val count = 4
-      val gap = w * 0.14f
-      val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(dpf(1.8f))
-      val maxH = h * 0.90f
-      val minH = dpf(2.8f)
+      val barW = dpf(3f)
+      val gap = dpf(3f)
+      val maxH = min(h, dpf(16f))
+      val minH = dpf(3f)
       val cy = h / 2f
+      val startX = ((width - (barW * 4f + gap * 3f)) / 2f).coerceAtLeast(0f)
 
-      for (i in 0 until count) {
-        val amp = if (playing) current[i].coerceIn(0.24f, 1f) else 0.24f
+      for (i in 0 until 4) {
+        val amp = if (playing) current[i].coerceIn(0.28f, 1f) else (baseHeights[i] * 0.38f)
         val bh = (minH + (maxH - minH) * amp).coerceAtMost(maxH)
-        val x = i * (barW + gap)
+        val x = startX + i * (barW + gap)
         rect.set(x, cy - bh / 2f, x + barW, cy + bh / 2f)
-        canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
+        canvas.drawRoundRect(rect, dpf(2f), dpf(2f), barPaint)
       }
     }
   }
 
   /**
-   * Smoked-glass full-width volume pill (0% - 140%) with solid white progress fill,
-   * inset left speaker icon, and inset right numeric % matching the Smoked Glass design.
+   * Smoked-glass volume layer (`46dp` tall, `18dp` radius, `6dp` fill corner,
+   * dynamic contrast flip at >9% for speaker and >93% for numeric `%`) matching `smoked-glass.html`.
    */
   private inner class SmokedVolumeBar(ctx: Context) : View(ctx) {
     private var valPct: Int = 100
@@ -979,30 +958,27 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     var onToggleMute: (() -> Unit)? = null
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.parseColor("#5C10131C")
+      color = Color.argb(42, 255, 255, 255) // rgba(255,255,255,0.16) over smoked panel
       style = Paint.Style.FILL
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.parseColor("#24FFFFFF")
+      color = Color.argb(30, 255, 255, 255)
       style = Paint.Style.STROKE
       strokeWidth = dpf(1f)
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.WHITE
+      color = Color.argb(240, 255, 255, 255) // rgba(255,255,255,0.94)
       style = Paint.Style.FILL
     }
     private val pctPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12.5f, resources.displayMetrics)
+      textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
       textAlign = Paint.Align.RIGHT
     }
     private val rect = RectF()
     private val fillRect = RectF()
     private val clipPath = Path()
-    private val darkSpeaker = SpeakerDrawable(Color.parseColor("#14151A"), 1, dpf(16f))
-    private val lightSpeaker = SpeakerDrawable(Color.WHITE, 1, dpf(16f))
-    private val darkMute = SpeakerDrawable(Color.parseColor("#14151A"), 0, dpf(16f))
-    private val lightMute = SpeakerDrawable(Color.WHITE, 0, dpf(16f))
+    private val darkInk = Color.parseColor("#171922")
 
     fun setValue(nextPct: Int) {
       val clamped = nextPct.coerceIn(0, 140)
@@ -1020,7 +996,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
           movedOnTouch = false
           downX = event.x
           parent?.requestDisallowInterceptTouchEvent(true)
-          if (event.x > dp(38f)) {
+          if (event.x > dp(44f)) {
             updateFromX(event.x, finalRelease = false)
           }
           return true
@@ -1029,13 +1005,13 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
           if (abs(event.x - downX) > dp(6f)) {
             movedOnTouch = true
           }
-          if (movedOnTouch || downX > dp(38f)) {
+          if (movedOnTouch || downX > dp(44f)) {
             updateFromX(event.x, finalRelease = false)
           }
           return true
         }
         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-          if (!movedOnTouch && downX <= dp(38f)) {
+          if (!movedOnTouch && downX <= dp(44f)) {
             dragging = false
             parent?.requestDisallowInterceptTouchEvent(false)
             onToggleMute?.invoke()
@@ -1068,7 +1044,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       super.onDraw(canvas)
       val w = width.toFloat().coerceAtLeast(1f)
       val h = height.toFloat().coerceAtLeast(1f)
-      val r = dpf(14f)
+      val r = dpf(18f)
 
       rect.set(0f, 0f, w, h)
       canvas.drawRoundRect(rect, r, r, trackPaint)
@@ -1080,7 +1056,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
         clipPath.reset()
         clipPath.addRoundRect(rect, r, r, Path.Direction.CW)
         canvas.clipPath(clipPath)
-        val innerR = dpf(4f)
+        val innerR = dpf(6f)
         fillRect.set(0f, 0f, fillW.coerceAtMost(w), h)
         canvas.drawRoundRect(fillRect, innerR, innerR, fillPaint)
         canvas.restoreToCount(save)
@@ -1088,23 +1064,23 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
 
       canvas.drawRoundRect(rect, r, r, borderPaint)
 
-      // Inset speaker icon on left
-      val iconSz = dpf(16f).roundToInt()
+      // Left speaker button (`data-flip="9"`, dynamic wave arcs matching smoked-glass.html)
+      val iconSz = dpf(20f).roundToInt()
       val iconLeft = dpf(13f).roundToInt()
       val iconTop = ((h - iconSz) / 2f).roundToInt()
-      val iconOverWhite = ratio >= 0.14f
-      val spk = when {
-        valPct <= 0 && iconOverWhite -> darkMute
-        valPct <= 0 -> lightMute
-        iconOverWhite -> darkSpeaker
-        else -> lightSpeaker
+      val spkColor = if (ratio > 0.09f) darkInk else Color.WHITE
+      val spkLevel = when {
+        valPct <= 0 -> 0
+        ratio < 0.40f -> 1
+        else -> 2
       }
+      val spk = SpeakerDrawable(spkColor, spkLevel, dpf(20f))
       spk.setBounds(iconLeft, iconTop, iconLeft + iconSz, iconTop + iconSz)
       spk.draw(canvas)
 
-      // Inset percentage label on right
+      // Right volume percentage (`data-flip="93"`)
       val pctLabel = "${valPct}%"
-      pctPaint.color = if (ratio >= 0.84f) Color.parseColor("#14151A") else Color.WHITE
+      pctPaint.color = if (ratio > 0.93f) darkInk else Color.WHITE
       val textY = h / 2f - (pctPaint.descent() + pctPaint.ascent()) / 2f
       canvas.drawText(pctLabel, w - dpf(14f), textY, pctPaint)
     }
@@ -1123,13 +1099,13 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       this.color = color
       style = Paint.Style.STROKE
-      strokeWidth = sz * 0.13f
+      strokeWidth = sz * 0.11f
       strokeCap = Paint.Cap.ROUND
     }
 
     override fun draw(canvas: Canvas) {
       val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
-      canvas.drawLine(5.5f * s, 12f * s, 18.5f * s, 12f * s, p)
+      canvas.drawLine(6f * s, 12f * s, 18f * s, 12f * s, p)
     }
   }
 
@@ -1137,7 +1113,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       this.color = color
       style = Paint.Style.STROKE
-      strokeWidth = sz * 0.115f
+      strokeWidth = sz * 0.105f
       strokeCap = Paint.Cap.ROUND
       strokeJoin = Paint.Join.ROUND
     }
@@ -1145,15 +1121,15 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     override fun draw(canvas: Canvas) {
       val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
       val path = Path().apply {
-        moveTo(14f * s, 4f * s); lineTo(20f * s, 4f * s); lineTo(20f * s, 10f * s)
-        moveTo(20f * s, 4f * s); lineTo(11f * s, 13f * s)
-        moveTo(18f * s, 14f * s); lineTo(18f * s, 19f * s)
-        quadTo(18f * s, 20f * s, 17f * s, 20f * s)
-        lineTo(5f * s, 20f * s)
-        quadTo(4f * s, 20f * s, 4f * s, 19f * s)
-        lineTo(4f * s, 7f * s)
-        quadTo(4f * s, 6f * s, 5f * s, 6f * s)
-        lineTo(10f * s, 6f * s)
+        moveTo(14f * s, 5f * s); lineTo(19f * s, 5f * s); lineTo(19f * s, 10f * s)
+        moveTo(19f * s, 5f * s); lineTo(11f * s, 13f * s)
+        moveTo(18f * s, 14f * s); lineTo(18f * s, 17f * s)
+        quadTo(18f * s, 19f * s, 16f * s, 19f * s)
+        lineTo(7f * s, 19f * s)
+        quadTo(5f * s, 19f * s, 5f * s, 17f * s)
+        lineTo(5f * s, 7f * s)
+        quadTo(5f * s, 5f * s, 7f * s, 5f * s)
+        lineTo(10f * s, 5f * s)
       }
       canvas.drawPath(path, p)
     }
@@ -1163,14 +1139,14 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       this.color = color
       style = Paint.Style.STROKE
-      strokeWidth = sz * 0.13f
+      strokeWidth = sz * 0.11f
       strokeCap = Paint.Cap.ROUND
     }
 
     override fun draw(canvas: Canvas) {
       val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
-      canvas.drawLine(6f * s, 6f * s, 18f * s, 18f * s, p)
-      canvas.drawLine(18f * s, 6f * s, 6f * s, 18f * s, p)
+      canvas.drawLine(7f * s, 7f * s, 17f * s, 17f * s, p)
+      canvas.drawLine(17f * s, 7f * s, 7f * s, 17f * s, p)
     }
   }
 
@@ -1179,22 +1155,28 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       this.color = color
       style = Paint.Style.FILL
     }
+    private val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      this.color = color
+      style = Paint.Style.STROKE
+      strokeWidth = sz * 0.085f
+      strokeCap = Paint.Cap.ROUND
+    }
 
     override fun draw(canvas: Canvas) {
       val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
-      canvas.drawCircle(9.5f * s, 8f * s, 3.3f * s, p)
+      canvas.drawCircle(9f * s, 8f * s, 4f * s, p)
       val body1 = Path().apply {
-        moveTo(2.5f * s, 19.5f * s)
-        quadTo(2.5f * s, 14.2f * s, 9.5f * s, 14.2f * s)
-        quadTo(16.5f * s, 14.2f * s, 16.5f * s, 19.5f * s)
+        moveTo(1.5f * s, 19f * s)
+        quadTo(1.5f * s, 13.5f * s, 9f * s, 13.5f * s)
+        quadTo(16.5f * s, 13.5f * s, 16.5f * s, 19f * s)
         close()
       }
       canvas.drawPath(body1, p)
-      canvas.drawCircle(16.5f * s, 9f * s, 2.5f * s, p)
+      canvas.drawArc(RectF(13f * s, 4.5f * s, 19f * s, 11.5f * s), -85f, 170f, false, strokeP)
       val body2 = Path().apply {
-        moveTo(16f * s, 14.5f * s)
-        quadTo(21.5f * s, 14.8f * s, 21.8f * s, 19.5f * s)
-        lineTo(17.5f * s, 19.5f * s)
+        moveTo(18.5f * s, 19f * s)
+        lineTo(22.5f * s, 19f * s)
+        quadTo(22.3f * s, 14.3f * s, 17.5f * s, 13.7f * s)
         close()
       }
       canvas.drawPath(body2, p)
@@ -1209,31 +1191,31 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     private val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       this.color = color
       style = Paint.Style.STROKE
-      strokeWidth = sz * 0.11f
+      strokeWidth = sz * 0.1f
       strokeCap = Paint.Cap.ROUND
+      strokeJoin = Paint.Join.ROUND
     }
 
     override fun draw(canvas: Canvas) {
       val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
       val body = Path().apply {
-        moveTo(3f * s, 9f * s)
-        lineTo(7f * s, 9f * s)
-        lineTo(12f * s, 5f * s)
-        lineTo(12f * s, 19f * s)
-        lineTo(7f * s, 15f * s)
-        lineTo(3f * s, 15f * s)
+        moveTo(4f * s, 9.5f * s)
+        lineTo(7.5f * s, 9.5f * s)
+        lineTo(12f * s, 5.5f * s)
+        lineTo(12f * s, 18.5f * s)
+        lineTo(7.5f * s, 14.5f * s)
+        lineTo(4f * s, 14.5f * s)
         close()
       }
       canvas.drawPath(body, fillP)
+      canvas.drawPath(body, strokeP)
       if (level == 0) {
-        canvas.drawLine(15.5f * s, 9f * s, 20.8f * s, 15f * s, strokeP)
-        canvas.drawLine(20.8f * s, 9f * s, 15.5f * s, 15f * s, strokeP)
+        canvas.drawLine(16f * s, 9.5f * s, 21f * s, 14.5f * s, strokeP)
+        canvas.drawLine(21f * s, 9.5f * s, 16f * s, 14.5f * s, strokeP)
       } else {
-        val arc1 = RectF(13f * s, 8.2f * s, 17f * s, 15.8f * s)
-        canvas.drawArc(arc1, -55f, 110f, false, strokeP)
+        canvas.drawArc(RectF(13.5f * s, 9f * s, 17f * s, 15f * s), -55f, 110f, false, strokeP)
         if (level >= 2) {
-          val arc2 = RectF(14.8f * s, 5.5f * s, 20.5f * s, 18.5f * s)
-          canvas.drawArc(arc2, -58f, 116f, false, strokeP)
+          canvas.drawArc(RectF(15.2f * s, 6.5f * s, 20.5f * s, 17.5f * s), -58f, 116f, false, strokeP)
         }
       }
     }
@@ -1248,15 +1230,15 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     override fun draw(canvas: Canvas) {
       val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
       if (playing) {
-        val r1 = RectF(6.5f * s, 5f * s, 10.2f * s, 19f * s)
-        val r2 = RectF(13.8f * s, 5f * s, 17.5f * s, 19f * s)
-        canvas.drawRoundRect(r1, 1.4f * s, 1.4f * s, p)
-        canvas.drawRoundRect(r2, 1.4f * s, 1.4f * s, p)
+        val r1 = RectF(6.5f * s, 4.5f * s, 11f * s, 19.5f * s)
+        val r2 = RectF(13f * s, 4.5f * s, 17.5f * s, 19.5f * s)
+        canvas.drawRoundRect(r1, 1.5f * s, 1.5f * s, p)
+        canvas.drawRoundRect(r2, 1.5f * s, 1.5f * s, p)
       } else {
         val tri = Path().apply {
-          moveTo(8f * s, 5f * s)
+          moveTo(8f * s, 5.3f * s)
           lineTo(19f * s, 12f * s)
-          lineTo(8f * s, 19f * s)
+          lineTo(8f * s, 18.7f * s)
           close()
         }
         canvas.drawPath(tri, p)

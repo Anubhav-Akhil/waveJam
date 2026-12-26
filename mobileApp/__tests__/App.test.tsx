@@ -2986,18 +2986,20 @@ test('Receiver Dynamic Island overlay toggles in Sound & Sync and syncs volume, 
     const moduleKt = fs.readFileSync(path.join(androidDir, 'WaveJamModule.kt'), 'utf8');
 
     expect(islandKt).toContain('class WaveJamReceiverIsland');
-    expect(islandKt).toContain('#FF9F38');
+    expect(islandKt).toContain('#FF9168');
     expect(islandKt).toContain('150f');
     expect(islandKt).toContain('Minimize receiver island');
     expect(islandKt).toContain('Close receiver island');
     expect(islandKt).toContain('statusBarHeightPx() + dp(2f)');
     expect(islandKt).toContain('lp.width = targetW');
+    expect(islandKt).toContain('42f');
+    expect(islandKt).toContain('Volume ${pct}%');
     expect(hostOverlayKt).toContain('class WaveJamFloatingOverlay');
     expect(hostOverlayKt).toContain('class SmokedVolumeBar');
     expect(hostOverlayKt).toContain('class HostWaveBarsView');
     expect(hostOverlayKt).toContain('listening');
-    expect(hostOverlayKt).toContain('#9CF43C');
-    expect(hostOverlayKt).toContain('#FF9F38');
+    expect(hostOverlayKt).toContain('#B9F24A');
+    expect(hostOverlayKt).toContain('32f');
     expect(coordKt).toContain('private val receiverIsland by lazy { WaveJamReceiverIsland(appContext) }');
     expect(coordKt).toContain('fun setReceiverVolumeFromOverlay');
     expect(coordKt).toContain('fun shouldFeedReceiverIslandLevels');
