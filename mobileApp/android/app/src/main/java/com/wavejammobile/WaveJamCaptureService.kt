@@ -972,7 +972,7 @@ class WaveJamCaptureService : Service() {
         if (c.partyController.isEnabled() && (activeSourceMode != "file" || !c.hostFileMonitor)) {
           c.partyController.processPcm16(resampled.left, resampled.frameCount, resampled.sampleRate, c.captureMuted)
         }
-        if (c.isUiForeground && nowMs - lastLevelEmit >= 75L) {
+        if ((c.isUiForeground || c.shouldFeedHostFloatingLevels()) && nowMs - lastLevelEmit >= 75L) {
           lastLevelEmit = nowMs
           emitCaptureLevels(resampled.left, resampled.frameCount, c.captureMuted)
         }

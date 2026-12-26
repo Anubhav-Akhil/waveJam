@@ -106,7 +106,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
 
   private val touchSlopPx: Int by lazy {
     val sysSlop = try { ViewConfiguration.get(appContext).scaledTouchSlop } catch (_: Exception) { 24 }
-    maxOf(sysSlop, dp(9f))
+    maxOf(sysSlop, dp(16f))
   }
 
   private fun dp(v: Float): Int =
@@ -249,7 +249,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
 
     if (!hasCustomMiniPos) {
       savedMiniX = ((screenW - dp(136f)) / 2).coerceAtLeast(dp(8f))
-      savedMiniY = dp(6f)
+      savedMiniY = statusBarHeightPx() + dp(2f)
     }
 
     val container = FrameLayout(appContext)
@@ -572,8 +572,13 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     val screenW = dm.widthPixels
     val screenH = dm.heightPixels
 
+    mini.animate().cancel()
+    card.animate().cancel()
+
     if (nextCollapsed) {
-      val targetW = miniWidthPx()
+      val targetW = miniWidthPx().coerceAtLeast(dp(136f))
+      lp.width = targetW
+      lp.height = WindowManager.LayoutParams.WRAP_CONTENT
       lp.x = if (hasCustomMiniPos) {
         savedMiniX.coerceIn(dp(6f), (screenW - targetW - dp(6f)).coerceAtLeast(dp(6f)))
       } else {
@@ -582,39 +587,55 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       lp.y = if (hasCustomMiniPos) {
         savedMiniY.coerceIn(dp(4f), (screenH - dp(40f)).coerceAtLeast(dp(4f)))
       } else {
-        dp(6f)
+        statusBarHeightPx() + dp(2f)
       }
       card.visibility = View.GONE
+      card.scaleX = 1f
+      card.scaleY = 1f
+      card.alpha = 1f
       mini.visibility = View.VISIBLE
       if (animate) {
-        mini.scaleX = 1.28f
-        mini.scaleY = 1.28f
-        mini.alpha = 0.72f
+        mini.scaleX = 1.18f
+        mini.scaleY = 1.18f
+        mini.alpha = 0.78f
         mini.animate()
           .scaleX(1f)
           .scaleY(1f)
           .alpha(1f)
-          .setDuration(200L)
+          .setDuration(190L)
           .setInterpolator(DecelerateInterpolator(1.6f))
           .start()
+      } else {
+        mini.scaleX = 1f
+        mini.scaleY = 1f
+        mini.alpha = 1f
       }
     } else {
       val openW = openWidthPx()
+      lp.width = openW
+      lp.height = WindowManager.LayoutParams.WRAP_CONTENT
       lp.x = ((screenW - openW) / 2).coerceAtLeast(dp(10f))
       lp.y = statusBarHeightPx() + dp(4f)
       mini.visibility = View.GONE
+      mini.scaleX = 1f
+      mini.scaleY = 1f
+      mini.alpha = 1f
       card.visibility = View.VISIBLE
       if (animate) {
-        card.scaleX = 0.72f
-        card.scaleY = 0.72f
-        card.alpha = 0.75f
+        card.scaleX = 0.78f
+        card.scaleY = 0.78f
+        card.alpha = 0.78f
         card.animate()
           .scaleX(1f)
           .scaleY(1f)
           .alpha(1f)
-          .setDuration(220L)
-          .setInterpolator(OvershootInterpolator(0.95f))
+          .setDuration(210L)
+          .setInterpolator(OvershootInterpolator(0.85f))
           .start()
+      } else {
+        card.scaleX = 1f
+        card.scaleY = 1f
+        card.alpha = 1f
       }
     }
     try {
@@ -671,17 +692,29 @@ class WaveJamReceiverIsland(private val appContext: Context) {
           if (!isMini && onSwipeUp != null && totalDy < -dp(24f) && abs(totalDy) > abs(totalDx)) {
             onSwipeUp()
             true
-          } else if (moved && isMini) {
+          } else if (moved && isMini && (abs(totalDx) + abs(totalDy) >= dp(26f))) {
             hasCustomMiniPos = true
             savedMiniX = lp.x
             savedMiniY = lp.y
             true
-          } else if (!moved && onTap != null) {
+          } else if (onTap != null && (!moved || (isMini && abs(totalDx) + abs(totalDy) < dp(26f)))) {
+            if (isMini && moved) {
+              lp.x = initX
+              lp.y = initY
+            }
             onTap()
             true
           } else {
             moved
           }
+        }
+        MotionEvent.ACTION_CANCEL -> {
+          if (isMini && moved) {
+            lp.x = initX
+            lp.y = initY
+            try { wm.updateViewLayout(root, lp) } catch (_: Exception) {}
+          }
+          false
         }
         else -> false
       }

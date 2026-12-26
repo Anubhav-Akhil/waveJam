@@ -2980,6 +2980,7 @@ test('Receiver Dynamic Island overlay toggles in Sound & Sync and syncs volume, 
       : path.resolve('mobileApp');
     const androidDir = path.join(rootDir, 'android/app/src/main/java/com/wavejammobile');
     const islandKt = fs.readFileSync(path.join(androidDir, 'WaveJamReceiverIsland.kt'), 'utf8');
+    const hostOverlayKt = fs.readFileSync(path.join(androidDir, 'WaveJamFloatingOverlay.kt'), 'utf8');
     const coordKt = fs.readFileSync(path.join(androidDir, 'WaveJamCoordinator.kt'), 'utf8');
     const engineKt = fs.readFileSync(path.join(androidDir, 'WaveJamPlayerEngine.kt'), 'utf8');
     const moduleKt = fs.readFileSync(path.join(androidDir, 'WaveJamModule.kt'), 'utf8');
@@ -2989,9 +2990,18 @@ test('Receiver Dynamic Island overlay toggles in Sound & Sync and syncs volume, 
     expect(islandKt).toContain('150f');
     expect(islandKt).toContain('Minimize receiver island');
     expect(islandKt).toContain('Close receiver island');
+    expect(islandKt).toContain('statusBarHeightPx() + dp(2f)');
+    expect(islandKt).toContain('lp.width = targetW');
+    expect(hostOverlayKt).toContain('class WaveJamFloatingOverlay');
+    expect(hostOverlayKt).toContain('class SmokedVolumeBar');
+    expect(hostOverlayKt).toContain('class HostWaveBarsView');
+    expect(hostOverlayKt).toContain('listening');
+    expect(hostOverlayKt).toContain('#9CF43C');
+    expect(hostOverlayKt).toContain('#FF9F38');
     expect(coordKt).toContain('private val receiverIsland by lazy { WaveJamReceiverIsland(appContext) }');
     expect(coordKt).toContain('fun setReceiverVolumeFromOverlay');
     expect(coordKt).toContain('fun shouldFeedReceiverIslandLevels');
+    expect(coordKt).toContain('fun shouldFeedHostFloatingLevels');
     expect(coordKt).toContain('remoteArtworkBitmap');
     expect(engineKt).toContain('coord.shouldFeedReceiverIslandLevels()');
     expect(moduleKt).toContain('coordinator.syncFloatingOverlay()');

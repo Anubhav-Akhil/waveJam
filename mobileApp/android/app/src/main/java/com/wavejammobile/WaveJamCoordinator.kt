@@ -188,6 +188,7 @@ class WaveJamCoordinator(
   @Volatile var externalMediaSnapshot: WaveJamNotificationListenerService.MediaSnapshot? = null
   private val floatingOverlay by lazy { WaveJamFloatingOverlay(appContext) }
   private val receiverIsland by lazy { WaveJamReceiverIsland(appContext) }
+  private val hostWaveBars4 = FloatArray(4)
   private val artDecodeExecutor = Executors.newSingleThreadExecutor()
   val partyController: WaveJamPartyController by lazy {
     WaveJamPartyController(appContext) { intensity, isDrop, torchFired, hapticFired ->
@@ -681,7 +682,7 @@ class WaveJamCoordinator(
     floatingOverlayEnabled = enabled
     if (!enabled) {
       overlayDismissedThisBg = false
-      floatingOverlay.hide()
+      floatingOverlay.hide(reset = true)
       receiverIsland.hide(reset = true)
     } else {
       overlayDismissedThisBg = false
@@ -722,6 +723,15 @@ class WaveJamCoordinator(
       role != "host" &&
       roomCode != null &&
       receiverIsland.isMinimizedAndVisible()
+  }
+
+  fun shouldFeedHostFloatingLevels(): Boolean {
+    return !isUiForeground &&
+      floatingOverlayEnabled &&
+      !overlayDismissedThisBg &&
+      role == "host" &&
+      isCapturing &&
+      floatingOverlay.isMinimizedAndVisible()
   }
 
   fun onReceiverIslandLevels(levels4: FloatArray) {
@@ -1923,8 +1933,29 @@ class WaveJamCoordinator(
   }
 
   fun emitCaptureLevels(peak: Float, bins: FloatArray) {
-    if (isCapturing && isUiForeground) {
+    if (!isCapturing) return
+    if (isUiForeground) {
       emitLevelsEvent(peak, bins)
+    } else if (shouldFeedHostFloatingLevels() && bins.size >= 4) {
+      var b0 = 0f
+      var b1 = 0f
+      var b2 = 0f
+      var b3 = 0f
+      val step = (bins.size / 4).coerceAtLeast(1)
+      for (i in bins.indices) {
+        val v = bins[i]
+        when (i / step) {
+          0 -> if (v > b0) b0 = v
+          1 -> if (v > b1) b1 = v
+          2 -> if (v > b2) b2 = v
+          else -> if (v > b3) b3 = v
+        }
+      }
+      hostWaveBars4[0] = b0
+      hostWaveBars4[1] = b1
+      hostWaveBars4[2] = b2
+      hostWaveBars4[3] = b3
+      floatingOverlay.updateWaveformLevels(hostWaveBars4)
     }
   }
 
