@@ -979,6 +979,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     private val fillRect = RectF()
     private val clipPath = Path()
     private val darkInk = Color.parseColor("#171922")
+    private val spkDrawable = SpeakerDrawable(Color.WHITE, 2, dpf(20f))
 
     fun setValue(nextPct: Int) {
       val clamped = nextPct.coerceIn(0, 140)
@@ -1074,9 +1075,9 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
         ratio < 0.40f -> 1
         else -> 2
       }
-      val spk = SpeakerDrawable(spkColor, spkLevel, dpf(20f))
-      spk.setBounds(iconLeft, iconTop, iconLeft + iconSz, iconTop + iconSz)
-      spk.draw(canvas)
+      spkDrawable.setStyle(spkColor, spkLevel)
+      spkDrawable.setBounds(iconLeft, iconTop, iconLeft + iconSz, iconTop + iconSz)
+      spkDrawable.draw(canvas)
 
       // Right volume percentage (`data-flip="93"`)
       val pctLabel = "${valPct}%"
@@ -1093,6 +1094,16 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     override fun setColorFilter(cf: android.graphics.ColorFilter?) {}
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+    override fun draw(canvas: Canvas) {
+      val saveCount = canvas.save()
+      canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
+      val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sizePx) / 24f
+      drawSvg(canvas, s)
+      canvas.restoreToCount(saveCount)
+    }
+
+    protected abstract fun drawSvg(canvas: Canvas, s: Float)
   }
 
   private class MinimizeDrawable(color: Int, private val sz: Float) : SvgDrawable(sz) {
@@ -1103,8 +1114,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       strokeCap = Paint.Cap.ROUND
     }
 
-    override fun draw(canvas: Canvas) {
-      val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
+    override fun drawSvg(canvas: Canvas, s: Float) {
       canvas.drawLine(6f * s, 12f * s, 18f * s, 12f * s, p)
     }
   }
@@ -1118,8 +1128,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       strokeJoin = Paint.Join.ROUND
     }
 
-    override fun draw(canvas: Canvas) {
-      val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
+    override fun drawSvg(canvas: Canvas, s: Float) {
       val path = Path().apply {
         moveTo(14f * s, 5f * s); lineTo(19f * s, 5f * s); lineTo(19f * s, 10f * s)
         moveTo(19f * s, 5f * s); lineTo(11f * s, 13f * s)
@@ -1143,8 +1152,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       strokeCap = Paint.Cap.ROUND
     }
 
-    override fun draw(canvas: Canvas) {
-      val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
+    override fun drawSvg(canvas: Canvas, s: Float) {
       canvas.drawLine(7f * s, 7f * s, 17f * s, 17f * s, p)
       canvas.drawLine(17f * s, 7f * s, 7f * s, 17f * s, p)
     }
@@ -1162,8 +1170,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       strokeCap = Paint.Cap.ROUND
     }
 
-    override fun draw(canvas: Canvas) {
-      val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
+    override fun drawSvg(canvas: Canvas, s: Float) {
       canvas.drawCircle(9f * s, 8f * s, 4f * s, p)
       val body1 = Path().apply {
         moveTo(1.5f * s, 19f * s)
@@ -1183,7 +1190,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
     }
   }
 
-  private class SpeakerDrawable(color: Int, private val level: Int, private val sz: Float) : SvgDrawable(sz) {
+  private class SpeakerDrawable(color: Int, private var level: Int, private val sz: Float) : SvgDrawable(sz) {
     private val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
       this.color = color
       style = Paint.Style.FILL
@@ -1195,27 +1202,36 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       strokeCap = Paint.Cap.ROUND
       strokeJoin = Paint.Join.ROUND
     }
+    private val bodyPath = Path()
+    private val arc1 = RectF()
+    private val arc2 = RectF()
 
-    override fun draw(canvas: Canvas) {
-      val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
-      val body = Path().apply {
-        moveTo(4f * s, 9.5f * s)
-        lineTo(7.5f * s, 9.5f * s)
-        lineTo(12f * s, 5.5f * s)
-        lineTo(12f * s, 18.5f * s)
-        lineTo(7.5f * s, 14.5f * s)
-        lineTo(4f * s, 14.5f * s)
-        close()
-      }
-      canvas.drawPath(body, fillP)
-      canvas.drawPath(body, strokeP)
+    fun setStyle(color: Int, nextLevel: Int) {
+      fillP.color = color
+      strokeP.color = color
+      level = nextLevel
+    }
+
+    override fun drawSvg(canvas: Canvas, s: Float) {
+      bodyPath.reset()
+      bodyPath.moveTo(4f * s, 9.5f * s)
+      bodyPath.lineTo(7.5f * s, 9.5f * s)
+      bodyPath.lineTo(12f * s, 5.5f * s)
+      bodyPath.lineTo(12f * s, 18.5f * s)
+      bodyPath.lineTo(7.5f * s, 14.5f * s)
+      bodyPath.lineTo(4f * s, 14.5f * s)
+      bodyPath.close()
+      canvas.drawPath(bodyPath, fillP)
+      canvas.drawPath(bodyPath, strokeP)
       if (level == 0) {
         canvas.drawLine(16f * s, 9.5f * s, 21f * s, 14.5f * s, strokeP)
         canvas.drawLine(21f * s, 9.5f * s, 16f * s, 14.5f * s, strokeP)
       } else {
-        canvas.drawArc(RectF(13.5f * s, 9f * s, 17f * s, 15f * s), -55f, 110f, false, strokeP)
+        arc1.set(13.5f * s, 9f * s, 17f * s, 15f * s)
+        canvas.drawArc(arc1, -55f, 110f, false, strokeP)
         if (level >= 2) {
-          canvas.drawArc(RectF(15.2f * s, 6.5f * s, 20.5f * s, 17.5f * s), -58f, 116f, false, strokeP)
+          arc2.set(15.2f * s, 6.5f * s, 20.5f * s, 17.5f * s)
+          canvas.drawArc(arc2, -58f, 116f, false, strokeP)
         }
       }
     }
@@ -1227,8 +1243,7 @@ class WaveJamFloatingOverlay(private val appContext: Context) {
       style = Paint.Style.FILL
     }
 
-    override fun draw(canvas: Canvas) {
-      val s = min(bounds.width(), bounds.height()).toFloat().coerceAtLeast(sz) / 24f
+    override fun drawSvg(canvas: Canvas, s: Float) {
       if (playing) {
         val r1 = RectF(6.5f * s, 4.5f * s, 11f * s, 19.5f * s)
         val r2 = RectF(13f * s, 4.5f * s, 17.5f * s, 19.5f * s)

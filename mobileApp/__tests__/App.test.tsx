@@ -3000,6 +3000,7 @@ test('Receiver Dynamic Island overlay toggles in Sound & Sync and syncs volume, 
     expect(hostOverlayKt).toContain('listening');
     expect(hostOverlayKt).toContain('#B9F24A');
     expect(hostOverlayKt).toContain('32f');
+    expect(hostOverlayKt).toContain('canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())');
     expect(coordKt).toContain('private val receiverIsland by lazy { WaveJamReceiverIsland(appContext) }');
     expect(coordKt).toContain('fun setReceiverVolumeFromOverlay');
     expect(coordKt).toContain('fun shouldFeedReceiverIslandLevels');
