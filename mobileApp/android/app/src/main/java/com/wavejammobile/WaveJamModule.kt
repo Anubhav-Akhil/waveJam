@@ -632,6 +632,36 @@ class WaveJamModule(private val reactCtx: ReactApplicationContext) : ReactContex
   }
 
   @ReactMethod
+  fun setHostOverlayStyle(style: String) {
+    coordinator.setHostOverlayStyle(style)
+  }
+
+  @ReactMethod
+  fun setReceiverOverlayStyle(style: String) {
+    coordinator.setReceiverOverlayStyle(style)
+  }
+
+  @ReactMethod
+  fun setIslandCalibration(preset: String, offsetXdp: Double, offsetYdp: Double, widthDp: Double) {
+    coordinator.setIslandCalibration(preset, offsetXdp.toFloat(), offsetYdp.toFloat(), widthDp.toFloat())
+  }
+
+  @ReactMethod
+  fun getOverlayConfig(promise: Promise) {
+    promise.resolve(toWritableMap(coordinator.getOverlayConfig()))
+  }
+
+  @ReactMethod
+  fun startOverlayDemo(roleDemo: String, collapsed: Boolean, promise: Promise) {
+    promise.resolve(coordinator.startOverlayDemo(roleDemo, collapsed))
+  }
+
+  @ReactMethod
+  fun stopOverlayDemo() {
+    coordinator.stopOverlayDemo()
+  }
+
+  @ReactMethod
   fun getDetectedMediaMetadata(promise: Promise) {
     val enabled = WaveJamNotificationListenerService.isNotificationAccessEnabled(reactCtx)
     if (enabled) {

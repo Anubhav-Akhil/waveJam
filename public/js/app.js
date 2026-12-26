@@ -99,6 +99,8 @@ function persistActiveSession(session) {
 const clockSync = new ClockSync((msg) => sendJson(msg));
 let p2pActive = false;
 let p2pSuppressedUntilWallMs = 0;
+let p2pHandoffTimer = null;
+let p2pHandoffUntilWallMs = 0;
 let rtcPeer = null;
 const p2pClockSync = new ClockSync((msg) => {
   if (rtcPeer) {
@@ -170,7 +172,7 @@ const captureEngine = new AudioCaptureEngine({
   onPacket: (buffer) => {
     const members = state.room?.members || [];
     const listenerCount = members.filter((m) => m?.id && m.id !== state.clientId && m.role !== 'host').length;
-    if (state.networkMode === 'online' && state.role === 'host' && listenerCount <= 1) {
+    if (state.networkMode === 'online' && state.role === 'host' && (listenerCount <= 1 || Date.now() < p2pHandoffUntilWallMs)) {
       rtcPeer.broadcastBinary(buffer);
     }
     const listenerNeedsWs = state.networkMode === 'online' && members.some((m) => (
@@ -449,18 +451,52 @@ function handleServerMessage(msg) {
 
     case 'room:state': {
       const prevRoom = state.room;
-      state.room = msg.room;
+      const incomingRoom = msg.room;
+      if (incomingRoom?.streamConfig?.artworkUnchanged && prevRoom?.streamConfig?.artworkData) {
+        incomingRoom.streamConfig.artworkData = prevRoom.streamConfig.artworkData;
+      }
+      state.room = incomingRoom;
       rtcPeer.setSession({
         role: state.role,
         myId: state.clientId,
         isOnlineMode: state.networkMode === 'online',
       });
+      const members = state.room?.members || [];
+      const nonHostListeners = members.filter((m) => m?.id && m.role !== 'host');
       if (state.role === 'host') {
-        const members = state.room?.members || [];
-        const listeners = members.filter((m) => m?.id && m.id !== state.clientId && m.role !== 'host');
-        // Use Cloudflare DO single-upload relay for 2+ listeners so Host uplink/CPU never multiply
-        rtcPeer.syncHostPeers(listeners.length <= 1 ? members : []);
+        const listeners = nonHostListeners.filter((m) => m.id !== state.clientId);
+        if (listeners.length <= 1) {
+          if (p2pHandoffTimer) {
+            clearTimeout(p2pHandoffTimer);
+            p2pHandoffTimer = null;
+          }
+          p2pHandoffUntilWallMs = 0;
+          rtcPeer.syncHostPeers(members);
+        } else {
+          if (rtcPeer.peers.size > 0 && !p2pHandoffTimer) {
+            // Overlap P2P and WebSocket relay for 550ms when a 2nd listener joins so Listener 1 never hits a gap
+            p2pHandoffUntilWallMs = Date.now() + 550;
+            p2pHandoffTimer = setTimeout(() => {
+              p2pHandoffTimer = null;
+              p2pHandoffUntilWallMs = 0;
+              if (state.role === 'host') {
+                const cur = state.room?.members || [];
+                const curListeners = cur.filter((m) => m?.id && m.id !== state.clientId && m.role !== 'host');
+                rtcPeer.syncHostPeers(curListeners.length <= 1 ? cur : []);
+              }
+            }, 550);
+          } else if (rtcPeer.peers.size === 0) {
+            rtcPeer.syncHostPeers([]);
+          }
+        }
         p2pActive = listeners.length === 1 && !rtcPeer.needsWsFallback(members);
+      } else if (state.networkMode === 'online' && nonHostListeners.length > 1 && p2pActive) {
+        p2pActive = false;
+        p2pSuppressedUntilWallMs = Date.now() + 25000;
+        p2pClockSync.reset();
+        playerEngine.setClockSync(clockSync);
+        playerEngine.setP2pTransport(false);
+        sendJson({ type: 'rtc:state', p2p: false });
       }
       notifyRoomMemberChanges(prevRoom, msg.room);
       updateRoomStateUI();

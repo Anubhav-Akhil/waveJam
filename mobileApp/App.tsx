@@ -61,6 +61,9 @@ import {
   DEFAULT_PARTY_CONFIG,
   detectSpatialPreset,
   EQ_PRESETS,
+  HOST_OVERLAY_STYLES,
+  HostOverlayStyle,
+  IslandCalibPreset,
   LATENCY_OPTIONS,
   LIGHT_COLORS,
   LobbyTab,
@@ -75,6 +78,8 @@ import {
   PartyCapabilities,
   PartyConfig,
   QUICK_EMOJIS,
+  RECEIVER_OVERLAY_STYLES,
+  ReceiverOverlayStyle,
   RoomDeckTab,
   RoomState,
   SPATIAL_MODE_OPTIONS,
@@ -299,6 +304,16 @@ function WaveJamApp({
   const [mediaAccessModalOpen, setMediaAccessModalOpen] = useState(false);
   const [floatingOverlayEnabled, setFloatingOverlayEnabled] = useState(false);
   const [canDrawOverlay, setCanDrawOverlay] = useState(false);
+  const [hostOverlayStyle, setHostOverlayStyle] = useState<HostOverlayStyle>('smoked-glass');
+  const [receiverOverlayStyle, setReceiverOverlayStyle] = useState<ReceiverOverlayStyle>('island');
+  const [islandCalibPreset, setIslandCalibPreset] = useState<IslandCalibPreset>('auto');
+  const [islandCalibX, setIslandCalibX] = useState(0);
+  const [islandCalibY, setIslandCalibY] = useState(0);
+  const [islandCalibWidth, setIslandCalibWidth] = useState(148);
+  const [overlayHasPunchHole, setOverlayHasPunchHole] = useState(true);
+  const [overlayCustomizerOpen, setOverlayCustomizerOpen] = useState(false);
+  const [overlayCustomizerTab, setOverlayCustomizerTab] = useState<'receiver' | 'host'>('receiver');
+  const [overlayDemoActive, setOverlayDemoActive] = useState(false);
   const [partyConfig, setPartyConfig] = useState<PartyConfig>(DEFAULT_PARTY_CONFIG);
   const partyConfigRef = useRef<PartyConfig>(DEFAULT_PARTY_CONFIG);
   const [partyCaps, setPartyCaps] = useState<PartyCapabilities>({
@@ -1004,6 +1019,18 @@ function WaveJamApp({
           if (mounted) setCanDrawOverlay(Boolean(ok));
         })
         .catch(() => {});
+      WaveJamNative.getOverlayConfig()
+        .then((cfg) => {
+          if (!mounted || !cfg) return;
+          if (cfg.hostStyle) setHostOverlayStyle(cfg.hostStyle);
+          if (cfg.receiverStyle) setReceiverOverlayStyle(cfg.receiverStyle);
+          if (cfg.preset) setIslandCalibPreset(cfg.preset);
+          if (Number.isFinite(cfg.offsetXdp)) setIslandCalibX(Math.round(cfg.offsetXdp));
+          if (Number.isFinite(cfg.offsetYdp)) setIslandCalibY(Math.round(cfg.offsetYdp));
+          if (Number.isFinite(cfg.widthDp) && cfg.widthDp > 0) setIslandCalibWidth(Math.round(cfg.widthDp));
+          if (typeof cfg.hasPunchHole === 'boolean') setOverlayHasPunchHole(cfg.hasPunchHole);
+        })
+        .catch(() => {});
       const rawClean = savedUrl ? normalizeServerUrl(savedUrl) : '';
       const isLegacyUrl = LEGACY_SERVER_URLS.has(rawClean);
       const cleanUrl = !rawClean || isLegacyUrl ? DEFAULT_SERVER_URL : rawClean;
@@ -1455,6 +1482,19 @@ function WaveJamApp({
         const nextVol = Number(p?.volume);
         if (Number.isFinite(nextVol)) {
           setVol(Math.max(0, Math.min(2.5, nextVol)));
+        }
+        if (typeof p?.muted === 'boolean') {
+          setPlayerMuted(p.muted);
+        }
+      }),
+      WaveJamNative.addListener('wj:overlay-calibrated', (p) => {
+        if (p?.preset === 'auto' || p?.preset === 'below' || p?.preset === 'custom') {
+          setIslandCalibPreset(p.preset);
+        }
+        if (Number.isFinite(Number(p?.offsetXdp))) setIslandCalibX(Math.round(Number(p.offsetXdp)));
+        if (Number.isFinite(Number(p?.offsetYdp))) setIslandCalibY(Math.round(Number(p.offsetYdp)));
+        if (Number.isFinite(Number(p?.widthDp)) && Number(p.widthDp) > 0) {
+          setIslandCalibWidth(Math.round(Number(p.widthDp)));
         }
       }),
       WaveJamNative.addListener('wj:telemetry', (p) => {
@@ -2362,6 +2402,62 @@ function WaveJamApp({
     }
   };
 
+  const handleSelectHostOverlayStyle = (nextStyle: HostOverlayStyle) => {
+    setHostOverlayStyle(nextStyle);
+    WaveJamNative.setHostOverlayStyle(nextStyle);
+    WaveJamNative.setPref('wavejam_host_overlay_style', nextStyle);
+  };
+
+  const handleSelectReceiverOverlayStyle = (nextStyle: ReceiverOverlayStyle) => {
+    setReceiverOverlayStyle(nextStyle);
+    WaveJamNative.setReceiverOverlayStyle(nextStyle);
+    WaveJamNative.setPref('wavejam_receiver_overlay_style', nextStyle);
+  };
+
+  const applyIslandCalibrationUpdate = (
+    preset: IslandCalibPreset,
+    xDp: number,
+    yDp: number,
+    widthDp: number,
+  ) => {
+    const cx = Math.max(-120, Math.min(120, Math.round(xDp)));
+    const cy = Math.max(-16, Math.min(180, Math.round(yDp)));
+    const cw = widthDp <= 0 ? 0 : Math.max(114, Math.min(230, Math.round(widthDp)));
+    setIslandCalibPreset(preset);
+    setIslandCalibX(cx);
+    setIslandCalibY(cy);
+    if (cw > 0) setIslandCalibWidth(cw);
+    WaveJamNative.setIslandCalibration(preset, cx, cy, cw);
+  };
+
+  const openOverlayCustomizer = (defaultTab: 'receiver' | 'host') => {
+    setOverlayCustomizerTab(defaultTab);
+    setOverlayCustomizerOpen(true);
+    WaveJamNative.canDrawFloatingOverlay()
+      .then((ok) => setCanDrawOverlay(Boolean(ok)))
+      .catch(() => {});
+    WaveJamNative.getOverlayConfig()
+      .then((cfg) => {
+        if (!cfg) return;
+        if (cfg.hostStyle) setHostOverlayStyle(cfg.hostStyle);
+        if (cfg.receiverStyle) setReceiverOverlayStyle(cfg.receiverStyle);
+        if (cfg.preset) setIslandCalibPreset(cfg.preset);
+        if (Number.isFinite(cfg.offsetXdp)) setIslandCalibX(Math.round(cfg.offsetXdp));
+        if (Number.isFinite(cfg.offsetYdp)) setIslandCalibY(Math.round(cfg.offsetYdp));
+        if (Number.isFinite(cfg.widthDp) && cfg.widthDp > 0) setIslandCalibWidth(Math.round(cfg.widthDp));
+        if (typeof cfg.hasPunchHole === 'boolean') setOverlayHasPunchHole(cfg.hasPunchHole);
+      })
+      .catch(() => {});
+  };
+
+  const closeOverlayCustomizer = () => {
+    if (overlayDemoActive) {
+      setOverlayDemoActive(false);
+      WaveJamNative.stopOverlayDemo();
+    }
+    setOverlayCustomizerOpen(false);
+  };
+
   const handleToggleFloatingOverlay = () => {
     if (!canDrawOverlay) {
       WaveJamNative.openOverlaySettings();
@@ -2375,49 +2471,98 @@ function WaveJamApp({
 
   const renderFloatingOverlayStrip = (opts: {
     testID: string;
+    roleKind: 'host' | 'receiver';
     title: string;
     activeSub: string;
     offSub: string;
     permSub: string;
     icon: React.ReactNode;
     marginTop?: number;
-  }) => (
-    <Pressable
-      testID={opts.testID}
-      style={[styles.mediaListenerStrip, opts.marginTop ? { marginTop: opts.marginTop } : null]}
-      onPress={handleToggleFloatingOverlay}
-    >
-      <View style={styles.mediaListenerIconCircle}>{opts.icon}</View>
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={styles.mediaListenerTitle} numberOfLines={1}>
-          {opts.title}
-        </Text>
-        <Text style={styles.mutedXs} numberOfLines={2}>
-          {canDrawOverlay
-            ? floatingOverlayEnabled
-              ? opts.activeSub
-              : opts.offSub
-            : opts.permSub}
-        </Text>
-      </View>
-      <View
-        style={[
-          styles.chipBtn,
-          canDrawOverlay && floatingOverlayEnabled && styles.chipBtnActive,
-          { marginRight: 0, flexShrink: 0 },
-        ]}
-      >
-        <Text
-          style={[
-            styles.chipText,
-            canDrawOverlay && floatingOverlayEnabled && styles.chipTextActive,
-          ]}
+  }) => {
+    const isHost = opts.roleKind === 'host';
+    const activeStyleLabel = isHost
+      ? HOST_OVERLAY_STYLES.find((s) => s.id === hostOverlayStyle)?.label || 'Smoked Glass'
+      : RECEIVER_OVERLAY_STYLES.find((s) => s.id === receiverOverlayStyle)?.label || 'Dynamic Island';
+
+    return (
+      <View style={opts.marginTop ? { marginTop: opts.marginTop } : undefined}>
+        <Pressable
+          testID={opts.testID}
+          style={styles.mediaListenerStrip}
+          onPress={handleToggleFloatingOverlay}
         >
-          {!canDrawOverlay ? 'Allow' : floatingOverlayEnabled ? 'ON' : 'OFF'}
-        </Text>
+          <View style={styles.mediaListenerIconCircle}>{opts.icon}</View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.mediaListenerTitle} numberOfLines={1}>
+              {opts.title}
+            </Text>
+            <Text style={styles.mutedXs} numberOfLines={2}>
+              {canDrawOverlay
+                ? floatingOverlayEnabled
+                  ? `${activeStyleLabel} • ${opts.activeSub}`
+                  : `${activeStyleLabel} • ${opts.offSub}`
+                : opts.permSub}
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.chipBtn,
+              canDrawOverlay && floatingOverlayEnabled && styles.chipBtnActive,
+              { marginRight: 0, flexShrink: 0 },
+            ]}
+          >
+            <Text
+              style={[
+                styles.chipText,
+                canDrawOverlay && floatingOverlayEnabled && styles.chipTextActive,
+              ]}
+            >
+              {!canDrawOverlay ? 'Allow' : floatingOverlayEnabled ? 'ON' : 'OFF'}
+            </Text>
+          </View>
+        </Pressable>
+
+        <View style={styles.overlayStyleBar}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }}>
+            {isHost
+              ? HOST_OVERLAY_STYLES.map((st) => {
+                  const selected = hostOverlayStyle === st.id;
+                  return (
+                    <Pressable
+                      key={st.id}
+                      testID={`host-overlay-style-${st.id}`}
+                      style={[styles.chipBtn, selected && styles.chipBtnActive]}
+                      onPress={() => handleSelectHostOverlayStyle(st.id)}
+                    >
+                      <Text style={[styles.chipText, selected && styles.chipTextActive]}>{st.label}</Text>
+                    </Pressable>
+                  );
+                })
+              : RECEIVER_OVERLAY_STYLES.map((st) => {
+                  const selected = receiverOverlayStyle === st.id;
+                  return (
+                    <Pressable
+                      key={st.id}
+                      testID={`receiver-overlay-style-${st.id}`}
+                      style={[styles.chipBtn, selected && styles.chipBtnActive]}
+                      onPress={() => handleSelectReceiverOverlayStyle(st.id)}
+                    >
+                      <Text style={[styles.chipText, selected && styles.chipTextActive]}>{st.label}</Text>
+                    </Pressable>
+                  );
+                })}
+          </ScrollView>
+          <Pressable
+            testID={`open-${opts.roleKind}-overlay-customizer`}
+            style={[styles.chipBtn, { marginRight: 0, flexShrink: 0 }]}
+            onPress={() => openOverlayCustomizer(opts.roleKind)}
+          >
+            <Text style={styles.chipText}>{isHost ? 'Preview' : 'Calibrate'}</Text>
+          </Pressable>
+        </View>
       </View>
-    </Pressable>
-  );
+    );
+  };
 
   const togglePlayPause = () => {
     if (!audioUnlocked) {
@@ -3303,6 +3448,36 @@ function WaveJamApp({
                     ))}
                   </View>
                 </View>
+
+                <View style={styles.card}>
+                  <View style={styles.sectionHead}>
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={styles.cardSubTitle}>Floating Players &amp; Island Calibration</Text>
+                      <Text style={styles.mutedXs}>
+                        Choose Smoked Glass, Color Cover, Hardware Knob, Felt Tile, Dynamic Island, Clear Bar or Ring &amp; test position live.
+                      </Text>
+                    </View>
+                    <Pressable
+                      testID="home-open-overlay-customizer"
+                      style={[styles.btnDarkSm, { flexShrink: 0 }]}
+                      onPress={() => openOverlayCustomizer('receiver')}
+                    >
+                      <Text style={styles.btnDarkText}>Customize</Text>
+                    </Pressable>
+                  </View>
+                  <View style={styles.quickUrlRow}>
+                    <View style={[styles.pill, styles.pillMuted]}>
+                      <Text style={styles.monoXs}>
+                        Host: {HOST_OVERLAY_STYLES.find((s) => s.id === hostOverlayStyle)?.label || 'Smoked Glass'}
+                      </Text>
+                    </View>
+                    <View style={[styles.pill, styles.pillMuted]}>
+                      <Text style={styles.monoXs}>
+                        Receiver: {RECEIVER_OVERLAY_STYLES.find((s) => s.id === receiverOverlayStyle)?.label || 'Dynamic Island'}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
               </View>
             );
           })()}
@@ -4112,9 +4287,10 @@ function WaveJamApp({
 
                 {renderFloatingOverlayStrip({
                   testID: 'floating-overlay-toggle',
+                  roleKind: 'host',
                   title: 'Floating Mini Controller',
-                  activeSub: 'Active • Floats controls over JioSaavn or YT Music while hosting',
-                  offSub: 'Off • Float live Mute, Song & Listener controls over other apps',
+                  activeSub: 'Floats controls over JioSaavn or YT Music while hosting',
+                  offSub: 'Float live Mute, Song & Listener controls over other apps',
                   permSub: 'Grant Display Over Other Apps to float host controls over JioSaavn / YT Music',
                   icon: <PhoneAudioIcon size={16} color={theme.onInk} />,
                 })}
@@ -4562,10 +4738,11 @@ function WaveJamApp({
 
                 {renderFloatingOverlayStrip({
                   testID: 'receiver-floating-island-toggle',
-                  title: 'Dynamic Island Mini Player',
-                  activeSub: 'Active • Floats compact Dynamic Island over other apps while listening',
-                  offSub: 'Off • Float live Song, Pause & Volume Island when app is minimized',
-                  permSub: 'Grant Display Over Other Apps to float the Dynamic Island over other apps',
+                  roleKind: 'receiver',
+                  title: 'Floating Receiver Player',
+                  activeSub: 'Floats compact player over other apps while listening',
+                  offSub: 'Float live Song, Pause & Volume controls when app is minimized',
+                  permSub: 'Grant Display Over Other Apps to float the player over other apps',
                   icon: <MusicNoteIcon size={16} color={theme.onInk} />,
                   marginTop: 10,
                 })}
@@ -5409,6 +5586,286 @@ function WaveJamApp({
           </View>
         </View>
       </Modal>
+      {/* Overlay Style Customizer & Island Calibration Modal */}
+      <Modal
+        visible={overlayCustomizerOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={closeOverlayCustomizer}
+      >
+        <View style={styles.modalOverlay}>
+          <View testID="overlay-customizer-modal" style={[styles.modalCard, { maxHeight: '90%' }]}>
+            <ScrollView bounces={false} showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
+              <View style={styles.sectionHead}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.cardSubTitle}>Floating Player &amp; Island Setup</Text>
+                  <Text style={styles.mutedXs}>Customize style themes or calibrate notch / Clear Bar placement</Text>
+                </View>
+                <Pressable
+                  testID="overlay-customizer-close"
+                  style={[styles.circleIconBtnSm, { flexShrink: 0 }]}
+                  onPress={closeOverlayCustomizer}
+                >
+                  <Text style={{ color: theme.ink, fontWeight: '700' }}>✕</Text>
+                </Pressable>
+              </View>
+
+              {!canDrawOverlay && (
+                <Pressable
+                  style={[styles.nearbyRow, styles.tilePeach]}
+                  onPress={() => WaveJamNative.openOverlaySettings()}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.sliderLabel}>Overlay Permission Required</Text>
+                    <Text style={styles.mutedXs}>Tap to grant Display Over Other Apps so live preview and floating players work.</Text>
+                  </View>
+                  <View style={[styles.chipBtn, styles.chipBtnActive, { marginRight: 0 }]}>
+                    <Text style={[styles.chipText, styles.chipTextActive]}>Allow →</Text>
+                  </View>
+                </Pressable>
+              )}
+
+              <View style={styles.switcher}>
+                <Pressable
+                  testID="customizer-tab-receiver"
+                  onPress={() => {
+                    setOverlayCustomizerTab('receiver');
+                    if (overlayDemoActive) WaveJamNative.startOverlayDemo('receiver', true);
+                  }}
+                  style={[styles.switchPill, overlayCustomizerTab === 'receiver' && styles.switchPillActive]}
+                >
+                  <Text style={[styles.switchText, overlayCustomizerTab === 'receiver' && styles.switchTextActive]}>
+                    Receiver Styles
+                  </Text>
+                </Pressable>
+                <Pressable
+                  testID="customizer-tab-host"
+                  onPress={() => {
+                    setOverlayCustomizerTab('host');
+                    if (overlayDemoActive) WaveJamNative.startOverlayDemo('host', false);
+                  }}
+                  style={[styles.switchPill, overlayCustomizerTab === 'host' && styles.switchPillActive]}
+                >
+                  <Text style={[styles.switchText, overlayCustomizerTab === 'host' && styles.switchTextActive]}>
+                    Host Styles
+                  </Text>
+                </Pressable>
+              </View>
+
+              {overlayCustomizerTab === 'host' ? (
+                <View style={styles.stack}>
+                  <Text style={styles.fieldLabel}>Choose Host Floating Window Style</Text>
+                  {HOST_OVERLAY_STYLES.map((st) => {
+                    const selected = hostOverlayStyle === st.id;
+                    return (
+                      <Pressable
+                        key={st.id}
+                        testID={`modal-host-style-${st.id}`}
+                        style={[styles.styleOptionCard, selected && styles.styleOptionCardActive]}
+                        onPress={() => {
+                          handleSelectHostOverlayStyle(st.id);
+                          if (overlayDemoActive) {
+                            WaveJamNative.startOverlayDemo('host', false);
+                          }
+                        }}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.sliderLabel}>{st.label}</Text>
+                          <Text style={styles.mutedXs}>{st.desc}</Text>
+                        </View>
+                        <View style={[styles.chipBtn, selected && styles.chipBtnActive, { marginRight: 0 }]}>
+                          <Text style={[styles.chipText, selected && styles.chipTextActive]}>
+                            {selected ? 'Active' : 'Use'}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : (
+                <View style={styles.stack}>
+                  <Text style={styles.fieldLabel}>Choose Receiver Floating Player Style</Text>
+                  {!overlayHasPunchHole && receiverOverlayStyle === 'island' && (
+                    <View style={[styles.subBox, { flexDirection: 'row', alignItems: 'center', gap: 10 }]}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.sliderLabel}>No Center Punch-Hole Detected</Text>
+                        <Text style={styles.mutedXs}>Clear Bar floats smoothly at the bottom without needing a punch-hole camera.</Text>
+                      </View>
+                      <Pressable
+                        style={[styles.chipBtn, styles.chipBtnActive, { marginRight: 0 }]}
+                        onPress={() => handleSelectReceiverOverlayStyle('clear-bar')}
+                      >
+                        <Text style={[styles.chipText, styles.chipTextActive]}>Use Clear Bar</Text>
+                      </Pressable>
+                    </View>
+                  )}
+
+                  {RECEIVER_OVERLAY_STYLES.map((st) => {
+                    const selected = receiverOverlayStyle === st.id;
+                    return (
+                      <Pressable
+                        key={st.id}
+                        testID={`modal-receiver-style-${st.id}`}
+                        style={[styles.styleOptionCard, selected && styles.styleOptionCardActive]}
+                        onPress={() => {
+                          handleSelectReceiverOverlayStyle(st.id);
+                          if (overlayDemoActive) {
+                            WaveJamNative.startOverlayDemo('receiver', st.id === 'island');
+                          }
+                        }}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.sliderLabel}>{st.label}</Text>
+                          <Text style={styles.mutedXs}>{st.desc}</Text>
+                        </View>
+                        <View style={[styles.chipBtn, selected && styles.chipBtnActive, { marginRight: 0 }]}>
+                          <Text style={[styles.chipText, selected && styles.chipTextActive]}>
+                            {selected ? 'Active' : 'Use'}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+
+                  {receiverOverlayStyle === 'island' && (
+                    <View style={styles.subBox}>
+                      <View style={styles.sectionHead}>
+                        <Text style={styles.sliderLabel}>Dynamic Island Calibration</Text>
+                        <Text style={styles.monoXs}>{islandCalibPreset.toUpperCase()}</Text>
+                      </View>
+                      <Text style={styles.mutedXs}>
+                        Adjust pill size or move away from the status bar if your screen cutout or ROM blocks top touches.
+                      </Text>
+
+                      <View style={styles.quickUrlRow}>
+                        <Pressable
+                          testID="island-preset-auto"
+                          style={[styles.chipBtn, islandCalibPreset === 'auto' && styles.chipBtnActive]}
+                          onPress={() => applyIslandCalibrationUpdate('auto', 0, 0, 0)}
+                        >
+                          <Text style={[styles.chipText, islandCalibPreset === 'auto' && styles.chipTextActive]}>
+                            Auto Cutout
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          testID="island-preset-below"
+                          style={[styles.chipBtn, islandCalibPreset === 'below' && styles.chipBtnActive]}
+                          onPress={() => applyIslandCalibrationUpdate('below', 0, 0, islandCalibWidth)}
+                        >
+                          <Text style={[styles.chipText, islandCalibPreset === 'below' && styles.chipTextActive]}>
+                            Safe Below Bar
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          testID="island-preset-reset"
+                          style={styles.chipBtn}
+                          onPress={() => {
+                            setIslandCalibWidth(148);
+                            applyIslandCalibrationUpdate('auto', 0, 0, 0);
+                          }}
+                        >
+                          <Text style={styles.chipText}>Reset</Text>
+                        </Pressable>
+                      </View>
+
+                      <View style={styles.sliderHead}>
+                        <Text style={styles.mutedXs}>Horizontal Offset (X)</Text>
+                        <Text style={styles.monoXs}>{islandCalibX}dp</Text>
+                      </View>
+                      <TouchSlider
+                        value={islandCalibX}
+                        min={-120}
+                        max={120}
+                        step={2}
+                        trackColor={sliderTrackTint}
+                        fillColor={sliderFillTint}
+                        thumbColor={sliderThumbTint}
+                        onChange={(v) => applyIslandCalibrationUpdate('custom', v, islandCalibY, islandCalibWidth)}
+                      />
+
+                      <View style={styles.sliderHead}>
+                        <Text style={styles.mutedXs}>Vertical Offset (Y)</Text>
+                        <Text style={styles.monoXs}>{islandCalibY}dp</Text>
+                      </View>
+                      <TouchSlider
+                        value={islandCalibY}
+                        min={-12}
+                        max={160}
+                        step={2}
+                        trackColor={sliderTrackTint}
+                        fillColor={sliderFillTint}
+                        thumbColor={sliderThumbTint}
+                        onChange={(v) => applyIslandCalibrationUpdate('custom', islandCalibX, v, islandCalibWidth)}
+                      />
+
+                      <View style={styles.sliderHead}>
+                        <Text style={styles.mutedXs}>Island Width / Camera Gap</Text>
+                        <Text style={styles.monoXs}>{islandCalibWidth}dp</Text>
+                      </View>
+                      <TouchSlider
+                        value={islandCalibWidth}
+                        min={114}
+                        max={220}
+                        step={4}
+                        trackColor={sliderTrackTint}
+                        fillColor={sliderFillTint}
+                        thumbColor={sliderThumbTint}
+                        onChange={(v) => applyIslandCalibrationUpdate('custom', islandCalibX, islandCalibY, v)}
+                      />
+                    </View>
+                  )}
+                </View>
+              )}
+
+              <View style={styles.subBox}>
+                <Text style={styles.sliderLabel}>Interactive Live Screen Demo</Text>
+                <Text style={styles.mutedXs}>
+                  {overlayDemoActive
+                    ? 'Demo active! Tap the pill to expand/collapse, test Mute & Rotary controls, or drag the Island anywhere on screen to save placement.'
+                    : 'Launch the real floating overlay right here to test taps, animations, and drag position.'}
+                </Text>
+                <View style={styles.quickUrlRow}>
+                  <Pressable
+                    testID="overlay-demo-collapsed"
+                    style={[styles.chipBtn, overlayDemoActive && styles.chipBtnActive]}
+                    onPress={async () => {
+                      const ok = await WaveJamNative.startOverlayDemo(overlayCustomizerTab, true);
+                      setOverlayDemoActive(Boolean(ok));
+                    }}
+                  >
+                    <Text style={[styles.chipText, overlayDemoActive && styles.chipTextActive]}>
+                      Show Mini Pill
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    testID="overlay-demo-expanded"
+                    style={styles.chipBtn}
+                    onPress={async () => {
+                      const ok = await WaveJamNative.startOverlayDemo(overlayCustomizerTab, false);
+                      setOverlayDemoActive(Boolean(ok));
+                    }}
+                  >
+                    <Text style={styles.chipText}>Show Expanded</Text>
+                  </Pressable>
+                  {overlayDemoActive && (
+                    <Pressable
+                      testID="overlay-demo-stop"
+                      style={[styles.chipBtn, { marginRight: 0 }]}
+                      onPress={() => {
+                        setOverlayDemoActive(false);
+                        WaveJamNative.stopOverlayDemo();
+                      }}
+                    >
+                      <Text style={styles.chipText}>Hide Demo</Text>
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
       {/* In-App Software Update Modal */}
       <Modal
         visible={updateModalOpen}
@@ -6856,6 +7313,28 @@ function createStyles(C: ThemePalette) {
     alignItems: 'center',
     gap: 8,
     marginTop: 4,
+  },
+  overlayStyleBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+  },
+  styleOptionCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: C.surfaceMuted,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: C.border,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  styleOptionCardActive: {
+    borderColor: C.ink,
+    borderWidth: 1.6,
+    backgroundColor: C.inputBg,
   },
   });
 }

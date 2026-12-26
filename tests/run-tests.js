@@ -795,7 +795,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=43/);
+    assert.match(html, /\/js\/app\.js\?v=44/);
     assert.ok(html.includes('JioSaavn') && !html.includes('Spotify') && !html.includes('Instagram'));
     assert.ok(appJs.includes('JioSaavn') && !appJs.includes('Spotify') && !appJs.includes('Instagram'));
     assert.match(appJs, /\.\/player-engine\.js\?v=33/);
@@ -2464,7 +2464,7 @@ await test('Opus is permanently removed across Web, DSP, and RoomManager and ADP
   const pwSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-worklet.js'), 'utf8');
   assert.match(peSrc, /player-worklet\.js\?v=32/);
   assert.match(pwSrc, /dsp-core\.js\?v=32/);
-  assert.match(html, /app\.js\?v=43/);
+  assert.match(html, /app\.js\?v=44/);
 
   // RoomManager preserves active lifted targetLatencyMs on codec-adapt stream-config updates and forwards reason
   const hMsgs = [];
@@ -2779,6 +2779,93 @@ await test('Online Anywhere proactive arrival cushion prevents buffering under s
   }
   assert.ok(eng.autoCushionMs > 0 || lifted, 'Proactive arrival cushion should engage before starvation');
   assert.ok(postWarmupBuffering <= 16, `Expected near-zero steady buffering under 380ms bursts, got ${postWarmupBuffering}`);
+});
+
+await test('Multi-device (> 2) P2P->Relay handoff clears p2pActive immediately and isolates new-joiner pre-roll cushion', async () => {
+  let simNow = 10000;
+  const rm = new RoomManager({ nowMs: () => simNow });
+  const makeClient = (id) => {
+    const sentText = [];
+    const sentBin = [];
+    return {
+      id,
+      readyState: 1,
+      bufferedAmount: 0,
+      sentText,
+      sentBin,
+      sendText(msg) {
+        sentText.push(typeof msg === 'string' ? JSON.parse(msg) : msg);
+        return true;
+      },
+      sendBinary(buf) {
+        sentBin.push(buf);
+        return true;
+      },
+    };
+  };
+
+  const host = makeClient('h1');
+  const l1 = makeClient('l1');
+  const l2 = makeClient('l2');
+  rm.registerClient(host);
+  rm.registerClient(l1);
+  rm.registerClient(l2);
+
+  rm.handleControlMessage(host, JSON.stringify({
+    type: 'room:create',
+    roomCode: 'MULTI3',
+    name: 'Host',
+    targetLatencyMs: 360,
+  }));
+  rm.handleControlMessage(l1, JSON.stringify({
+    type: 'room:join',
+    roomCode: 'MULTI3',
+    name: 'Phone1',
+  }));
+  rm.handleControlMessage(l1, JSON.stringify({
+    type: 'rtc:state',
+    p2p: true,
+  }));
+  assert.equal(rm.clientMeta.get('l1').p2pActive, true);
+
+  // 2nd listener joins -> 3 devices total -> P2P active must clear immediately so WS packets are never dropped
+  simNow += 5000;
+  rm.handleControlMessage(l2, JSON.stringify({
+    type: 'room:join',
+    roomCode: 'MULTI3',
+    name: 'Phone2',
+  }));
+  assert.equal(rm.clientMeta.get('l1').p2pActive, false, 'Joining a 2nd listener must clear Listener 1 p2pActive immediately for lossless WS relay');
+
+  const pkt = encodeAudioPacket({
+    codec: CODEC_ADPCM,
+    channels: 2,
+    generation: 1,
+    seq: 1,
+    sampleRate: 24000,
+    captureServerTimeMs: 2000,
+    left: new Float32Array(240).fill(0.1),
+    right: new Float32Array(240).fill(0.1),
+  });
+  l1.sentBin.length = 0;
+  l2.sentBin.length = 0;
+  rm.handleBinaryAudio(host, new Uint8Array(pkt));
+  assert.equal(l1.sentBin.length, 1, 'Listener 1 must immediately receive binary audio via relay after 3rd device joins');
+  assert.equal(l2.sentBin.length, 1, 'Listener 2 must receive binary audio via relay');
+
+  // Listener 1 settled; Listener 2 still in initial <3.5s join pre-roll reporting buffering/cushionMs -> room latency must NOT jump
+  rm.handleControlMessage(l1, JSON.stringify({
+    type: 'client:stats',
+    status: 'synced',
+    cushionMs: 0,
+  }));
+  simNow += 1600;
+  rm.handleControlMessage(l2, JSON.stringify({
+    type: 'client:stats',
+    status: 'buffering',
+    cushionMs: 120,
+  }));
+  assert.equal(rm.rooms.get('MULTI3').targetLatencyMs, 360, 'Newly joined listener pre-roll must not lift room targetLatencyMs for settled listeners');
 });
 
 console.log(`\nSummary: ${passed} tests passed.\n`);

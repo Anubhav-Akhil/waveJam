@@ -33,6 +33,8 @@ import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.ceil
@@ -62,6 +64,8 @@ class WaveJamLocalServer(
   private var beaconThread: Thread? = null
   private var udpAudioSocket: DatagramSocket? = null
   private var udpRxThread: Thread? = null
+  private var udpTxThread: Thread? = null
+  private val udpTxQueue = LinkedBlockingQueue<Pair<List<SocketAddress>, ByteArray>>(16)
   @Volatile var port: Int = 0
     private set
   @Volatile var udpAudioPort: Int = 0
@@ -187,6 +191,7 @@ class WaveJamLocalServer(
     var deviceType: String = "mobile",
     var roomCode: String? = null,
     var spatialMode: String = "stereo",
+    var joinedAt: Long = System.currentTimeMillis(),
     val stats: ClientStats = ClientStats(),
   )
 
@@ -211,6 +216,7 @@ class WaveJamLocalServer(
     var targetLatencyMs: Int = 0,
     var baseTargetLatencyMs: Int = 0,
     var lastLatencyAdjustAt: Long = 0L,
+    @Volatile var lastStateBroadcastAt: Long = 0L,
     var autoSync: Boolean = true,
     var masterVolume: Double = 1.0,
     @Volatile var prevBinaryPayload: ByteArray? = null,
@@ -626,6 +632,7 @@ class WaveJamLocalServer(
       name = hostName
       deviceType = sanitizeText(msg.optString("deviceType"), 16, "mobile")
       spatialMode = "stereo"
+      joinedAt = System.currentTimeMillis()
       stats.status = "ready"
     }
 
@@ -680,6 +687,7 @@ class WaveJamLocalServer(
       this.name = name
       deviceType = sanitizeText(msg.optString("deviceType"), 16, "mobile")
       spatialMode = "stereo"
+      joinedAt = System.currentTimeMillis()
       stats.status = if (room.streamConfig.active) "syncing" else "waiting"
     }
 
@@ -948,7 +956,10 @@ class WaveJamLocalServer(
       updatedAt = now
     }
     syncSharedRoomLatency(room, now)
-    broadcastRoomState(room)
+    if (now - room.lastStateBroadcastAt >= 850L) {
+      room.lastStateBroadcastAt = now
+      broadcastRoomState(room, includeArtwork = false)
+    }
   }
 
   private fun syncSharedRoomLatency(room: OfflineRoom, now: Long) {
@@ -956,6 +967,7 @@ class WaveJamLocalServer(
     // system/mic Host output stays at fixed hardware latency, so auto-lifting target would push Receivers late.
     if (room.streamConfig.sourceType != "file") return
     val baseMs = room.baseTargetLatencyMs
+    val multiListener = room.members.size > 2
     var maxNeeded = 0.0
     var activeCount = 0
     for (id in room.members) {
@@ -963,6 +975,8 @@ class WaveJamLocalServer(
       val st = m.stats.status
       if (st != "synced" && st != "syncing" && st != "buffering") continue
       if (m.stats.updatedAt > 0 && now - m.stats.updatedAt > 8000L) continue
+      // Ignore newly joined listener's initial pre-roll when other listeners are already locked
+      if (multiListener && m.role != "host" && m.joinedAt > 0L && now - m.joinedAt < 3500L) continue
       activeCount++
       if (m.stats.cushionMs > maxNeeded) maxNeeded = m.stats.cushionMs
     }
@@ -1005,7 +1019,7 @@ class WaveJamLocalServer(
     return if (room.hostId == conn.id) room else null
   }
 
-  private fun serializeStreamConfig(sc: StreamConfig): JSONObject =
+  private fun serializeStreamConfig(sc: StreamConfig, includeArtwork: Boolean = true): JSONObject =
     JSONObject()
       .put("active", sc.active)
       .put("generation", sc.generation)
@@ -1013,10 +1027,15 @@ class WaveJamLocalServer(
       .put("sampleRate", sc.sampleRate)
       .put("channels", sc.channels)
       .put("sourceType", sc.sourceType)
-      .put("nowPlaying", sc.nowPlaying)
-      .put("artworkData", sc.artworkData)
+      .put("nowPlaying", sc.nowPlaying).apply {
+        if (includeArtwork) {
+          put("artworkData", sc.artworkData)
+        } else {
+          put("artworkUnchanged", true)
+        }
+      }
 
-  private fun serializeRoom(room: OfflineRoom): JSONObject {
+  private fun serializeRoom(room: OfflineRoom, includeArtwork: Boolean = true): JSONObject {
     val arr = JSONArray()
     for (id in room.members) {
       val m = clientMeta[id] ?: continue
@@ -1050,12 +1069,13 @@ class WaveJamLocalServer(
       .put("baseTargetLatencyMs", room.baseTargetLatencyMs)
       .put("autoSync", room.autoSync)
       .put("masterVolume", room.masterVolume)
-      .put("streamConfig", serializeStreamConfig(room.streamConfig))
+      .put("streamConfig", serializeStreamConfig(room.streamConfig, includeArtwork))
       .put("members", arr)
   }
 
-  private fun broadcastRoomState(room: OfflineRoom) {
-    broadcastToRoom(room, JSONObject().put("type", "room:state").put("room", serializeRoom(room)))
+  private fun broadcastRoomState(room: OfflineRoom, includeArtwork: Boolean = true) {
+    room.lastStateBroadcastAt = System.currentTimeMillis()
+    broadcastToRoom(room, JSONObject().put("type", "room:state").put("room", serializeRoom(room, includeArtwork)))
   }
 
   private fun broadcastToRoom(room: OfflineRoom, payload: JSONObject) {
@@ -1113,6 +1133,31 @@ class WaveJamLocalServer(
         isDaemon = true
         start()
       }
+      udpTxThread = Thread({
+        try {
+          android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+        } catch (_: Exception) {
+        }
+        while (running.get() && !ds.isClosed) {
+          try {
+            val item = udpTxQueue.take()
+            val dgram = item.second
+            for (dest in item.first) {
+              try {
+                ds.send(DatagramPacket(dgram, dgram.size, dest))
+              } catch (_: Exception) {
+              }
+            }
+          } catch (_: InterruptedException) {
+            break
+          } catch (_: Exception) {
+            if (!running.get() || ds.isClosed) break
+          }
+        }
+      }, "WaveJamOfflineUdpTx").apply {
+        isDaemon = true
+        start()
+      }
     } catch (_: Exception) {
       udpAudioPort = 0
     }
@@ -1120,6 +1165,9 @@ class WaveJamLocalServer(
 
   private fun stopUdpAudioTransport() {
     udpAudioPort = 0
+    udpTxQueue.clear()
+    udpTxThread?.interrupt()
+    udpTxThread = null
     try {
       udpAudioSocket?.close()
     } catch (_: Exception) {
@@ -1155,10 +1203,25 @@ class WaveJamLocalServer(
     room.prev2BinaryPayload = if (prev != null && prev.size <= 460) prev else null
     room.prevBinaryPayload = if (payload.size <= 680) payload else null
 
+    var udpCount = 0
+    val udpTargets = ArrayList<SocketAddress>(room.members.size)
+    for (memberId in room.members) {
+      if (memberId == room.hostId) continue
+      val conn = clients[memberId] ?: continue
+      val addr = conn.udpAddress
+      if (conn.udpConfirmed && udpSock != null && addr != null) {
+        udpCount++
+        udpTargets.add(addr)
+      } else if (!conn.p2pActive) {
+        conn.enqueueBinary(payload)
+      }
+    }
+
     var udpDatagram: ByteArray? = null
-    if (udpSock != null && payload.size <= 1400) {
+    if (udpSock != null && udpTargets.isNotEmpty() && payload.size <= 1400) {
       udpDatagram = when {
-        prev2 != null && prev != null && (8 + prev2.size + prev.size + payload.size <= 1320) -> {
+        // Use WJD3 (2 prior copies) for single-listener max loss healing; drop to WJD2 for 2-3 listeners and single packet for 4+ so 2.4GHz SoftAP airtime never saturates
+        udpCount <= 1 && prev2 != null && prev != null && (8 + prev2.size + prev.size + payload.size <= 1320) -> {
           val bundled = ByteArray(8 + prev2.size + prev.size + payload.size)
           bundled[0] = 0x57.toByte() // 'W'
           bundled[1] = 0x4A.toByte() // 'J'
@@ -1173,7 +1236,7 @@ class WaveJamLocalServer(
           System.arraycopy(payload, 0, bundled, 8 + prev2.size + prev.size, payload.size)
           bundled
         }
-        prev != null && (6 + prev.size + payload.size <= 1360) -> {
+        udpCount <= 3 && prev != null && (6 + prev.size + payload.size <= 1360) -> {
           val bundled = ByteArray(6 + prev.size + payload.size)
           bundled[0] = 0x57.toByte() // 'W'
           bundled[1] = 0x4A.toByte() // 'J'
@@ -1187,20 +1250,9 @@ class WaveJamLocalServer(
         }
         else -> payload
       }
-    }
-
-    for (memberId in room.members) {
-      if (memberId == room.hostId) continue
-      val conn = clients[memberId] ?: continue
-      val addr = conn.udpAddress
-      if (conn.udpConfirmed && udpSock != null && addr != null && udpDatagram != null) {
-        try {
-          udpSock.send(DatagramPacket(udpDatagram, udpDatagram.size, addr))
-        } catch (_: Exception) {
-          if (!conn.p2pActive) conn.enqueueBinary(payload)
-        }
-      } else if (!conn.p2pActive) {
-        conn.enqueueBinary(payload)
+      if (!udpTxQueue.offer(udpTargets to udpDatagram)) {
+        udpTxQueue.poll()
+        udpTxQueue.offer(udpTargets to udpDatagram)
       }
     }
     return true

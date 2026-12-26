@@ -3027,3 +3027,159 @@ test('Receiver Dynamic Island overlay toggles in Sound & Sync and syncs volume, 
     });
   }
 });
+
+test('Floating style pickers, Island calibration, Demo setup & native style builders wire cleanly', async () => {
+  const fs = require('fs');
+  const path = require('path');
+
+  const prevAvailable = WaveJamNative.isAvailable;
+  const origConnect = WaveJamNative.connect;
+  const origGetPref = WaveJamNative.getPref;
+  const origSetPref = WaveJamNative.setPref;
+  const origCheck = WaveJamNative.checkAppUpdate;
+  const origVer = WaveJamNative.getAppVersionInfo;
+  const origCanOverlay = WaveJamNative.canDrawFloatingOverlay;
+  const origGetCfg = WaveJamNative.getOverlayConfig;
+  const origSetHostStyle = WaveJamNative.setHostOverlayStyle;
+  const origSetRecvStyle = WaveJamNative.setReceiverOverlayStyle;
+  const origSetCalib = WaveJamNative.setIslandCalibration;
+  const origStartDemo = WaveJamNative.startOverlayDemo;
+  const origStopDemo = WaveJamNative.stopOverlayDemo;
+
+  WaveJamNative.isAvailable = true;
+  WaveJamNative.connect = jest.fn();
+  WaveJamNative.getPref = jest.fn().mockResolvedValue('');
+  WaveJamNative.setPref = jest.fn();
+  WaveJamNative.checkAppUpdate = jest.fn().mockResolvedValue(null);
+  WaveJamNative.getAppVersionInfo = jest.fn().mockResolvedValue({
+    versionCode: 106,
+    versionName: '1.0.106',
+    packageName: 'com.wavejammobile',
+    canInstall: true,
+  });
+  WaveJamNative.canDrawFloatingOverlay = jest.fn().mockResolvedValue(true);
+  WaveJamNative.getOverlayConfig = jest.fn().mockResolvedValue({
+    hostStyle: 'smoked-glass',
+    receiverStyle: 'island',
+    preset: 'auto',
+    offsetXdp: 0,
+    offsetYdp: 0,
+    widthDp: 148,
+    hasPunchHole: false,
+    cutoutWidthDp: 0,
+    cutoutHeightDp: 0,
+    statusBarDp: 32,
+  });
+  WaveJamNative.setHostOverlayStyle = jest.fn();
+  WaveJamNative.setReceiverOverlayStyle = jest.fn();
+  WaveJamNative.setIslandCalibration = jest.fn();
+  WaveJamNative.startOverlayDemo = jest.fn().mockResolvedValue(true);
+  WaveJamNative.stopOverlayDemo = jest.fn();
+
+  let tree: ReactTestRenderer.ReactTestRenderer | undefined;
+  try {
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<App />);
+    });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+    });
+
+    const homeLabel = tree!.root.findAll((n) => n.props?.children === 'Home')[0];
+    let homeBtn: any = homeLabel;
+    while (homeBtn && typeof homeBtn.props?.onPress !== 'function') homeBtn = homeBtn.parent;
+    await ReactTestRenderer.act(async () => {
+      homeBtn.props.onPress();
+    });
+
+    const customizeBtn = tree!.root.findByProps({ testID: 'home-open-overlay-customizer' });
+    await ReactTestRenderer.act(async () => {
+      customizeBtn.props.onPress();
+      await Promise.resolve();
+    });
+
+    expect(tree!.root.findByProps({ testID: 'overlay-customizer-modal' })).toBeTruthy();
+
+    // Test selecting Clear Bar & Ring on Receiver tab
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'modal-receiver-style-clear-bar' }).props.onPress();
+    });
+    expect(WaveJamNative.setReceiverOverlayStyle).toHaveBeenCalledWith('clear-bar');
+
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'modal-receiver-style-ring' }).props.onPress();
+    });
+    expect(WaveJamNative.setReceiverOverlayStyle).toHaveBeenCalledWith('ring');
+
+    // Switch back to Island & test Calibration + Live Demo
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'modal-receiver-style-island' }).props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'island-preset-below' }).props.onPress();
+    });
+    expect(WaveJamNative.setIslandCalibration).toHaveBeenCalledWith('below', 0, 0, expect.any(Number));
+
+    await ReactTestRenderer.act(async () => {
+      await tree!.root.findByProps({ testID: 'overlay-demo-collapsed' }).props.onPress();
+    });
+    expect(WaveJamNative.startOverlayDemo).toHaveBeenCalledWith('receiver', true);
+
+    // Switch to Host tab inside Customizer and select Color Cover, Hardware Knob & Felt Tile
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'customizer-tab-host' }).props.onPress();
+    });
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'modal-host-style-hardware' }).props.onPress();
+      tree!.root.findByProps({ testID: 'modal-host-style-felt-tile' }).props.onPress();
+      tree!.root.findByProps({ testID: 'modal-host-style-cover-colour' }).props.onPress();
+    });
+    expect(WaveJamNative.setHostOverlayStyle).toHaveBeenCalledWith('hardware');
+    expect(WaveJamNative.setHostOverlayStyle).toHaveBeenCalledWith('felt-tile');
+    expect(WaveJamNative.setHostOverlayStyle).toHaveBeenCalledWith('cover-colour');
+
+    await ReactTestRenderer.act(async () => {
+      tree!.root.findByProps({ testID: 'overlay-customizer-close' }).props.onPress();
+    });
+    expect(WaveJamNative.stopOverlayDemo).toHaveBeenCalled();
+
+    const rootDir = fs.existsSync(path.resolve('android/app/src/main/java/com/wavejammobile'))
+      ? path.resolve('.')
+      : path.resolve('mobileApp');
+    const androidDir = path.join(rootDir, 'android/app/src/main/java/com/wavejammobile');
+    const helpersKt = fs.readFileSync(path.join(androidDir, 'WaveJamOverlayHelpers.kt'), 'utf8');
+    const islandKt = fs.readFileSync(path.join(androidDir, 'WaveJamReceiverIsland.kt'), 'utf8');
+    const hostOverlayKt = fs.readFileSync(path.join(androidDir, 'WaveJamFloatingOverlay.kt'), 'utf8');
+
+    expect(helpersKt).toContain('class WjHardwareKnobView');
+    expect(helpersKt).toContain('class WjRingDialView');
+    expect(helpersKt).toContain('class WjClearBarFillView');
+    expect(helpersKt).toContain('class WjSpeakerMutedDrawable');
+    expect(helpersKt).toContain('class WjFeltBedDrawable');
+    expect(helpersKt).toContain('object WjCoverPalette');
+    expect(islandKt).toContain('STYLE_CLEAR_BAR');
+    expect(islandKt).toContain('STYLE_RING');
+    expect(islandKt).toContain('FLAG_NOT_TOUCH_MODAL');
+    expect(islandKt).toContain('fun applyCalibration');
+    expect(hostOverlayKt).toContain('STYLE_COVER_COLOUR');
+    expect(hostOverlayKt).toContain('STYLE_HARDWARE');
+    expect(hostOverlayKt).toContain('STYLE_FELT_TILE');
+  } finally {
+    WaveJamNative.isAvailable = prevAvailable;
+    WaveJamNative.connect = origConnect;
+    WaveJamNative.getPref = origGetPref;
+    WaveJamNative.setPref = origSetPref;
+    WaveJamNative.checkAppUpdate = origCheck;
+    WaveJamNative.getAppVersionInfo = origVer;
+    WaveJamNative.canDrawFloatingOverlay = origCanOverlay;
+    WaveJamNative.getOverlayConfig = origGetCfg;
+    WaveJamNative.setHostOverlayStyle = origSetHostStyle;
+    WaveJamNative.setReceiverOverlayStyle = origSetRecvStyle;
+    WaveJamNative.setIslandCalibration = origSetCalib;
+    WaveJamNative.startOverlayDemo = origStartDemo;
+    WaveJamNative.stopOverlayDemo = origStopDemo;
+    await ReactTestRenderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});

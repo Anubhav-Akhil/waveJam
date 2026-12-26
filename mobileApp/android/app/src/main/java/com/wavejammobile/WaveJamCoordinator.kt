@@ -184,7 +184,17 @@ class WaveJamCoordinator(
   @Volatile private var floatingOverlayEnabled: Boolean = false
   @Volatile private var overlayDarkTheme: Boolean = false
   @Volatile private var overlayDismissedThisBg: Boolean = false
+  @Volatile private var hostOverlayStyle: String = WaveJamFloatingOverlay.STYLE_SMOKED_GLASS
+  @Volatile private var receiverOverlayStyle: String = WaveJamReceiverIsland.STYLE_ISLAND
+  @Volatile private var islandCalibPreset: String = WaveJamReceiverIsland.CALIB_AUTO
+  @Volatile private var islandCalibOffsetXdp: Float = 0f
+  @Volatile private var islandCalibOffsetYdp: Float = 0f
+  @Volatile private var islandCalibWidthDp: Float = 0f
+  @Volatile private var demoOverlayRole: String? = null
   @Volatile private var lastConfigGeneration: Int = -1
+  private val overlayPrefs by lazy {
+    appContext.getSharedPreferences("wavejam_prefs", Context.MODE_PRIVATE)
+  }
   @Volatile var externalMediaSnapshot: WaveJamNotificationListenerService.MediaSnapshot? = null
   private val floatingOverlay by lazy { WaveJamFloatingOverlay(appContext) }
   private val receiverIsland by lazy { WaveJamReceiverIsland(appContext) }
@@ -246,6 +256,15 @@ class WaveJamCoordinator(
   @Volatile private var p2pSuppressedUntilWallMs: Long = 0L
   @Volatile private var onlineListenerIds: List<String> = emptyList()
   @Volatile private var onlineWsFallbackListenerIds: Set<String> = emptySet()
+  @Volatile private var p2pHandoffUntilWallMs: Long = 0L
+
+  private val onlineP2pHandoffCloseRunnable = Runnable {
+    p2pHandoffUntilWallMs = 0L
+    if (isOnlineMode && role == "host" && onlineListenerIds.size > 1 && ::rtcManager.isInitialized) {
+      rtcManager.syncHostPeers(emptyList())
+      updateHostP2pStatus()
+    }
+  }
 
   val clockSync: ClockSyncClient = ClockSyncClient { clientSendMs ->
     if (!isOnlineMode && udpVerified) {
@@ -465,11 +484,36 @@ class WaveJamCoordinator(
     if (list != prevList || nextMemberCount != prevMemberCount) {
       syncFloatingOverlay()
     }
+    if (isOnlineMode && role != "host" && list.isNotEmpty() && p2pActive) {
+      // Another non-host listener is present -> switch Listener 1 back to Cloudflare relay clock immediately without 1.4s starvation
+      p2pActive = false
+      p2pSuppressedUntilWallMs = System.currentTimeMillis() + 25_000L
+      p2pClockSync.stop()
+      p2pClockSync.clearSamplesForUdpLock()
+      player.p2pTransportActive = false
+      player.setActiveClockSync(clockSync)
+      sendJson(JSONObject().put("type", "rtc:state").put("p2p", false))
+      emitClockSnapshotIfDue(force = true)
+    }
     rtcManager.setSession(role, clientId, true, offlineLocalOnly = !isOnlineMode)
     if (role == "host") {
       if (isOnlineMode) {
-        // Use Cloudflare DO Relay single-upload fanout when 2+ listeners join Online so Host uplink never multiplies
-        rtcManager.syncHostPeers(if (list.size <= 1) list else emptyList())
+        // Use Cloudflare DO Relay single-upload fanout when 2+ listeners join Online, overlapping P2P for 550ms so Listener 1 never buffers during handoff
+        if (list.size <= 1) {
+          handler.removeCallbacks(onlineP2pHandoffCloseRunnable)
+          p2pHandoffUntilWallMs = 0L
+          rtcManager.syncHostPeers(list)
+        } else if (p2pActive) {
+          if (p2pHandoffUntilWallMs <= System.currentTimeMillis()) {
+            p2pHandoffUntilWallMs = System.currentTimeMillis() + 550L
+            handler.removeCallbacks(onlineP2pHandoffCloseRunnable)
+            handler.postDelayed(onlineP2pHandoffCloseRunnable, 550L)
+          }
+        } else {
+          handler.removeCallbacks(onlineP2pHandoffCloseRunnable)
+          p2pHandoffUntilWallMs = 0L
+          rtcManager.syncHostPeers(emptyList())
+        }
         updateHostP2pStatus()
       } else {
         // Primary Offline P2P is direct raw LAN UDP (WJD3); only engage WebRTC fallback for peers whose raw UDP fails after 1.2s
@@ -486,6 +530,8 @@ class WaveJamCoordinator(
 
   private fun resetP2pState() {
     handler.removeCallbacks(offlineP2pFallbackRunnable)
+    handler.removeCallbacks(onlineP2pHandoffCloseRunnable)
+    p2pHandoffUntilWallMs = 0L
     p2pActive = false
     p2pSuppressedUntilWallMs = 0L
     onlineListenerIds = emptyList()
@@ -591,6 +637,34 @@ class WaveJamCoordinator(
 
   init {
     shared = this
+    val p = overlayPrefs
+    hostOverlayStyle = WaveJamFloatingOverlay.normalizeStyle(p.getString("wavejam_host_overlay_style", WaveJamFloatingOverlay.STYLE_SMOKED_GLASS))
+    receiverOverlayStyle = WaveJamReceiverIsland.normalizeStyle(p.getString("wavejam_receiver_overlay_style", WaveJamReceiverIsland.STYLE_ISLAND))
+    islandCalibPreset = p.getString("wavejam_island_calib_preset", WaveJamReceiverIsland.CALIB_AUTO) ?: WaveJamReceiverIsland.CALIB_AUTO
+    islandCalibOffsetXdp = p.getFloat("wavejam_island_offset_x", 0f)
+    islandCalibOffsetYdp = p.getFloat("wavejam_island_offset_y", 0f)
+    islandCalibWidthDp = p.getFloat("wavejam_island_width", 0f)
+    floatingOverlay.setStyle(hostOverlayStyle)
+    receiverIsland.setStyle(receiverOverlayStyle)
+    receiverIsland.applyCalibration(islandCalibPreset, islandCalibOffsetXdp, islandCalibOffsetYdp, islandCalibWidthDp)
+    receiverIsland.onCalibrationMoved = { dx, dy ->
+      islandCalibPreset = WaveJamReceiverIsland.CALIB_CUSTOM
+      islandCalibOffsetXdp = dx
+      islandCalibOffsetYdp = dy
+      overlayPrefs.edit()
+        .putString("wavejam_island_calib_preset", islandCalibPreset)
+        .putFloat("wavejam_island_offset_x", dx)
+        .putFloat("wavejam_island_offset_y", dy)
+        .apply()
+      if (isUiForeground) {
+        emitEvent("wj:overlay-calibrated", mapOf(
+          "preset" to islandCalibPreset,
+          "offsetXdp" to dx.toDouble(),
+          "offsetYdp" to dy.toDouble(),
+          "widthDp" to islandCalibWidthDp.toDouble(),
+        ))
+      }
+    }
   }
 
   private fun acquireRoomWifiLock() {
@@ -660,8 +734,10 @@ class WaveJamCoordinator(
     p2pClockSync.backgroundIdleMode = !foreground
     if (foreground) {
       overlayDismissedThisBg = false
-      floatingOverlay.hide()
-      receiverIsland.hide(reset = false)
+      if (demoOverlayRole == null) {
+        floatingOverlay.hide()
+        receiverIsland.hide(reset = false)
+      }
       if (roomCode != null && !isLocalHostMode()) {
         activeClock().recalibrateBurst()
       }
@@ -701,6 +777,72 @@ class WaveJamCoordinator(
     syncFloatingOverlay()
   }
 
+  fun setHostOverlayStyle(style: String) {
+    val norm = WaveJamFloatingOverlay.normalizeStyle(style)
+    hostOverlayStyle = norm
+    overlayPrefs.edit().putString("wavejam_host_overlay_style", norm).apply()
+    floatingOverlay.setStyle(norm)
+    syncFloatingOverlay()
+  }
+
+  fun setReceiverOverlayStyle(style: String) {
+    val norm = WaveJamReceiverIsland.normalizeStyle(style)
+    receiverOverlayStyle = norm
+    overlayPrefs.edit().putString("wavejam_receiver_overlay_style", norm).apply()
+    receiverIsland.setStyle(norm)
+    syncFloatingOverlay()
+  }
+
+  fun setIslandCalibration(preset: String, offsetXdp: Float, offsetYdp: Float, widthDp: Float) {
+    val normPreset = when (preset.trim().lowercase()) {
+      WaveJamReceiverIsland.CALIB_BELOW -> WaveJamReceiverIsland.CALIB_BELOW
+      WaveJamReceiverIsland.CALIB_CUSTOM -> WaveJamReceiverIsland.CALIB_CUSTOM
+      else -> WaveJamReceiverIsland.CALIB_AUTO
+    }
+    islandCalibPreset = normPreset
+    islandCalibOffsetXdp = offsetXdp.coerceIn(-160f, 160f)
+    islandCalibOffsetYdp = offsetYdp.coerceIn(-20f, 220f)
+    islandCalibWidthDp = if (widthDp <= 1f) 0f else widthDp.coerceIn(114f, 240f)
+    overlayPrefs.edit()
+      .putString("wavejam_island_calib_preset", islandCalibPreset)
+      .putFloat("wavejam_island_offset_x", islandCalibOffsetXdp)
+      .putFloat("wavejam_island_offset_y", islandCalibOffsetYdp)
+      .putFloat("wavejam_island_width", islandCalibWidthDp)
+      .apply()
+    receiverIsland.applyCalibration(islandCalibPreset, islandCalibOffsetXdp, islandCalibOffsetYdp, islandCalibWidthDp)
+    syncFloatingOverlay()
+  }
+
+  fun getOverlayConfig(): Map<String, Any> {
+    val summary = receiverIsland.getAutoCutoutSummary()
+    return HashMap(summary).apply {
+      put("hostStyle", hostOverlayStyle)
+      put("receiverStyle", receiverOverlayStyle)
+      put("preset", islandCalibPreset)
+      put("offsetXdp", islandCalibOffsetXdp.toDouble())
+      put("offsetYdp", islandCalibOffsetYdp.toDouble())
+      put("widthDp", islandCalibWidthDp.toDouble())
+    }
+  }
+
+  fun startOverlayDemo(roleDemo: String, collapsed: Boolean): Boolean {
+    if (!WaveJamFloatingOverlay.canDrawOverlays(appContext)) return false
+    val cleanRole = if (roleDemo.trim().lowercase() == "host") "host" else "receiver"
+    demoOverlayRole = cleanRole
+    if (cleanRole == "host") {
+      floatingOverlay.setCollapsedState(collapsed)
+    } else {
+      receiverIsland.setCollapsedState(collapsed)
+    }
+    syncFloatingOverlay()
+    return true
+  }
+
+  fun stopOverlayDemo() {
+    demoOverlayRole = null
+    syncFloatingOverlay()
+  }
+
   fun setMasterVolumeFromOverlay(volPct: Int) {
     val clampedVol = (volPct.coerceIn(0, 140) / 100.0).coerceIn(0.0, 2.0)
     player.masterVolume = clampedVol.toFloat()
@@ -709,10 +851,36 @@ class WaveJamCoordinator(
     syncFloatingOverlay()
   }
 
+  fun toggleReceiverMuteFromOverlay() {
+    val nextMuted = !(player.muted || player.volume <= 0.005f)
+    player.muted = nextMuted
+    if (!nextMuted && player.volume <= 0.005f) {
+      player.volume = 1.0f
+    }
+    val curPct = (player.volume * 100f).roundToInt().coerceIn(0, 150)
+    emitEvent("wj:receiver-volume", mapOf(
+      "volume" to if (nextMuted) 0.0 else player.volume.toDouble(),
+      "muted" to nextMuted,
+      "volumePct" to curPct,
+    ))
+    emitEvent("wj:media-action", mapOf("action" to "toggle-receiver-mute", "muted" to nextMuted))
+    refreshCaptureServiceMedia()
+    syncFloatingOverlay()
+  }
+
   fun setReceiverVolumeFromOverlay(volPct: Int) {
-    val clampedVol = (volPct.coerceIn(0, 150) / 100.0).coerceIn(0.0, 1.5)
-    player.volume = clampedVol.toFloat()
-    emitEvent("wj:receiver-volume", mapOf("volume" to clampedVol))
+    val pctClamped = volPct.coerceIn(0, 150)
+    val clampedVol = (pctClamped / 100.0).coerceIn(0.0, 1.5)
+    player.muted = pctClamped <= 0
+    if (pctClamped > 0) {
+      player.volume = clampedVol.toFloat()
+    } else {
+      player.volume = 0f
+    }
+    emitEvent("wj:receiver-volume", mapOf(
+      "volume" to clampedVol,
+      "muted" to (pctClamped <= 0),
+    ))
     syncFloatingOverlay()
   }
 
@@ -785,6 +953,44 @@ class WaveJamCoordinator(
   }
 
   fun syncFloatingOverlay() {
+    val demo = demoOverlayRole
+    if (demo != null) {
+      if (demo == "host") {
+        receiverIsland.hide(reset = false)
+        val snap = externalMediaSnapshot ?: WaveJamNotificationListenerService.latestSnapshot
+        val artBmp = captureArtworkBitmap ?: remoteArtworkBitmap ?: snap?.artwork
+        val demoTitle = captureNowPlaying.ifBlank { snap?.formatNowPlaying().orEmpty().ifBlank { "Sprint — Navaan Sandhu" } }
+        val codecProfile = JamProtocol.getProfile(effectiveCodec)
+        val codecText = codecProfile.label.uppercase().replaceFirst(" ", " • ")
+        floatingOverlay.showOrUpdate(
+          title = demoTitle,
+          codecLabel = codecText,
+          participantCount = (onlineListenerIds.size + 1).coerceAtLeast(2),
+          isPlaying = true,
+          volumePct = (player.masterVolume * 100f).roundToInt().coerceIn(20, 140),
+          isDark = overlayDarkTheme,
+          artwork = artBmp,
+          demo = true,
+        )
+      } else {
+        floatingOverlay.hide()
+        val snap = externalMediaSnapshot ?: WaveJamNotificationListenerService.latestSnapshot
+        val artBmp = remoteArtworkBitmap ?: captureArtworkBitmap ?: snap?.artwork
+        val parsed = splitTrackTitleAndArtist(remoteNowPlaying.ifBlank { captureNowPlaying.ifBlank { snap?.formatNowPlaying().orEmpty() } })
+        receiverIsland.showOrUpdate(
+          title = parsed.first.ifBlank { "Sprint" },
+          subtitle = parsed.second.ifBlank { "Navaan Sandhu" },
+          participantCount = roomMemberCount.coerceAtLeast(2),
+          isPlaying = true,
+          streamActive = true,
+          volumePct = (player.volume * 100f).roundToInt().coerceIn(20, 150),
+          isMuted = false,
+          artwork = artBmp,
+          demo = true,
+        )
+      }
+      return
+    }
     if (!floatingOverlayEnabled || overlayDismissedThisBg || isUiForeground) {
       floatingOverlay.hide()
       receiverIsland.hide(reset = false)
@@ -842,6 +1048,7 @@ class WaveJamCoordinator(
         isPlaying = isPlayingOrUnmuted,
         streamActive = remoteStreamActive,
         volumePct = volPct,
+        isMuted = player.muted || volPct <= 0,
         artwork = remoteArtworkBitmap,
       )
       return
@@ -1022,6 +1229,8 @@ class WaveJamCoordinator(
         if (onlineWsFallbackListenerIds.isEmpty() && !rtcManager.needsWsFallback(onlineListenerIds)) {
           return
         }
+      } else if (System.currentTimeMillis() < p2pHandoffUntilWallMs) {
+        rtcManager.broadcastBinary(bytes)
       }
     }
     val socket = ws ?: return
@@ -1271,7 +1480,9 @@ class WaveJamCoordinator(
             remoteSourceType = player.offlineSourceType
             remoteStreamActive = sc.optBoolean("active", false)
             remoteNowPlaying = sc.optString("nowPlaying", "")
-            updateRemoteArtwork(sc.optString("artworkData", ""))
+            if (sc.has("artworkData")) {
+              updateRemoteArtwork(sc.optString("artworkData", ""))
+            }
             lastConfigGeneration = sc.optInt("generation", -1)
           }
           val roomUdp = room.optInt("udpPort", remoteUdpPort)
@@ -1323,7 +1534,9 @@ class WaveJamCoordinator(
               remoteNowPlaying = np
               refreshCaptureServiceMedia()
             }
-            updateRemoteArtwork(sc.optString("artworkData", ""))
+            if (sc.has("artworkData")) {
+              updateRemoteArtwork(sc.optString("artworkData", ""))
+            }
             if (metaChanged && role != "host") {
               syncFloatingOverlay()
             }

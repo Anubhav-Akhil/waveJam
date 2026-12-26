@@ -226,6 +226,7 @@ export class RoomManager {
       deviceType: metaSnapshot?.deviceType || 'browser',
       role: metaSnapshot?.role || null,
       p2pActive: Boolean(metaSnapshot?.p2pActive),
+      joinedAt: Number(metaSnapshot?.joinedAt) || this._nowMs(),
       spatialMode,
       stats: baseStats,
     });
@@ -569,6 +570,7 @@ export class RoomManager {
     meta.roomCode = code;
     meta.role = 'host';
     meta.name = hostName;
+    meta.joinedAt = this._nowMs();
     meta.deviceType = sanitizeText(msg.deviceType, 16, 'desktop');
     meta.spatialMode = 'stereo';
     meta.stats.status = 'ready';
@@ -602,6 +604,7 @@ export class RoomManager {
       const meta = this.clientMeta.get(client.id);
       meta.roomCode = code;
       meta.role = 'host';
+      meta.joinedAt = this._nowMs();
       meta.name = sanitizeText(msg.name, 28, 'Host');
       meta.deviceType = sanitizeText(msg.deviceType, 16, 'desktop');
       meta.stats.status = room.streamConfig.active ? 'broadcasting' : 'ready';
@@ -637,11 +640,13 @@ export class RoomManager {
 
     this._leaveRoom(client);
 
+    const joinedNow = this._nowMs();
     room.members.add(client.id);
     const meta = this.clientMeta.get(client.id);
     meta.roomCode = code;
     meta.role = 'listener';
     meta.p2pActive = false;
+    meta.joinedAt = joinedNow;
     meta.spatialMode = 'stereo';
     meta.name = sanitizeText(msg.name, 28, `Jammer-${client.id.slice(0, 4).toUpperCase()}`);
     meta.deviceType = sanitizeText(msg.deviceType, 16, 'mobile');
@@ -657,6 +662,19 @@ export class RoomManager {
       spatialMode: 'stereo',
     };
     this._notifyClientMeta(client.id);
+
+    // When 2+ non-host listeners (> 2 devices total) are present, clear single-peer P2P flags
+    // immediately so WebSocket fanout never drops packets to Listener 1 during Host handoff.
+    if (this._countNonHostListeners(room) > 1) {
+      for (const memberId of room.members) {
+        const m = this.clientMeta.get(memberId);
+        if (m && m.p2pActive) {
+          m.p2pActive = false;
+          if (m.stats) m.stats.p2pActive = false;
+          this._notifyClientMeta(memberId);
+        }
+      }
+    }
     this._notifyRoomMutation(code);
 
     client.sendText({
@@ -957,7 +975,7 @@ export class RoomManager {
     const room = this.rooms.get(meta.roomCode);
     if (!room) return;
 
-    const now = Date.now();
+    const now = this._nowMs();
     const baseMs = Number.isFinite(room.baseTargetLatencyMs) ? room.baseTargetLatencyMs : room.targetLatencyMs;
     const cushionMs = clampNumber(msg.cushionMs, 0, baseMs >= 150 ? 360 : 120, 0);
     if (typeof msg.p2pActive === 'boolean') {
@@ -981,13 +999,35 @@ export class RoomManager {
     this._syncSharedRoomLatency(room, now);
     if (now - (room.lastStateBroadcastAt || 0) >= 850) {
       room.lastStateBroadcastAt = now;
-      this._broadcastRoomState(room);
+      this._broadcastRoomState(room, { omitArtwork: true });
     }
+  }
+
+  _countNonHostListeners(room) {
+    let count = 0;
+    for (const id of room.members) {
+      if (id === room.hostId) continue;
+      const m = this.clientMeta.get(id);
+      if (m && m.role !== 'host') count++;
+    }
+    return count;
   }
 
   _syncSharedRoomLatency(room, now = Date.now()) {
     const baseMs = Number.isFinite(room.baseTargetLatencyMs) ? room.baseTargetLatencyMs : room.targetLatencyMs;
     const isOnlineBase = baseMs >= 150;
+    let hasSettledReceiver = false;
+    for (const memberId of room.members) {
+      const m = this.clientMeta.get(memberId);
+      if (!m || !m.stats || m.role === 'host') continue;
+      const st = m.stats.status;
+      if (st !== 'synced' && st !== 'syncing' && st !== 'buffering') continue;
+      if (m.stats.updatedAt && now - m.stats.updatedAt > 8000) continue;
+      if (!Number.isFinite(m.joinedAt) || now - m.joinedAt >= 3500) {
+        hasSettledReceiver = true;
+        break;
+      }
+    }
     let maxNeededCushion = 0;
     let activeReceivers = 0;
     let anyBuffering = false;
@@ -998,6 +1038,10 @@ export class RoomManager {
       const st = m.stats.status;
       if (st !== 'synced' && st !== 'syncing' && st !== 'buffering') continue;
       if (m.stats.updatedAt && now - m.stats.updatedAt > 8000) continue;
+      // Do not let a late-joining listener's initial <3.5s buffering pre-roll lift latency for settled listeners
+      if (hasSettledReceiver && m.role !== 'host' && st === 'buffering' && Number.isFinite(m.joinedAt) && now - m.joinedAt < 3500) {
+        continue;
+      }
       activeReceivers++;
       if (st === 'buffering') anyBuffering = true;
       if (Number.isFinite(m.stats.cushionMs) && m.stats.cushionMs > maxNeededCushion) {
@@ -1093,7 +1137,7 @@ export class RoomManager {
     meta.p2pActive = next;
     if (meta.stats) meta.stats.p2pActive = next;
     this._notifyClientMeta(client.id, { statsOnly: true });
-    this._broadcastRoomState(room);
+    this._broadcastRoomState(room, { omitArtwork: true });
   }
 
   _renameClient(client, msg) {
@@ -1126,7 +1170,7 @@ export class RoomManager {
     return room;
   }
 
-  _serializeRoom(room) {
+  _serializeRoom(room, { omitArtwork = false } = {}) {
     const members = [];
     for (const id of room.members) {
       const meta = this.clientMeta.get(id);
@@ -1140,6 +1184,18 @@ export class RoomManager {
         stats: meta.stats,
       });
     }
+    const streamConfig = omitArtwork && room.streamConfig
+      ? {
+          active: room.streamConfig.active,
+          generation: room.streamConfig.generation,
+          codec: room.streamConfig.codec,
+          sampleRate: room.streamConfig.sampleRate,
+          channels: room.streamConfig.channels,
+          sourceType: room.streamConfig.sourceType,
+          nowPlaying: room.streamConfig.nowPlaying,
+          artworkUnchanged: true,
+        }
+      : room.streamConfig;
     return {
       code: room.code,
       title: room.title,
@@ -1149,15 +1205,15 @@ export class RoomManager {
       baseTargetLatencyMs: room.baseTargetLatencyMs ?? room.targetLatencyMs,
       autoSync: room.autoSync !== false,
       masterVolume: room.masterVolume,
-      streamConfig: room.streamConfig,
+      streamConfig,
       members,
     };
   }
 
-  _broadcastRoomState(room) {
+  _broadcastRoomState(room, { omitArtwork = false } = {}) {
     this._broadcastToRoom(room, {
       type: 'room:state',
-      room: this._serializeRoom(room),
+      room: this._serializeRoom(room, { omitArtwork }),
     });
   }
 

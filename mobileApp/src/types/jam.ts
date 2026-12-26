@@ -6,6 +6,43 @@ export type ThemeMode = 'system' | 'light' | 'dark';
 export type VizMode = 'bars' | 'wave';
 export type PartyPattern = 'beat' | 'drop' | 'pulse';
 export type SpatialMode = 'stereo' | 'left' | 'right' | 'sub';
+export type HostOverlayStyle = 'smoked-glass' | 'cover-colour' | 'hardware' | 'felt-tile';
+export type ReceiverOverlayStyle = 'island' | 'clear-bar' | 'ring';
+export type IslandCalibPreset = 'auto' | 'below' | 'custom';
+
+export interface OverlayConfig {
+  hostStyle: HostOverlayStyle;
+  receiverStyle: ReceiverOverlayStyle;
+  preset: IslandCalibPreset;
+  offsetXdp: number;
+  offsetYdp: number;
+  widthDp: number;
+  hasPunchHole: boolean;
+  cutoutWidthDp: number;
+  cutoutHeightDp: number;
+  statusBarDp: number;
+}
+
+export const HOST_OVERLAY_STYLES: ReadonlyArray<{
+  id: HostOverlayStyle;
+  label: string;
+  desc: string;
+}> = [
+  { id: 'smoked-glass', label: 'Smoked Glass', desc: 'Translucent obsidian panel & live EQ bubble' },
+  { id: 'cover-colour', label: 'Color Cover', desc: 'Adaptive album art palette & compact mini pill' },
+  { id: 'hardware', label: 'Hardware Knob', desc: 'Anodized chassis, amber OLED & rotary volume dial' },
+  { id: 'felt-tile', label: 'Felt Tile', desc: 'Warm caramel felt tile & sculpted pebble keys' },
+];
+
+export const RECEIVER_OVERLAY_STYLES: ReadonlyArray<{
+  id: ReceiverOverlayStyle;
+  label: string;
+  desc: string;
+}> = [
+  { id: 'island', label: 'Dynamic Island', desc: 'Punch-hole capsule around camera with equalizer' },
+  { id: 'clear-bar', label: 'Clear Bar', desc: 'Frosted sliding pill that rolls into cover circle' },
+  { id: 'ring', label: 'Ring Dial', desc: 'Circular rotating volume ring with mini artwork arc' },
+];
 
 export const SPATIAL_MODE_OPTIONS: ReadonlyArray<{
   id: SpatialMode;

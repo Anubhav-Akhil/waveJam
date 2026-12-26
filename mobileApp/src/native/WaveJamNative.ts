@@ -1,5 +1,15 @@
 import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
-import { AppUpdateInfo, OfflineFileItem, OfflineIpInfo, PartyCapabilities, PartyConfig } from '../types/jam';
+import {
+  AppUpdateInfo,
+  HostOverlayStyle,
+  IslandCalibPreset,
+  OfflineFileItem,
+  OfflineIpInfo,
+  OverlayConfig,
+  PartyCapabilities,
+  PartyConfig,
+  ReceiverOverlayStyle,
+} from '../types/jam';
 
 const NativeBridge = NativeModules.WaveJamNative;
 const emitter = NativeBridge ? new NativeEventEmitter(NativeBridge) : null;
@@ -327,6 +337,45 @@ export const WaveJamNative = {
 
   setFloatingOverlayTheme(isDark: boolean) {
     NativeBridge?.setFloatingOverlayTheme?.(isDark);
+  },
+
+  setHostOverlayStyle(style: HostOverlayStyle) {
+    NativeBridge?.setHostOverlayStyle?.(style);
+  },
+
+  setReceiverOverlayStyle(style: ReceiverOverlayStyle) {
+    NativeBridge?.setReceiverOverlayStyle?.(style);
+  },
+
+  setIslandCalibration(preset: IslandCalibPreset, offsetXdp: number, offsetYdp: number, widthDp: number) {
+    NativeBridge?.setIslandCalibration?.(preset, offsetXdp, offsetYdp, widthDp);
+  },
+
+  async getOverlayConfig(): Promise<OverlayConfig> {
+    if (!NativeBridge?.getOverlayConfig) {
+      return {
+        hostStyle: 'smoked-glass',
+        receiverStyle: 'island',
+        preset: 'auto',
+        offsetXdp: 0,
+        offsetYdp: 0,
+        widthDp: 0,
+        hasPunchHole: true,
+        cutoutWidthDp: 28,
+        cutoutHeightDp: 28,
+        statusBarDp: 32,
+      };
+    }
+    return NativeBridge.getOverlayConfig();
+  },
+
+  async startOverlayDemo(roleDemo: 'host' | 'receiver', collapsed: boolean): Promise<boolean> {
+    if (!NativeBridge?.startOverlayDemo) return false;
+    return Boolean(await NativeBridge.startOverlayDemo(roleDemo, collapsed));
+  },
+
+  stopOverlayDemo() {
+    NativeBridge?.stopOverlayDemo?.();
   },
 
   async getPartyCapabilities(): Promise<PartyCapabilities> {
