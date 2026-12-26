@@ -3,7 +3,6 @@ package com.wavejammobile
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -11,6 +10,7 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
@@ -195,9 +195,13 @@ class WaveJamReceiverIsland(private val appContext: Context) {
 
   fun updateWaveformLevels(levels4: FloatArray) {
     if (!attachedFlag || !collapsed) return
+    val l0 = if (levels4.isNotEmpty()) levels4[0] else 0.25f
+    val l1 = if (levels4.size > 1) levels4[1] else 0.25f
+    val l2 = if (levels4.size > 2) levels4[2] else 0.25f
+    val l3 = if (levels4.size > 3) levels4[3] else 0.25f
     mainHandler.post {
       if (!attachedFlag || !collapsed) return@post
-      miniWaveView?.pushLevels(levels4, active = lastState.isPlaying && lastState.volumePct > 0)
+      miniWaveView?.pushBandLevels(l0, l1, l2, l3, active = lastState.isPlaying && lastState.volumePct > 0)
     }
   }
 
@@ -216,21 +220,88 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     return min(dp(366f), screenW - dp(24f))
   }
 
-  private fun miniHitWidthPx(): Int = dp(138f)
-
-  private fun miniHitHeightPx(): Int = dp(49f)
-
   private fun openHeightPx(): Int = dp(156f)
 
-  private fun openAppFromIsland() {
-    try {
-      val i = Intent(appContext, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+  private data class MiniGeometry(
+    val shellW: Int,
+    val shellH: Int,
+    val shellX: Int,
+    val shellY: Int,
+    val artSize: Int,
+    val sidePad: Int,
+    val hitW: Int,
+    val hitH: Int,
+  )
+
+  private fun findCenterPunchCutout(): Rect? {
+    val screenW = appContext.resources.displayMetrics.widthPixels
+    val rects: List<Rect>? = try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        windowMgr?.currentWindowMetrics?.windowInsets?.displayCutout?.boundingRects
+      } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        rootContainer?.rootWindowInsets?.displayCutout?.boundingRects
+      } else {
+        null
       }
-      appContext.startActivity(i)
     } catch (_: Exception) {
+      null
+    }
+    if (rects.isNullOrEmpty()) return null
+    val statusFloor = statusBarHeightPx() + dp(14f)
+    return rects.firstOrNull { r ->
+      r.width() > 0 &&
+        r.height() > 0 &&
+        r.top <= statusFloor &&
+        abs(r.centerX() - screenW / 2) <= dp(24f)
     }
   }
+
+  private fun computeMiniGeometry(): MiniGeometry {
+    val screenW = appContext.resources.displayMetrics.widthPixels
+    val cutout = findCenterPunchCutout()
+    return if (cutout != null) {
+      val shellH = maxOf(cutout.height() + dp(10f), dp(34f)).coerceIn(dp(34f), dp(42f))
+      val artSize = if (shellH >= dp(38f)) dp(24f) else dp(22f)
+      val sidePad = ((shellH - artSize) / 2f).roundToInt().coerceAtLeast(dp(6f))
+      val equalWingW = sidePad + artSize + dp(8f)
+      val centerGap = maxOf(cutout.width() + dp(18f), dp(34f))
+      val shellW = (equalWingW * 2 + centerGap).coerceIn(dp(126f), dp(188f))
+      val hitW = shellW + dp(18f)
+      val shellX = (cutout.centerX() - hitW / 2).coerceIn(dp(6f), (screenW - hitW - dp(6f)).coerceAtLeast(dp(6f)))
+      val shellY = (cutout.centerY() - shellH / 2).coerceIn(dp(4f), dp(26f))
+      MiniGeometry(
+        shellW = shellW,
+        shellH = shellH,
+        shellX = shellX,
+        shellY = shellY,
+        artSize = artSize,
+        sidePad = sidePad,
+        hitW = hitW,
+        hitH = shellH + dp(18f),
+      )
+    } else {
+      val shellW = dp(138f)
+      val shellH = dp(36f)
+      val artSize = dp(22f)
+      val sidePad = ((shellH - artSize) / 2f).roundToInt()
+      val hitW = shellW + dp(16f)
+      val shellX = ((screenW - hitW) / 2).coerceAtLeast(dp(6f))
+      MiniGeometry(
+        shellW = shellW,
+        shellH = shellH,
+        shellX = shellX,
+        shellY = statusBarHeightPx() + dp(2f),
+        artSize = artSize,
+        sidePad = sidePad,
+        hitW = hitW,
+        hitH = shellH + dp(16f),
+      )
+    }
+  }
+
+  private fun miniHitWidthPx(): Int = computeMiniGeometry().hitW
+
+  private fun miniHitHeightPx(): Int = computeMiniGeometry().hitH
 
   @SuppressLint("ClickableViewAccessibility")
   private fun ensureAttached() {
@@ -241,8 +312,9 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     val screenW = appContext.resources.displayMetrics.widthPixels
     val openW = openWidthPx()
     val openH = openHeightPx()
-    val miniHitW = miniHitWidthPx()
-    val miniHitH = miniHitHeightPx()
+    val miniGeom = computeMiniGeometry()
+    val miniHitW = miniGeom.hitW
+    val miniHitH = miniGeom.hitH
 
     val mutedText = Color.argb(168, 255, 255, 255) // rgba(255,255,255,0.66)
     val microBtnFill = Color.parseColor("#18181B")
@@ -250,33 +322,35 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     val microBtnInk = Color.argb(210, 255, 255, 255)
 
     if (!hasCustomMiniPos) {
-      savedMiniX = ((screenW - miniHitW) / 2).coerceAtLeast(dp(6f))
-      savedMiniY = statusBarHeightPx() + dp(2f)
+      savedMiniX = miniGeom.shellX
+      savedMiniY = miniGeom.shellY
     }
 
     val container = FrameLayout(appContext)
 
-    // 1. Minimized Island (`island.html`: shell 126x37dp, r=18.5dp inside 138x49dp easy-tap zone)
+    // 1. Minimized Island (`island.html` adapted symmetrically to center punch-hole cameras with extended touch zone)
     val miniHit = FrameLayout(appContext).apply {
       layoutParams = FrameLayout.LayoutParams(miniHitW, miniHitH)
       isClickable = true
       visibility = View.GONE
     }
 
+    val shellRadiusDp = miniGeom.shellH / (2f * appContext.resources.displayMetrics.density)
     val miniShellView = FrameLayout(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(126f), dp(37f), Gravity.CENTER)
-      background = pillDrawable(Color.BLACK, 18.5f, Color.parseColor("#1EFFFFFF"), 0.7f)
+      layoutParams = FrameLayout.LayoutParams(miniGeom.shellW, miniGeom.shellH, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+      background = pillDrawable(Color.BLACK, shellRadiusDp, Color.parseColor("#1EFFFFFF"), 0.7f)
       elevation = dpf(14f)
     }
 
+    val artRadiusDp = miniGeom.artSize * 0.29f / appContext.resources.displayMetrics.density
     val mArt = ImageView(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(24f), dp(24f), Gravity.START or Gravity.CENTER_VERTICAL).apply {
-        leftMargin = dp(7f)
+      layoutParams = FrameLayout.LayoutParams(miniGeom.artSize, miniGeom.artSize, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+        leftMargin = miniGeom.sidePad
       }
       scaleType = ImageView.ScaleType.CENTER_CROP
       outlineProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: Outline) {
-          outline.setRoundRect(0, 0, view.width, view.height, dpf(7f))
+          outline.setRoundRect(0, 0, view.width, view.height, dpf(artRadiusDp))
         }
       }
       clipToOutline = true
@@ -284,8 +358,8 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     }
 
     val mWave = IslandWaveBarsView(appContext).apply {
-      layoutParams = FrameLayout.LayoutParams(dp(20f), dp(16f), Gravity.END or Gravity.CENTER_VERTICAL).apply {
-        rightMargin = dp(13f)
+      layoutParams = FrameLayout.LayoutParams(miniGeom.artSize, dp(16f), Gravity.END or Gravity.CENTER_VERTICAL).apply {
+        rightMargin = miniGeom.sidePad
       }
     }
 
@@ -564,7 +638,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       lp,
       isMini = false,
       onSwipeUp = { switchCollapsedState(nextCollapsed = true, animate = true) },
-      onTap = { openAppFromIsland() },
+      onTap = null,
     ))
 
     try {
@@ -606,19 +680,46 @@ class WaveJamReceiverIsland(private val appContext: Context) {
     card.animate().cancel()
 
     if (nextCollapsed) {
-      val targetW = miniHitWidthPx()
-      val targetH = miniHitHeightPx()
+      val miniGeom = computeMiniGeometry()
+      val targetW = miniGeom.hitW
+      val targetH = miniGeom.hitH
+      miniHit.layoutParams = (miniHit.layoutParams as? FrameLayout.LayoutParams ?: FrameLayout.LayoutParams(targetW, targetH)).apply {
+        width = targetW
+        height = targetH
+      }
+      miniShell?.apply {
+        val shellRadiusDp = miniGeom.shellH / (2f * appContext.resources.displayMetrics.density)
+        layoutParams = (layoutParams as? FrameLayout.LayoutParams ?: FrameLayout.LayoutParams(miniGeom.shellW, miniGeom.shellH, Gravity.TOP or Gravity.CENTER_HORIZONTAL)).apply {
+          width = miniGeom.shellW
+          height = miniGeom.shellH
+          gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        }
+        background = pillDrawable(Color.BLACK, shellRadiusDp, Color.parseColor("#1EFFFFFF"), 0.7f)
+      }
+      miniArtView?.apply {
+        layoutParams = (layoutParams as? FrameLayout.LayoutParams ?: FrameLayout.LayoutParams(miniGeom.artSize, miniGeom.artSize, Gravity.START or Gravity.CENTER_VERTICAL)).apply {
+          width = miniGeom.artSize
+          height = miniGeom.artSize
+          leftMargin = miniGeom.sidePad
+        }
+      }
+      miniWaveView?.apply {
+        layoutParams = (layoutParams as? FrameLayout.LayoutParams ?: FrameLayout.LayoutParams(miniGeom.artSize, dp(16f), Gravity.END or Gravity.CENTER_VERTICAL)).apply {
+          width = miniGeom.artSize
+          rightMargin = miniGeom.sidePad
+        }
+      }
       lp.width = targetW
       lp.height = targetH
       lp.x = if (hasCustomMiniPos) {
         savedMiniX.coerceIn(dp(6f), (screenW - targetW - dp(6f)).coerceAtLeast(dp(6f)))
       } else {
-        ((screenW - targetW) / 2).coerceAtLeast(dp(6f))
+        miniGeom.shellX
       }
       lp.y = if (hasCustomMiniPos) {
         savedMiniY.coerceIn(dp(4f), (screenH - targetH - dp(8f)).coerceAtLeast(dp(4f)))
       } else {
-        statusBarHeightPx() + dp(2f)
+        miniGeom.shellY
       }
       card.visibility = View.GONE
       card.scaleX = 1f
@@ -801,7 +902,7 @@ class WaveJamReceiverIsland(private val appContext: Context) {
   }
 
   /**
-   * 4 coral-orange (`#FF9168`) animated equalizer bars on the right side of the minimized Island (`8, 15, 11, 6dp`).
+   * 4 coral-orange (`#FF9168`) beat-refined equalizer bars on the right side of the minimized Island.
    */
   private inner class IslandWaveBarsView(ctx: Context) : View(ctx) {
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -809,29 +910,51 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       color = Color.parseColor("#FF9168")
     }
     private val rect = RectF()
-    private val baseHeights = floatArrayOf(8f / 15f, 15f / 15f, 11f / 15f, 6f / 15f)
-    private val current = floatArrayOf(8f / 15f, 15f / 15f, 11f / 15f, 6f / 15f)
+    private val baseHeights = floatArrayOf(0.46f, 0.96f, 0.72f, 0.42f)
+    private val current = floatArrayOf(0.46f, 0.96f, 0.72f, 0.42f)
     private var playing: Boolean = false
+    private var decayScheduled: Boolean = false
+    private val decayTick = object : Runnable {
+      override fun run() {
+        decayScheduled = false
+        if (!playing || !attachedFlag || !collapsed) return
+        var anyChanged = false
+        for (i in 0 until 4) {
+          val floor = baseHeights[i] * 0.24f
+          if (current[i] > floor + 0.01f) {
+            current[i] = current[i] * 0.84f + floor * 0.16f
+            anyChanged = true
+          }
+        }
+        if (anyChanged) {
+          invalidate()
+          decayScheduled = true
+          mainHandler.postDelayed(this, 32L)
+        }
+      }
+    }
 
     fun setActiveState(active: Boolean) {
       val wasPlaying = playing
       playing = active
       if (!active) {
-        for (i in 0 until 4) current[i] = baseHeights[i] * 0.42f
+        mainHandler.removeCallbacks(decayTick)
+        decayScheduled = false
+        for (i in 0 until 4) current[i] = baseHeights[i] * 0.36f
         barPaint.color = Color.parseColor("#FF9168")
-        barPaint.alpha = 145
+        barPaint.alpha = 140
         invalidate()
       } else {
         barPaint.color = Color.parseColor("#FF9168")
         barPaint.alpha = 255
         if (!wasPlaying) {
-          for (i in 0 until 4) current[i] = baseHeights[i]
+          for (i in 0 until 4) current[i] = baseHeights[i] * 0.8f
           invalidate()
         }
       }
     }
 
-    fun pushLevels(levels4: FloatArray, active: Boolean) {
+    fun pushBandLevels(l0: Float, l1: Float, l2: Float, l3: Float, active: Boolean) {
       playing = active
       if (!active) {
         setActiveState(false)
@@ -840,25 +963,42 @@ class WaveJamReceiverIsland(private val appContext: Context) {
       barPaint.color = Color.parseColor("#FF9168")
       barPaint.alpha = 255
       for (i in 0 until 4) {
-        val raw = if (i < levels4.size) levels4[i] else 0.35f
-        val target = (baseHeights[i] * 0.45f + raw * 0.85f).coerceIn(0.28f, 1.0f)
-        current[i] = current[i] * 0.45f + target * 0.55f
+        val raw = when (i) {
+          0 -> l0
+          1 -> l1
+          2 -> l2
+          else -> l3
+        }.coerceIn(0f, 1f)
+        val floor = baseHeights[i] * 0.22f
+        val target = (floor + raw * 0.88f).coerceIn(0.18f, 1.0f)
+        val coeff = if (target > current[i]) 0.82f else 0.32f
+        current[i] = current[i] * (1f - coeff) + target * coeff
       }
       invalidate()
+      if (!decayScheduled) {
+        decayScheduled = true
+        mainHandler.postDelayed(decayTick, 32L)
+      }
+    }
+
+    override fun onDetachedFromWindow() {
+      mainHandler.removeCallbacks(decayTick)
+      decayScheduled = false
+      super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
       super.onDraw(canvas)
       val h = height.toFloat().coerceAtLeast(1f)
-      val barW = dpf(3f)
+      val barW = dpf(2.8f)
       val gap = dpf(2.4f)
-      val maxH = min(h, dpf(15f))
-      val minH = dpf(3f)
+      val maxH = min(h, dpf(16f))
+      val minH = dpf(2.8f)
       val cy = h / 2f
       val startX = ((width - (barW * 4f + gap * 3f)) / 2f).coerceAtLeast(0f)
 
       for (i in 0 until 4) {
-        val amp = if (playing) current[i].coerceIn(0.25f, 1f) else (baseHeights[i] * 0.42f)
+        val amp = if (playing) current[i].coerceIn(0.18f, 1f) else (baseHeights[i] * 0.36f)
         val bh = (minH + (maxH - minH) * amp).coerceAtMost(maxH)
         val x = startX + i * (barW + gap)
         rect.set(x, cy - bh / 2f, x + barW, cy + bh / 2f)

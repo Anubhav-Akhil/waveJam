@@ -160,6 +160,10 @@ class WaveJamPlayerEngine(
   private val dspTelemetryFloat = FloatArray(1024)
   private val islandBars4 = FloatArray(4)
   private var lastIslandLevelsMs: Long = 0L
+  private var islandSubLp: Float = 0f
+  private var islandLowLp: Float = 0f
+  private var islandMidLp: Float = 0f
+  private var islandBassSlow: Float = 0.05f
 
   private var lastOutL = 0f
   private var lastOutR = 0f
@@ -835,25 +839,42 @@ class WaveJamPlayerEngine(
     }
     if (coord != null && !coord.isUiForeground) {
       if (coord.shouldFeedReceiverIslandLevels()) {
+        val sr = trackSampleRate.coerceAtLeast(8000).toFloat()
+        val subAlpha = min(0.35f, 750f / sr)
+        val lowAlpha = min(0.55f, 2200f / sr)
+        val midAlpha = min(0.75f, 7500f / sr)
+        var subPeak = 0f
+        var lowMidPeak = 0f
+        var vocalPeak = 0f
+        var highPeak = 0f
+        for (k in 0 until blockFrames) {
+          val x = signal[k]
+          islandSubLp += (x - islandSubLp) * subAlpha
+          islandLowLp += (x - islandLowLp) * lowAlpha
+          islandMidLp += (x - islandMidLp) * midAlpha
+          val subA = abs(islandSubLp)
+          val lowMidA = abs(islandLowLp - islandSubLp)
+          val vocalA = abs(islandMidLp - islandLowLp)
+          val highA = abs(x - islandMidLp)
+          if (subA > subPeak) subPeak = subA
+          if (lowMidA > lowMidPeak) lowMidPeak = lowMidA
+          if (vocalA > vocalPeak) vocalPeak = vocalA
+          if (highA > highPeak) highPeak = highA
+        }
+        islandBassSlow = islandBassSlow * 0.94f + subPeak * 0.06f
+        val kickRatio = ((subPeak - islandBassSlow * 0.85f) / (islandBassSlow + 0.06f)).coerceIn(0f, 1f)
+        val b0 = if (muted) 0f else min(1f, sqrt(subPeak * 1.45f) * 0.72f + kickRatio * 0.42f)
+        val b1 = if (muted) 0f else min(1f, sqrt(max(subPeak, lowMidPeak) * 1.65f) * 0.70f + kickRatio * 0.58f)
+        val b2 = if (muted) 0f else min(1f, sqrt(vocalPeak * 1.9f) * 0.82f + kickRatio * 0.25f)
+        val b3 = if (muted) 0f else min(1f, sqrt(highPeak * 2.4f) * 0.86f)
+        islandBars4[0] = islandBars4[0] * (if (b0 > islandBars4[0]) 0.25f else 0.72f) + b0 * (if (b0 > islandBars4[0]) 0.75f else 0.28f)
+        islandBars4[1] = islandBars4[1] * (if (b1 > islandBars4[1]) 0.22f else 0.74f) + b1 * (if (b1 > islandBars4[1]) 0.78f else 0.26f)
+        islandBars4[2] = islandBars4[2] * (if (b2 > islandBars4[2]) 0.30f else 0.68f) + b2 * (if (b2 > islandBars4[2]) 0.70f else 0.32f)
+        islandBars4[3] = islandBars4[3] * (if (b3 > islandBars4[3]) 0.25f else 0.62f) + b3 * (if (b3 > islandBars4[3]) 0.75f else 0.38f)
+
         val nowIsland = System.currentTimeMillis()
-        if (nowIsland - lastIslandLevelsMs >= 55L) {
+        if (nowIsland - lastIslandLevelsMs >= 35L) {
           lastIslandLevelsMs = nowIsland
-          val stride = (blockFrames / 4).coerceAtLeast(1)
-          for (b in 0 until 4) {
-            var peakBand = 0f
-            val base = min(blockFrames - 1, b * stride)
-            val end = min(blockFrames, base + stride)
-            var prev = signal[base]
-            for (k in base until end) {
-              val v = signal[k]
-              val diff = abs(v - prev)
-              prev = v
-              val blend = if (b == 0) abs(v) * 1.45f else (abs(v) * 0.55f + diff * (0.85f + b * 0.25f))
-              if (blend > peakBand) peakBand = blend
-            }
-            val tgt = if (muted) 0f else min(1f, peakBand * 1.55f)
-            islandBars4[b] = islandBars4[b] * 0.35f + tgt * 0.65f
-          }
           coord.onReceiverIslandLevels(islandBars4)
         }
       }

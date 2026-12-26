@@ -2990,7 +2990,9 @@ test('Receiver Dynamic Island overlay toggles in Sound & Sync and syncs volume, 
     expect(islandKt).toContain('150f');
     expect(islandKt).toContain('Minimize receiver island');
     expect(islandKt).toContain('Close receiver island');
-    expect(islandKt).toContain('statusBarHeightPx() + dp(2f)');
+    expect(islandKt).toContain('findCenterPunchCutout');
+    expect(islandKt).toContain('equalWingW');
+    expect(islandKt).toContain('onTap = null');
     expect(islandKt).toContain('lp.width = targetW');
     expect(islandKt).toContain('42f');
     expect(islandKt).toContain('Volume ${pct}%');
@@ -3007,6 +3009,7 @@ test('Receiver Dynamic Island overlay toggles in Sound & Sync and syncs volume, 
     expect(coordKt).toContain('fun shouldFeedHostFloatingLevels');
     expect(coordKt).toContain('remoteArtworkBitmap');
     expect(engineKt).toContain('coord.shouldFeedReceiverIslandLevels()');
+    expect(engineKt).toContain('kickRatio');
     expect(moduleKt).toContain('coordinator.syncFloatingOverlay()');
   } finally {
     WaveJamNative.isAvailable = prevAvailable;
