@@ -1,8 +1,8 @@
 import { ClockSync } from './clock-sync.js?v=28';
-import { AudioCaptureEngine } from './capture-engine.js?v=39';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=35';
-import { SyncPlayerEngine } from './player-engine.js?v=36';
-import { WaveJamRtcPeer } from './rtc-peer.js?v=37';
+import { AudioCaptureEngine } from './capture-engine.js?v=40';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=36';
+import { SyncPlayerEngine } from './player-engine.js?v=37';
+import { WaveJamRtcPeer } from './rtc-peer.js?v=38';
 import { renderQrSvg } from './qrcode.js?v=27';
 import { QrCameraScanner } from './qr-scanner.js?v=28';
 import { AudioVisualizer } from './visualizer.js?v=27';
@@ -212,9 +212,9 @@ const captureEngine = new AudioCaptureEngine({
     if (needWs && state.ws && state.ws.readyState === WebSocket.OPEN) {
       const hdr = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : null;
       const isPcm16 = Boolean(hdr && hdr.byteLength >= 5 && hdr[4] === 1);
-      const maxWsQueued = isPcm16 ? 256 * 1024 : 192 * 1024;
-      const warnWsQueued = isPcm16 ? 144 * 1024 : 48 * 1024;
-      const severeWsQueued = isPcm16 ? 224 * 1024 : 96 * 1024;
+      const maxWsQueued = isPcm16 ? 112 * 1024 : 192 * 1024;
+      const warnWsQueued = isPcm16 ? 72 * 1024 : 48 * 1024;
+      const severeWsQueued = isPcm16 ? 100 * 1024 : 96 * 1024;
       const queued = state.ws.bufferedAmount;
       if (queued > warnWsQueued) {
         wsCongestedStreak++;

@@ -54,7 +54,7 @@ class WaveJamLocalServer(
     const val SERVICE_TYPE = "_wavejam._tcp."
     const val DISCOVERY_UDP_PORT = 45889
     private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-    private const val MAX_BACKPRESSURE_BYTES = 128 * 1024
+    private const val MAX_BACKPRESSURE_BYTES = 64 * 1024
     private val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
   }
 

@@ -3,7 +3,7 @@ import {
   downsampleAudioFrames,
   encodeAudioPacket,
   getStreamProfile,
-} from './dsp-core.js?v=35';
+} from './dsp-core.js?v=36';
 
 /**
  * Captures system audio, browser tab audio, local audio files, mic/line-in,

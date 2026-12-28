@@ -569,6 +569,7 @@ export class SyncAudioEngine {
         this.reset(packet.generation, packet.sampleRate);
       }
     }
+    const prevEndServerMs = this._lastPacketEndServerMs;
     if (
       !this.initialized ||
       packet.seq > this.lastSeq
@@ -649,21 +650,33 @@ export class SyncAudioEngine {
         : Math.max(350, Math.min(900, this.targetLatencyMs));
       const safePktDurMs = Math.max(4, packetDurMs);
       const maxGapPkts = Math.max(isOnlineLat ? 36 : 14, Math.round(stallGapThresholdMs / safePktDurMs));
-      if (gapPackets > maxGapPkts || (gapPackets * packetDurMs) > stallGapThresholdMs) {
+      const timedGapMs = Number.isFinite(prevEndServerMs) && Number.isFinite(captureServerTimeMs)
+        ? captureServerTimeMs - prevEndServerMs
+        : NaN;
+      const gapMs = Number.isFinite(timedGapMs) && timedGapMs >= 0 && timedGapMs <= stallGapThresholdMs * 1.25
+        ? timedGapMs
+        : Number.isFinite(timedGapMs) && timedGapMs >= -10 && timedGapMs < 0
+          ? 0
+          : gapPackets * packetDurMs;
+      if (gapPackets > maxGapPkts || gapMs > stallGapThresholdMs) {
         // Long stall: re-anchor cleanly on this packet
         this.reset(packet.generation, packet.sampleRate);
         this.pushPacket(packet, nowServerMs);
         return;
       }
       // Brief packet drop (<=24ms, e.g. 1-4 PCM16 5ms sub-packets): bridge smoothly with short pitch-cycle PLC taper
-      const gapFrames = gapPackets * frameCount;
-      if (gapPackets <= 2 || (gapPackets * packetDurMs <= 24 && gapFrames <= 1920)) {
-        this._writeConcealedGap(gapFrames);
-        this._writeSamplesWithFadeIn(left, right, Math.min(64, frameCount));
+      const gapFrames = Math.max(0, Math.round((gapMs / 1000) * this.sourceSampleRate));
+      if (gapFrames > 0) {
+        if (gapPackets <= 2 || (gapMs <= 24 && gapFrames <= 1920)) {
+          this._writeConcealedGap(gapFrames);
+          this._writeSamplesWithFadeIn(left, right, Math.min(64, frameCount));
+        } else {
+          this._fadePreviousTail(Math.min(128, frameCount));
+          this._writeSilence(gapFrames);
+          this._writeSamplesWithFadeIn(left, right, Math.min(128, frameCount));
+        }
       } else {
-        this._fadePreviousTail(Math.min(128, frameCount));
-        this._writeSilence(gapFrames);
-        this._writeSamplesWithFadeIn(left, right, Math.min(128, frameCount));
+        this._writeSamples(left, right, 0, frameCount);
       }
     } else {
       this._writeSamples(left, right, 0, frameCount);
@@ -923,10 +936,10 @@ export class SyncAudioEngine {
       const sinceTroubleMs = this.engineSampleMs - lastTroubleMs;
       const headroomMs = this.writePosServerMs - nowServerMs;
       if (this.autoCushionMs > 0) {
-        // Once packets stabilize cleanly with >195ms idle headroom for >=6s, converge private lag cushion back (~18ms/s)
+        // Once packets stabilize cleanly with >195ms idle headroom for >=6s, converge private lag cushion back (~24ms/s, matching Android)
         // so lagged devices do not stay behind the rest of the room; hold tight links conservatively (25s).
         if (isOnlineLatency && sinceTroubleMs > 6000 && headroomMs > 195 && this.bufferedMs > 195) {
-          this._decayCushion(0.026);
+          this._decayCushion((outLen / this.outputSampleRate) * 24.0);
         } else if (
           sinceTroubleMs > (isOnlineLatency ? 25000 : 2800) &&
           headroomMs > (isOnlineLatency ? 150 : 20) &&

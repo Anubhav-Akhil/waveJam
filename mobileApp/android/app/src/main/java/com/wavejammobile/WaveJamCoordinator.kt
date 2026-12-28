@@ -1342,11 +1342,11 @@ class WaveJamCoordinator(
     val isPcm16 = isOnlineMode && bytes.size >= 5 && bytes[4].toInt() == 1
     val maxQueueBytes = when {
       !isOnlineMode -> 48 * 1024L
-      isPcm16 -> 256 * 1024L
+      isPcm16 -> 112 * 1024L
       else -> 192 * 1024L
     }
-    val warnQueueBytes = if (isPcm16) 144 * 1024L else 48 * 1024L
-    val severeQueueBytes = if (isPcm16) 224 * 1024L else 96 * 1024L
+    val warnQueueBytes = if (isPcm16) 72 * 1024L else 48 * 1024L
+    val severeQueueBytes = if (isPcm16) 100 * 1024L else 96 * 1024L
     val queued = socket.queueSize()
     if (isOnlineMode && queued > warnQueueBytes) {
       wsCongestedStreak++

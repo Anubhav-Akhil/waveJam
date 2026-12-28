@@ -37,7 +37,7 @@ class WaveJamRtcManager(
     private const val FAST_CHANNEL_LABEL = "wavejam-audio-fast"
     private const val CTRL_CHANNEL_LABEL = "wavejam-ctrl"
     private const val MAX_DC_BUFFER_BYTES = 64L * 1024L
-    private const val MAX_PCM_DC_BUFFER_BYTES = 64L * 1024L
+    private const val MAX_PCM_DC_BUFFER_BYTES = 32L * 1024L
     private const val RETRY_DELAY_MS = 6000L
     private const val MAX_RETRY_COUNT = 2
     private const val OOO_HOLD_MS = 10L

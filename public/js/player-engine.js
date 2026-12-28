@@ -1,4 +1,21 @@
-import { decodeAudioPacket } from './dsp-core.js?v=35';
+import { decodeAudioPacket } from './dsp-core.js?v=36';
+
+function createSoftClipCurve(samples = 2049) {
+  const curve = new Float32Array(samples);
+  const knee = 0.44; // 0.88 input threshold scaled by 0.5 pre-gain (exact unity inside [-0.88, +0.88])
+  const headroom = 0.5 - knee; // 0.06 -> 2.0x post-gain maps smoothly up to ±1.0 with C1 slope = 1.0
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / (samples - 1) - 1;
+    const a = Math.abs(x);
+    if (a <= knee) {
+      curve[i] = x;
+    } else {
+      const sign = x < 0 ? -1 : 1;
+      curve[i] = sign * Math.min(0.5, knee + headroom * Math.tanh((a - knee) / headroom));
+    }
+  }
+  return curve;
+}
 
 const EQ_PRESETS = {
   flat: { bass: 0, mid: 0, treble: 0 },
@@ -75,6 +92,7 @@ export class ScheduledAudioEngine {
     this.generation = generation;
     this.lastSeq = -1;
     this.scheduledSeq = -1;
+    this._lastScheduledEndServerMs = NaN;
     this.queue = [];
     this.nextCtxTime = null;
     this.wasUnderrun = true;
@@ -266,7 +284,15 @@ export class ScheduledAudioEngine {
           this.pitchLocked = false;
           this.speedRatio = 1.0;
         } else {
-          const gapSec = (seqGap * packet.frameCount) / packet.sampleRate;
+          const timedGapMs = Number.isFinite(this._lastScheduledEndServerMs) && Number.isFinite(packet.captureServerTimeMs)
+            ? packet.captureServerTimeMs - this._lastScheduledEndServerMs
+            : NaN;
+          const gapMs = Number.isFinite(timedGapMs) && timedGapMs >= 0 && timedGapMs <= stallThresholdSec * 1250
+            ? timedGapMs
+            : Number.isFinite(timedGapMs) && timedGapMs >= -10 && timedGapMs < 0
+              ? 0
+              : (seqGap * packet.frameCount * 1000) / packet.sampleRate;
+          const gapSec = gapMs / 1000;
           startCtxTime = Math.max(nowCtx + 0.012, this.nextCtxTime + gapSec);
           this.wasUnderrun = true;
           isDiscontinuity = true;
@@ -347,7 +373,8 @@ export class ScheduledAudioEngine {
         const sinceTroubleSec = nowCtx - lastTroubleCtx;
         if (syncErrorMs >= -8 && this.autoCushionMs > 0) {
           if (isOnlineLatency && availableBufMs > 195 && sinceTroubleSec > 6.0) {
-            this.autoCushionMs = Math.max(0, this.autoCushionMs - 0.30);
+            const pktSec = Math.max(0.004, packet.frameCount / Math.max(8000, packet.sampleRate || 48000));
+            this.autoCushionMs = Math.max(0, this.autoCushionMs - pktSec * 24.0);
           } else if (
             startCtxTime - nowCtx > (isOnlineLatency ? 0.150 : 0.024) &&
             sinceTroubleSec > decayWaitSec
@@ -439,6 +466,9 @@ export class ScheduledAudioEngine {
     }
 
     this.scheduledSeq = packet.seq;
+    if (Number.isFinite(packet.captureServerTimeMs)) {
+      this._lastScheduledEndServerMs = packet.captureServerTimeMs + (fc * 1000) / Math.max(8000, packet.sampleRate || 48000);
+    }
     this.nextCtxTime = startCtxTime + fc / packet.sampleRate / rate;
     this.wasUnderrun = false;
     this.syncErrorMs = syncErrorMs;
@@ -593,12 +623,14 @@ export class SyncPlayerEngine {
       this.masterGain = ctx.createGain();
       this.masterGain.gain.value = this.volume;
 
-      this.limiter = ctx.createDynamicsCompressor();
-      this.limiter.threshold.value = -1.0;
-      this.limiter.knee.value = 3;
-      this.limiter.ratio.value = 18;
-      this.limiter.attack.value = 0.001;
-      this.limiter.release.value = 0.08;
+      // Zero-latency soft-knee limiter matching Android softClipDsp (avoids DynamicsCompressorNode's +6ms lookahead lag)
+      this.limiterPreGain = ctx.createGain();
+      this.limiterPreGain.gain.value = 0.5;
+      this.limiter = ctx.createWaveShaper();
+      this.limiter.curve = createSoftClipCurve();
+      this.limiter.oversample = 'none';
+      this.limiterPostGain = ctx.createGain();
+      this.limiterPostGain.gain.value = 2.0;
 
       this.muteGain = ctx.createGain();
       this.muteGain.gain.value = this.muted ? 0 : 1;
@@ -630,7 +662,9 @@ export class SyncPlayerEngine {
       this.spatialSubGain.connect(this.masterGain);
 
       this.masterGain
+        .connect(this.limiterPreGain)
         .connect(this.limiter)
+        .connect(this.limiterPostGain)
         .connect(this.analyser)
         .connect(this.muteGain)
         .connect(ctx.destination);
@@ -640,7 +674,7 @@ export class SyncPlayerEngine {
       let workletReady = false;
       if (window.isSecureContext && ctx.audioWorklet) {
         try {
-          await ctx.audioWorklet.addModule('/js/player-worklet.js?v=35');
+          await ctx.audioWorklet.addModule('/js/player-worklet.js?v=36');
           const worklet = new AudioWorkletNode(ctx, 'wavejam-player-processor', {
             numberOfInputs: 0,
             numberOfOutputs: 1,
@@ -980,10 +1014,11 @@ export class SyncPlayerEngine {
       this._clockLockedAtEpoch = true;
     }
 
+    const reportedOutMs = Math.min(220, Math.max(0, (this.audioCtx.outputLatency || 0) * 1000));
     if (snap || clockJustLocked || this.baseEpochServerMs === null) {
       this.baseEpochServerMs = measuredBaseEpoch;
       this.smoothedHwLatMs = tsValid
-        ? Math.max(0, Math.min(220, (ts.performanceTime - perfNow) + (ctxTime - ts.contextTime) * 1000))
+        ? Math.max(reportedOutMs, Math.min(220, (ts.performanceTime - perfNow) + (ctxTime - ts.contextTime) * 1000))
         : this._seedHardwareLatencyMs();
       this._epochOutlierStreak = 0;
     } else {
@@ -1001,7 +1036,7 @@ export class SyncPlayerEngine {
 
       if (tsValid) {
         const measuredHwMs = Math.max(
-          0,
+          reportedOutMs,
           Math.min(220, (ts.performanceTime - perfNow) + (ctxTime - ts.contextTime) * 1000)
         );
         const hwDiff = measuredHwMs - this.smoothedHwLatMs;

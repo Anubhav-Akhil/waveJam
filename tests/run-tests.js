@@ -795,12 +795,12 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=47/);
+    assert.match(html, /\/js\/app\.js\?v=48/);
     assert.ok(html.includes('JioSaavn') && !html.includes('Spotify') && !html.includes('Instagram'));
     assert.ok(appJs.includes('JioSaavn') && !appJs.includes('Spotify') && !appJs.includes('Instagram'));
     assert.match(appJs, /\.\/clock-sync\.js\?v=28/);
-    assert.match(appJs, /\.\/player-engine\.js\?v=36/);
-    assert.match(appJs, /\.\/dsp-core\.js\?v=35/);
+    assert.match(appJs, /\.\/player-engine\.js\?v=37/);
+    assert.match(appJs, /\.\/dsp-core\.js\?v=36/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=31/);
     assert.equal(html.includes('data-codec="opus"'), false);
     assert.equal(html.includes('data-codec="opus-hd"'), false);
@@ -815,7 +815,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /id="spatialSubSplitBtn"/);
     assert.match(html, /id="spatialResetAllBtn"/);
     assert.match(html, /id="hostSpatialList"/);
-    assert.match(appJs, /\.\/capture-engine\.js\?v=39/);
+    assert.match(appJs, /\.\/capture-engine\.js\?v=40/);
     assert.match(appJs, /ADAPTIVE_PROFILE_LADDER/);
     assert.equal(appJs.includes('OPUS_ADAPTIVE_LADDER'), false);
     assert.match(appJs, /notifyRoomMemberChanges/);
@@ -825,7 +825,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(stylesCss, /wjShimmerSweep/);
     assert.match(appJs, /\.\/visualizer\.js\?v=27/);
     assert.match(appJs, /\.\/qr-scanner\.js\?v=28/);
-    assert.match(appJs, /\.\/rtc-peer\.js\?v=37/);
+    assert.match(appJs, /\.\/rtc-peer\.js\?v=38/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
     assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
@@ -2248,14 +2248,14 @@ await test('Hi-Fi PCM16 Online transport slices chunks under UDP MTU, routes via
   assert.equal(fastSent.length, 1, 'PCM16 must prefer fastDc (wavejam-audio-fast)');
   assert.equal(slowSent.length, 0);
 
-  // When fastDc bufferedAmount exceeds 64KB PCM cap, skip excess packets instead of bloating SCTP ping
-  peer.peers.get('p1').fastDc.bufferedAmount = 68 * 1024;
+  // When fastDc bufferedAmount exceeds 32KB PCM cap, skip excess packets instead of bloating SCTP ping
+  peer.peers.get('p1').fastDc.bufferedAmount = 36 * 1024;
   peer.broadcastBinary(emitted[1]);
-  assert.equal(fastSent.length, 1, 'PCM16 must shed frames above 64KB DC backpressure cap');
+  assert.equal(fastSent.length, 1, 'PCM16 must shed frames above 32KB DC backpressure cap');
 
   const rtcSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'rtc-peer.js'), 'utf8');
   assert.match(rtcSrc, /FAST_CHANNEL_LABEL = 'wavejam-audio-fast'/);
-  assert.match(rtcSrc, /MAX_PCM_DC_BUFFER_BYTES = 64 \* 1024/);
+  assert.match(rtcSrc, /MAX_PCM_DC_BUFFER_BYTES = 32 \* 1024/);
 });
 
 test('RoomManager forwards valid base64 album artworkData and strips unsafe URIs', () => {
@@ -2463,9 +2463,9 @@ await test('Opus is permanently removed across Web, DSP, and RoomManager and ADP
   assert.equal(/opus/i.test(html), false, 'public/index.html must not expose Opus controls');
   const peSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-engine.js'), 'utf8');
   const pwSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-worklet.js'), 'utf8');
-  assert.match(peSrc, /player-worklet\.js\?v=35/);
-  assert.match(pwSrc, /dsp-core\.js\?v=35/);
-  assert.match(html, /app\.js\?v=47/);
+  assert.match(peSrc, /player-worklet\.js\?v=36/);
+  assert.match(pwSrc, /dsp-core\.js\?v=36/);
+  assert.match(html, /app\.js\?v=48/);
 
   // RoomManager preserves active lifted targetLatencyMs on codec-adapt stream-config updates and forwards reason
   const hMsgs = [];
@@ -3138,6 +3138,51 @@ await test('Hi-Fi PCM 1.5M (5ms 240-frame) streams stay continuous on Browser We
   capEng._handleCapturedChunk(cL, cR, 768, 10.032);
   assert.equal(wsPcm.length, 1);
   assert.equal(decodeAudioPacket(wsPcm[0]).frameCount, 1536, 'WS-only Online PCM16 coalesced packet must carry 1536 frames (32ms)');
+});
+
+await test('Web receiver stays phase-aligned with Android (zero-latency limiter, exact mixed-size gaps, 24ms/s cushion decay)', () => {
+  // 1) SyncPlayerEngine uses zero-latency WaveShaper soft-clipper instead of +6ms DynamicsCompressorNode lookahead
+  const peSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-engine.js'), 'utf8');
+  assert.equal(peSrc.includes('createDynamicsCompressor'), false, 'SyncPlayerEngine must not add +6ms DynamicsCompressor lookahead');
+  assert.match(peSrc, /createWaveShaper\(\)/);
+  assert.match(peSrc, /reportedOutMs/);
+
+  // 2) Mixed packet-size drop (40ms -> dropped 40ms -> 5ms) inserts exact 40ms (1920 frames), not 1 * 240 (5ms)
+  const eng = new SyncAudioEngine(48000, 4);
+  eng.setParams({ targetLatencyMs: 480, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+  const bigL = new Float32Array(1920).fill(0.1);
+  const bigR = new Float32Array(1920).fill(-0.1);
+  const smallL = new Float32Array(240).fill(0.1);
+  const smallR = new Float32Array(240).fill(-0.1);
+  eng.pushPacket({ codec: CODEC_PCM16, generation: 1, seq: 0, sampleRate: 48000, frameCount: 1920, captureServerTimeMs: 1000, left: bigL, right: bigR }, 1050);
+  const writeAfterPkt0 = eng.writePos;
+  // Drop seq 1 (40ms: 1040..1080) and deliver seq 2 (5ms: 1080..1085)
+  eng.pushPacket({ codec: CODEC_PCM16, generation: 1, seq: 2, sampleRate: 48000, frameCount: 240, captureServerTimeMs: 1080, left: smallL, right: smallR }, 1120);
+  assert.equal(eng.writePos - writeAfterPkt0, 1920 + 240, 'Mixed-size packet gap must insert exact 40ms (1920 frames) instead of 240 frames');
+
+  // 3) Excess private autoCushionMs converges back at ~24ms/s when idle headroom > 195ms for >=6s
+  const decayEng = new SyncAudioEngine(48000, 4);
+  decayEng.setParams({ targetLatencyMs: 480, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+  let s = 0;
+  let t = 2000;
+  for (let i = 0; i < 40; i++) {
+    decayEng.pushPacket({ codec: CODEC_PCM16, generation: 1, seq: s++, sampleRate: 48000, frameCount: 960, captureServerTimeMs: t, left: new Float32Array(960), right: new Float32Array(960) }, 2100);
+    t += 20;
+  }
+  decayEng._bumpCushion(80);
+  decayEng.engineSampleMs = 10000;
+  decayEng.lastUnderrunAtSampleMs = 0;
+  decayEng.lastLowMarginAtSampleMs = 0;
+  const startCushion = decayEng.autoCushionMs;
+  const oL = new Float32Array(128);
+  const oR = new Float32Array(128);
+  let nowSrv = 2100;
+  for (let b = 0; b < 375; b++) { // 1 second @ 48kHz / 128
+    decayEng.render(oL, oR, nowSrv);
+    nowSrv += (128 / 48000) * 1000;
+  }
+  const decayedMs = startCushion - decayEng.autoCushionMs;
+  assert.ok(decayedMs >= 22 && decayedMs <= 26, `Expected ~24ms/s cushion convergence matching Android, got ${decayedMs.toFixed(2)}ms/s`);
 });
 
 

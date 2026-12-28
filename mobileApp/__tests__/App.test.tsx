@@ -936,12 +936,13 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(rtcMgrSrc).toContain('"wjp"');
   expect(rtcMgrSrc).toContain('"wjq"');
   expect(rtcMgrSrc).toContain('hasAnyOpenAudioDc');
-  expect(rtcMgrSrc).toContain('MAX_PCM_DC_BUFFER_BYTES = 64L * 1024L');
+  expect(rtcMgrSrc).toContain('MAX_PCM_DC_BUFFER_BYTES = 32L * 1024L');
   expect(captureSrc).toContain('dispatchEncodedAudio');
   expect(captureSrc).toContain('profile.codecId == JamProtocol.CODEC_PCM16 && !coord.isWsOnlyOnline()) 240');
-  expect(coordinatorSrc).toContain('isPcm16 -> 256 * 1024L');
+  expect(captureSrc).toContain('coord.shouldCoalesceOnlineWs() && profile.codecId != JamProtocol.CODEC_PCM16');
+  expect(coordinatorSrc).toContain('isPcm16 -> 112 * 1024L');
   expect(coordinatorSrc).toContain('fun isWsOnlyOnline()');
-  expect(localSrvSrc).toContain('MAX_BACKPRESSURE_BYTES = 128 * 1024');
+  expect(localSrvSrc).toContain('MAX_BACKPRESSURE_BYTES = 64 * 1024');
 });
 
 test('3D pill notifications automatically animate out backwards when not dismissed manually', async () => {

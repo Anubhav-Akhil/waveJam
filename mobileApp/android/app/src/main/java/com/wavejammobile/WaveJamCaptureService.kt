@@ -1058,8 +1058,7 @@ class WaveJamCaptureService : Service() {
       adpcmState: IntArray,
     ): Long {
       var curSeq = startSeq
-      val wsOnlyPcm = profile.codecId == JamProtocol.CODEC_PCM16 && coord.isWsOnlyOnline()
-      val coalesce = (coord.shouldCoalesceOnlineWs() && profile.codecId != JamProtocol.CODEC_PCM16) || wsOnlyPcm
+      val coalesce = coord.shouldCoalesceOnlineWs() && profile.codecId != JamProtocol.CODEC_PCM16
       if (!coalesce) {
         if (totalFrames > 0) {
           curSeq = flush(coord, curSeq, adpcmState)
