@@ -18,6 +18,8 @@ const ALLOWED_CODECS = new Set([
   'adpcm-ultra',
 ]);
 const ALLOWED_SPATIAL_MODES = new Set(['stereo', 'left', 'right', 'sub']);
+export const MAX_ONLINE_P2P_ADPCM_PEERS = 4;
+export const MAX_ONLINE_P2P_PCM_PEERS = 2;
 
 function sanitizeArtworkData(raw) {
   if (typeof raw !== 'string') return '';
@@ -663,9 +665,10 @@ export class RoomManager {
     };
     this._notifyClientMeta(client.id);
 
-    // When 2+ non-host listeners (> 2 devices total) are present, clear single-peer P2P flags
-    // immediately so WebSocket fanout never drops packets to Listener 1 during Host handoff.
-    if (this._countNonHostListeners(room) > 1) {
+    // Allow multi-peer direct P2P mesh up to 4 ADPCM listeners (2 for Hi-Fi PCM16); only clear
+    // existing p2pActive flags when exceeding the P2P fanout cap so WebSocket relay fans out cleanly.
+    const maxP2pPeers = this._maxOnlineP2pPeers(room);
+    if (this._countNonHostListeners(room) > maxP2pPeers) {
       for (const memberId of room.members) {
         const m = this.clientMeta.get(memberId);
         if (m && m.p2pActive) {
@@ -841,6 +844,18 @@ export class RoomManager {
       }
     }
 
+    const maxP2pPeers = this._maxOnlineP2pPeers(room);
+    if (this._countNonHostListeners(room) > maxP2pPeers) {
+      for (const memberId of room.members) {
+        const m = this.clientMeta.get(memberId);
+        if (m && m.p2pActive) {
+          m.p2pActive = false;
+          if (m.stats) m.stats.p2pActive = false;
+          this._notifyClientMeta(memberId);
+        }
+      }
+    }
+
     this._notifyRoomMutation(room.code);
     this._broadcastToRoom(room, {
       type: 'host:stream-config',
@@ -1003,6 +1018,12 @@ export class RoomManager {
     }
   }
 
+  _maxOnlineP2pPeers(room) {
+    return room?.streamConfig?.codec === 'pcm16'
+      ? MAX_ONLINE_P2P_PCM_PEERS
+      : MAX_ONLINE_P2P_ADPCM_PEERS;
+  }
+
   _countNonHostListeners(room) {
     let count = 0;
     for (const id of room.members) {
@@ -1023,7 +1044,7 @@ export class RoomManager {
       const st = m.stats.status;
       if (st !== 'synced' && st !== 'syncing' && st !== 'buffering') continue;
       if (m.stats.updatedAt && now - m.stats.updatedAt > 8000) continue;
-      if (!Number.isFinite(m.joinedAt) || now - m.joinedAt >= 3500) {
+      if (!Number.isFinite(m.joinedAt) || now - m.joinedAt >= 4500) {
         hasSettledReceiver = true;
         break;
       }
@@ -1038,8 +1059,8 @@ export class RoomManager {
       const st = m.stats.status;
       if (st !== 'synced' && st !== 'syncing' && st !== 'buffering') continue;
       if (m.stats.updatedAt && now - m.stats.updatedAt > 8000) continue;
-      // Do not let a late-joining listener's initial <3.5s buffering pre-roll lift latency for settled listeners
-      if (hasSettledReceiver && m.role !== 'host' && st === 'buffering' && Number.isFinite(m.joinedAt) && now - m.joinedAt < 3500) {
+      // Do not let a late-joining listener's initial <4.5s buffering pre-roll lift latency for settled listeners
+      if (hasSettledReceiver && m.role !== 'host' && st === 'buffering' && Number.isFinite(m.joinedAt) && now - m.joinedAt < 4500) {
         continue;
       }
       activeReceivers++;
@@ -1065,8 +1086,10 @@ export class RoomManager {
 
     let nextTarget = current;
     if (desiredTarget >= current + 10 && sinceAdjust >= minLiftIntervalMs) {
-      // Lift shared room target to match the highest active browser/app cushion so all listeners stay locked
-      nextTarget = desiredTarget;
+      // Smooth upward room-target lifts on settled multi-listener Online rooms (<=40ms/step)
+      // so other listeners adapt gently via PLL instead of slamming into negative sync jumps.
+      const multiSettledOnline = isOnlineBase && hasSettledReceiver && this._countNonHostListeners(room) > 1;
+      nextTarget = multiSettledOnline ? Math.min(desiredTarget, current + 40) : desiredTarget;
       room.lastLiftNeedAt = now;
     } else if (
       desiredLift === 0 &&

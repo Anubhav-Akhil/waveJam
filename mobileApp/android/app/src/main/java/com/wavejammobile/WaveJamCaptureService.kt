@@ -730,8 +730,9 @@ class WaveJamCaptureService : Service() {
       android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
       var generation = generationInit
       var seq = 0L
-      val adpcmState = intArrayOf(0, 0)
+      var adpcmState = intArrayOf(0, 0)
       var originServerMs: Double? = null
+      val coalesceBuf = OnlineCoalesceBuffer(monitorLocally = false)
       var totalSrcFrames = 0L
       var totalHardwareFrames = 0L
       var prevReadEndMonoMs = System.nanoTime() / 1_000_000.0
@@ -865,6 +866,7 @@ class WaveJamCaptureService : Service() {
               if (drained <= 0 || dMs >= max(1.8, chunkDurMsNow * 0.4)) break
             }
           }
+          coalesceBuf.reset()
           originServerMs = null
           totalSrcFrames = 0L
           totalHardwareFrames = 0L
@@ -915,10 +917,15 @@ class WaveJamCaptureService : Service() {
         }
         val expectedTs = baseOrigin + (totalSrcFrames * 1000.0) / sampleRate
         val driftMs = measuredStartMs - expectedTs
-        val resetThreshold = if (isOfflineSystem) 60.0 else 120.0
+        val resetThreshold = when {
+          isOfflineSystem -> 60.0
+          c.isOnlineMode -> 420.0
+          else -> 120.0
+        }
         val pllGain = when {
           isOfflineSystem && lockChunks < 40 -> 0.05
           isOfflineSystem -> 0.004
+          c.isOnlineMode -> 0.005
           else -> 0.015
         }
         lockChunks++
@@ -938,6 +945,7 @@ class WaveJamCaptureService : Service() {
 
         val profile = JamProtocol.getProfile(c.effectiveCodec)
         if (c.consumeGenerationReset()) {
+          seq = coalesceBuf.flush(c, seq, adpcmState)
           generation = c.currentGeneration
           adpcmState[0] = 0
           adpcmState[1] = 0
@@ -953,7 +961,7 @@ class WaveJamCaptureService : Service() {
           muted = c.captureMuted,
         )
 
-        seq = dispatchEncodedAudio(
+        seq = coalesceBuf.pushOrDispatch(
           coord = c,
           profile = profile,
           channels = resampled.channels,
@@ -965,7 +973,6 @@ class WaveJamCaptureService : Service() {
           startSeq = seq,
           captureServerTimeMs = chunkCaptureServerMs,
           adpcmState = adpcmState,
-          monitorLocally = false,
         )
 
         val nowMs = System.currentTimeMillis()
@@ -977,7 +984,125 @@ class WaveJamCaptureService : Service() {
           emitCaptureLevels(resampled.left, resampled.frameCount, c.captureMuted)
         }
       }
+      coalesceBuf.reset()
     }, "WaveJamCaptureThread").apply { start() }
+  }
+
+  private inner class OnlineCoalesceBuffer(private val monitorLocally: Boolean) {
+    private var bufProfile: JamProtocol.StreamProfile? = null
+    private var bufChannels: Int = 0
+    private var bufSampleRate: Int = 0
+    private var bufGeneration: Int = 0
+    private var bufStartServerMs: Double = 0.0
+    private var totalFrames: Int = 0
+    private val leftParts = ArrayList<ShortArray>(4)
+    private val rightParts = ArrayList<ShortArray>(4)
+
+    fun reset() {
+      bufProfile = null
+      totalFrames = 0
+      leftParts.clear()
+      rightParts.clear()
+    }
+
+    fun flush(coord: WaveJamCoordinator, startSeq: Long, adpcmState: IntArray): Long {
+      val profile = bufProfile
+      if (profile == null || totalFrames <= 0) {
+        reset()
+        return startSeq
+      }
+      val mergedL = ShortArray(totalFrames)
+      val mergedR = if (bufChannels > 1) ShortArray(totalFrames) else ShortArray(0)
+      var offset = 0
+      for (idx in 0 until leftParts.size) {
+        val partL = leftParts[idx]
+        val len = partL.size
+        System.arraycopy(partL, 0, mergedL, offset, len)
+        if (bufChannels > 1 && idx < rightParts.size) {
+          System.arraycopy(rightParts[idx], 0, mergedR, offset, len)
+        }
+        offset += len
+      }
+      val startMs = bufStartServerMs
+      val gen = bufGeneration
+      val ch = bufChannels
+      val sr = bufSampleRate
+      reset()
+      return dispatchEncodedAudio(
+        coord = coord,
+        profile = profile,
+        channels = ch,
+        sampleRate = sr,
+        frameCount = offset,
+        left = mergedL,
+        right = mergedR,
+        generation = gen,
+        startSeq = startSeq,
+        captureServerTimeMs = startMs,
+        adpcmState = adpcmState,
+        monitorLocally = monitorLocally,
+      )
+    }
+
+    fun pushOrDispatch(
+      coord: WaveJamCoordinator,
+      profile: JamProtocol.StreamProfile,
+      channels: Int,
+      sampleRate: Int,
+      frameCount: Int,
+      left: ShortArray,
+      right: ShortArray,
+      generation: Int,
+      startSeq: Long,
+      captureServerTimeMs: Double,
+      adpcmState: IntArray,
+    ): Long {
+      var curSeq = startSeq
+      val coalesce = coord.shouldCoalesceOnlineWs() && profile.codecId != JamProtocol.CODEC_PCM16
+      if (!coalesce) {
+        if (totalFrames > 0) {
+          curSeq = flush(coord, curSeq, adpcmState)
+        }
+        return dispatchEncodedAudio(
+          coord = coord,
+          profile = profile,
+          channels = channels,
+          sampleRate = sampleRate,
+          frameCount = frameCount,
+          left = left,
+          right = right,
+          generation = generation,
+          startSeq = curSeq,
+          captureServerTimeMs = captureServerTimeMs,
+          adpcmState = adpcmState,
+          monitorLocally = monitorLocally,
+        )
+      }
+      val existing = bufProfile
+      if (existing != null &&
+        (existing.codecId != profile.codecId || bufChannels != channels || bufSampleRate != sampleRate || bufGeneration != generation)
+      ) {
+        curSeq = flush(coord, curSeq, adpcmState)
+      }
+      if (totalFrames == 0) {
+        bufProfile = profile
+        bufChannels = channels
+        bufSampleRate = sampleRate
+        bufGeneration = generation
+        bufStartServerMs = captureServerTimeMs
+      }
+      leftParts.add(left)
+      if (channels > 1) {
+        rightParts.add(right)
+      }
+      totalFrames += frameCount
+      // Pace Online WS ADPCM frames to ~40ms (~25 pkt/s) to prevent Cloudflare DO TCP burst stalls
+      val targetFrames = (sampleRate * 40) / 1000
+      if (totalFrames >= targetFrames) {
+        curSeq = flush(coord, curSeq, adpcmState)
+      }
+      return curSeq
+    }
   }
 
   private fun dispatchEncodedAudio(
@@ -1162,6 +1287,7 @@ class WaveJamCaptureService : Service() {
     var generation = generationInit
     var seq = 0L
     val adpcmState = intArrayOf(0, 0)
+    val fileCoalesceBuf = OnlineCoalesceBuffer(monitorLocally = true)
 
     val player = WaveJamFilePlayer(
       appContext = applicationContext,
@@ -1180,12 +1306,14 @@ class WaveJamCaptureService : Service() {
         val c = WaveJamCoordinator.shared
         if (c != null) {
           if (obstacleReset) {
+            fileCoalesceBuf.reset()
             adpcmState[0] = 0
             adpcmState[1] = 0
             generation = c.onHostObstacleRecovered(reopenStream = false)
           }
           val profile = JamProtocol.getProfile(c.effectiveCodec)
           if (c.consumeGenerationReset()) {
+            seq = fileCoalesceBuf.flush(c, seq, adpcmState)
             generation = c.currentGeneration
             adpcmState[0] = 0
             adpcmState[1] = 0
@@ -1199,7 +1327,7 @@ class WaveJamCaptureService : Service() {
             gain = c.inputGain,
             muted = isSilent,
           )
-          seq = dispatchEncodedAudio(
+          seq = fileCoalesceBuf.pushOrDispatch(
             coord = c,
             profile = profile,
             channels = resampled.channels,
@@ -1211,7 +1339,6 @@ class WaveJamCaptureService : Service() {
             startSeq = seq,
             captureServerTimeMs = chunkCaptureServerMs,
             adpcmState = adpcmState,
-            monitorLocally = true,
           )
           if (c.partyController.isEnabled() && !c.hostFileMonitor) {
             c.partyController.processPcm16(resampled.left, resampled.frameCount, resampled.sampleRate, isSilent)

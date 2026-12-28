@@ -15,6 +15,7 @@ export class ClockSync {
     this._timer = null;
     this._burstTimers = [];
     this._pingIntervalMs = 800;
+    this._largeDiffStreak = 0;
   }
 
   start() {
@@ -57,6 +58,7 @@ export class ClockSync {
     this.bestRttMs = null;
     this.jitterMs = 0;
     this.initialized = false;
+    this._largeDiffStreak = 0;
   }
 
   ping() {
@@ -97,8 +99,21 @@ export class ClockSync {
     const offset = ((serverRecvMs - clientSendMs) + (serverSendMs - clientRecvMs)) / 2;
 
     this.samples.push({ rtt, offset, ts: clientRecvMs });
-    if (this.samples.length > this.maxSamples) {
+    // Evict expired (>120s) samples or highest-RTT older congested sample so WS upload spikes never wipe quiet baseline anchors
+    while (this.samples.length > 6 && (clientRecvMs - this.samples[0].ts) > 120000) {
       this.samples.shift();
+    }
+    if (this.samples.length > this.maxSamples) {
+      let dropIdx = 0;
+      let dropRtt = -1;
+      const evictEnd = Math.max(1, this.samples.length - 6);
+      for (let i = 0; i < evictEnd; i++) {
+        if (this.samples[i].rtt > dropRtt) {
+          dropRtt = this.samples[i].rtt;
+          dropIdx = i;
+        }
+      }
+      this.samples.splice(dropIdx, 1);
     }
 
     // Keep the lowest-RTT 25% samples to reject asymmetric Wi-Fi queuing delays
@@ -132,16 +147,24 @@ export class ClockSync {
     }
 
     // Reject asymmetric high-latency spike packets from skewing clock offset once baseline is established
-    if (this.initialized && this.samples.length >= 6 && rtt > bestRtt * 2.5 + 35) {
+    if (this.initialized && this.samples.length >= 6 && rtt > bestRtt * 1.85 + 25) {
       return;
     }
 
-    if (!this.initialized || Math.abs(targetOffset - this.offsetMs) > 120) {
+    if (!this.initialized) {
       this.offsetMs = targetOffset;
       this.initialized = true;
+      this._largeDiffStreak = 0;
+    } else if (Math.abs(targetOffset - this.offsetMs) > 120) {
+      this._largeDiffStreak++;
+      if (this._largeDiffStreak >= 4) {
+        this.offsetMs = targetOffset;
+        this._largeDiffStreak = 0;
+      }
     } else {
+      this._largeDiffStreak = 0;
       // Converge quickly during startup, then smooth gently once settled
-      const alpha = this.samples.length <= 8 ? 0.35 : 0.08;
+      const alpha = this.samples.length <= 8 ? 0.35 : 0.04;
       this.offsetMs = this.offsetMs * (1 - alpha) + targetOffset * alpha;
     }
   }

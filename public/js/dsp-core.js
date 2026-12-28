@@ -786,7 +786,7 @@ export class SyncAudioEngine {
     // Keep post-underrun recovery deep enough on Online WAN links so bursts do not starve immediately
     const isOnlineLatency = this.targetLatencyMs >= 150;
     const resumeMs = isOnlineLatency
-      ? Math.min(0.145, Math.max(0.088, this.targetLatencyMs * 0.00024) + this.autoCushionMs * 0.00018)
+      ? Math.min(0.240, Math.max(0.088, this.targetLatencyMs * 0.00024) + this.autoCushionMs * 0.00042)
       : Math.min(0.034, 0.022 + this.autoCushionMs * 0.0001);
     const resumeFrames = Math.max(4, Math.round(resumeMs * this.sourceSampleRate));
     if (queuedFrames <= 2 || (this.underrunHysteresis && queuedFrames < resumeFrames)) {
@@ -846,7 +846,7 @@ export class SyncAudioEngine {
     const negSnapThresholdMs = doManual
       ? 6.0
       : isOnlineLatency
-        ? 320
+        ? 520
         : snapThresholdMs;
     const isLargeStepJump = Math.abs(rawErrorMs) >= 140;
     const minSafeSnapSec =
@@ -963,9 +963,11 @@ export class SyncAudioEngine {
     for (let i = 0; i < outLen; i++) {
       if (this.readPos >= maxReadable) {
         this._fillDecayingSilence(outL, outR, i);
-        if (!this.underrunHysteresis && i >= Math.floor(outLen * 0.5)) {
+        const isOnlineMode = this.targetLatencyMs >= 150;
+        const sinceLastMs = this.engineSampleMs - this.lastUnderrunAtSampleMs;
+        // On Online WAN or repeated tail misses, enter full underrun hysteresis so we rebuild a clean cushion instead of buzzing
+        if (!isOnlineMode && !this.underrunHysteresis && i >= Math.floor(outLen * 0.85) && sinceLastMs > 120) {
           this.fadeSamplesRemaining = Math.min(this.fadeTotalSamples, 64);
-          const sinceLastMs = this.engineSampleMs - this.lastUnderrunAtSampleMs;
           this._bumpCushion(sinceLastMs <= 3000 ? 12 : 8);
           this.lastUnderrunAtSampleMs = this.engineSampleMs;
           this.status = 'synced';
@@ -973,7 +975,6 @@ export class SyncAudioEngine {
         }
         this.fadeSamplesRemaining = this.fadeTotalSamples;
         if (!this.underrunHysteresis) {
-          const sinceLastMs = this.engineSampleMs - this.lastUnderrunAtSampleMs;
           this._bumpCushion(sinceLastMs <= 3000 ? 14 : 10);
           this.lastUnderrunAtSampleMs = this.engineSampleMs;
         }

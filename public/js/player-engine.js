@@ -1,4 +1,4 @@
-import { decodeAudioPacket } from './dsp-core.js?v=32';
+import { decodeAudioPacket } from './dsp-core.js?v=33';
 
 const EQ_PRESETS = {
   flat: { bass: 0, mid: 0, treble: 0 },
@@ -201,7 +201,7 @@ export class ScheduledAudioEngine {
 
       const isOnlineLatency = this.targetLatencyMs >= 150;
       const minResumeMs = isOnlineLatency
-        ? Math.min(125, Math.max(72, this.targetLatencyMs * 0.16) + this.autoCushionMs * 0.15)
+        ? Math.min(220, Math.max(72, this.targetLatencyMs * 0.16) + this.autoCushionMs * 0.42)
         : Math.min(34, 22 + this.autoCushionMs * 0.10);
       // Wait for pre-roll unless the first packet already holds healthy future lead
       if (firstTargetCtx < nowCtx + (isOnlineLatency ? 0.036 : 0.022) && queuedAudioMs < minResumeMs) {
@@ -305,7 +305,7 @@ export class ScheduledAudioEngine {
     const shouldHardSnap = doManual
       ? Math.abs(syncErrorMs) > snapLimitMs
       : isOnlineLatency
-        ? (syncErrorMs > snapLimitMs || syncErrorMs < -320)
+        ? (syncErrorMs > snapLimitMs || syncErrorMs < -520)
         : Math.abs(syncErrorMs) > snapLimitMs;
 
     if (shouldHardSnap && targetCtxTime >= nowCtx + minLeadSec) {
@@ -608,7 +608,7 @@ export class SyncPlayerEngine {
       let workletReady = false;
       if (window.isSecureContext && ctx.audioWorklet) {
         try {
-          await ctx.audioWorklet.addModule('/js/player-worklet.js?v=32');
+          await ctx.audioWorklet.addModule('/js/player-worklet.js?v=33');
           const worklet = new AudioWorkletNode(ctx, 'wavejam-player-processor', {
             numberOfInputs: 0,
             numberOfOutputs: 1,

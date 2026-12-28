@@ -3,7 +3,7 @@ import {
   downsampleAudioFrames,
   encodeAudioPacket,
   getStreamProfile,
-} from './dsp-core.js?v=32';
+} from './dsp-core.js?v=33';
 
 /**
  * Captures system audio, browser tab audio, local audio files, mic/line-in,
@@ -47,6 +47,7 @@ export class AudioCaptureEngine {
     this._coalesceFrames = 0;
     this._coalesceStartMs = null;
     this._levelTick = 0;
+    this.wsRelayPacing = false;
     this.inputGain = 1.4;
     this.gainNode = null;
     this.limiterNode = null;
@@ -76,6 +77,34 @@ export class AudioCaptureEngine {
     return this.analyser;
   }
 
+  setWsRelayPacing(enabled) {
+    this.wsRelayPacing = Boolean(enabled);
+  }
+
+  _flushCoalesced(profile = getStreamProfile(this.codec)) {
+    if (this._coalesceLeft.length === 0 || this._coalesceFrames <= 0) {
+      this._coalesceLeft = [];
+      this._coalesceRight = [];
+      this._coalesceFrames = 0;
+      this._coalesceStartMs = null;
+      return;
+    }
+    const mergedL = new Float32Array(this._coalesceFrames);
+    const mergedR = new Float32Array(this._coalesceFrames);
+    let pos = 0;
+    for (let i = 0; i < this._coalesceLeft.length; i++) {
+      mergedL.set(this._coalesceLeft[i], pos);
+      mergedR.set(this._coalesceRight[i], pos);
+      pos += this._coalesceLeft[i].length;
+    }
+    const packetStartMs = this._coalesceStartMs ?? this.clockSync.nowServerMs();
+    this._coalesceLeft = [];
+    this._coalesceRight = [];
+    this._coalesceFrames = 0;
+    this._coalesceStartMs = null;
+    this._encodeAndEmit(profile, mergedL, mergedR, packetStartMs);
+  }
+
   setCodec(codec) {
     const prev = getStreamProfile(this.codec);
     const next = getStreamProfile(codec);
@@ -87,10 +116,8 @@ export class AudioCaptureEngine {
         prev.channels !== next.channels ||
         prev.codecId !== next.codecId)
     ) {
-      this._coalesceLeft = [];
-      this._coalesceRight = [];
-      this._coalesceFrames = 0;
-      this._coalesceStartMs = null;
+      // Flush partial coalesced frames cleanly under previous profile so generation switches keep 0ms gap
+      this._flushCoalesced(prev);
       this.adpcmState.fill(0);
       this.generation = (this.generation + 1) & 0xffff || 1;
     }
@@ -509,12 +536,12 @@ export class AudioCaptureEngine {
       this.captureOriginServerMs + (this.captureSampleCount / this.sampleRate) * 1000;
     const driftMs = measuredStartMs - expectedStartMs;
 
-    if (Math.abs(driftMs) > 220) {
+    if (Math.abs(driftMs) > 420) {
       this.captureOriginServerMs =
         measuredStartMs - (this.captureSampleCount / this.sampleRate) * 1000;
     } else {
-      // Smoothly lock sample timeline to monotonic server time without deadband drift
-      this.captureOriginServerMs += driftMs * 0.008;
+      // Smoothly lock sample timeline to monotonic server time without deadband drift or WS burst jumps
+      this.captureOriginServerMs += driftMs * 0.005;
     }
 
     const captureServerTimeMs =
@@ -522,11 +549,13 @@ export class AudioCaptureEngine {
     this.captureSampleCount += frameCount;
 
     const profile = getStreamProfile(this.codec);
-    // Keep every Online packet comfortably below cellular/VPN UDP MTU (~1100 bytes) for zero IP fragmentation
+    // Keep Online WS relay paced at ~21-31 pkt/s (32-48ms) and P2P packets cleanly below UDP MTU (~1100B)
     const onlineMultiple =
-      profile.id === 'adpcm-eco' || profile.id === 'adpcm-low' || profile.id === 'adpcm-ultra'
-        ? 2
-        : 1;
+      profile.id === 'adpcm'
+        ? (this.wsRelayPacing ? 2 : 1)
+        : profile.id === 'adpcm-eco' || profile.id === 'adpcm-low' || profile.id === 'adpcm-ultra'
+          ? (this.wsRelayPacing ? 3 : 2)
+          : 1;
     const targetMultiple = Math.max(profile.chunkMultiple || 1, onlineMultiple);
     if (targetMultiple > 1) {
       if (this._coalesceFrames === 0) {
@@ -537,22 +566,10 @@ export class AudioCaptureEngine {
       this._coalesceFrames += frameCount;
 
       if (this._coalesceLeft.length >= targetMultiple) {
-        const mergedL = new Float32Array(this._coalesceFrames);
-        const mergedR = new Float32Array(this._coalesceFrames);
-        let pos = 0;
-        for (let i = 0; i < this._coalesceLeft.length; i++) {
-          mergedL.set(this._coalesceLeft[i], pos);
-          mergedR.set(this._coalesceRight[i], pos);
-          pos += this._coalesceLeft[i].length;
-        }
-        const packetStartMs = this._coalesceStartMs ?? captureServerTimeMs;
-        this._coalesceLeft = [];
-        this._coalesceRight = [];
-        this._coalesceFrames = 0;
-        this._coalesceStartMs = null;
-        this._encodeAndEmit(profile, mergedL, mergedR, packetStartMs);
+        this._flushCoalesced(profile);
       }
     } else {
+      this._flushCoalesced(profile);
       this._encodeAndEmit(profile, left, right, captureServerTimeMs);
     }
 

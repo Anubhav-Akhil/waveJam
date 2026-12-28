@@ -1348,7 +1348,7 @@ class WaveJamPlayerEngine(
       val minResumeMs = when {
         isOfflineLive -> if (wasUnderrun) min(26.0, max(12.0, liveQueueFloorMs * 0.78) + autoCushionMs * 0.30) else 10.0
         isOfflineDirect -> min(42.0, 16.0 + autoCushionMs * 0.15)
-        else -> if (wasUnderrun) min(125.0, max(68.0, requestedOffsetMs * 0.16) + autoCushionMs * 0.15) else 24.0
+        else -> if (wasUnderrun) min(220.0, max(68.0, requestedOffsetMs * 0.16) + autoCushionMs * 0.42) else 24.0
       }
       if (bufferedMs < minResumeMs) {
         val concealed = isOfflineLive && concealGap(outL, outR, 0, blockFrames)
@@ -1523,7 +1523,7 @@ class WaveJamPlayerEngine(
     }
     val negSnapThresh = when {
       doManual -> if (isOfflineLive) 3.0 else 5.5
-      !isOfflineDirect -> 320.0
+      !isOfflineDirect -> 520.0
       isOfflineLive -> 30.0
       else -> snapThresh
     }

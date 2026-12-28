@@ -223,6 +223,7 @@ class WaveJamCoordinator(
   @Volatile var inputGain: Float = 0.5f
   @Volatile var selectedCodec: String = "adpcm"
   @Volatile var effectiveCodec: String = "adpcm"
+  @Volatile var remoteStreamCodec: String = "adpcm"
   @Volatile var autoAdaptMode: Boolean = false
   @Volatile var isOnlineMode: Boolean = true
   @Volatile var currentGeneration: Int = 1
@@ -262,10 +263,19 @@ class WaveJamCoordinator(
   @Volatile private var onlineListenerIds: List<String> = emptyList()
   @Volatile private var onlineWsFallbackListenerIds: Set<String> = emptySet()
   @Volatile private var p2pHandoffUntilWallMs: Long = 0L
+  @Volatile private var onlineWsRelayActive: Boolean = false
+  @Volatile private var wsCongestedStreak: Int = 0
+
+  private fun maxOnlineP2pPeers(): Int {
+    val activeCodec = if (role == "host") effectiveCodec else remoteStreamCodec
+    return if (activeCodec == "pcm16") 2 else 4
+  }
+
+  fun shouldCoalesceOnlineWs(): Boolean = isOnlineMode && onlineWsRelayActive
 
   private val onlineP2pHandoffCloseRunnable = Runnable {
     p2pHandoffUntilWallMs = 0L
-    if (isOnlineMode && role == "host" && onlineListenerIds.size > 1 && ::rtcManager.isInitialized) {
+    if (isOnlineMode && role == "host" && onlineListenerIds.size > maxOnlineP2pPeers() && ::rtcManager.isInitialized) {
       rtcManager.syncHostPeers(emptyList())
       updateHostP2pStatus()
     }
@@ -344,7 +354,7 @@ class WaveJamCoordinator(
             sendJson(JSONObject().put("type", "rtc:state").put("p2p", true))
           }
           player.p2pTransportActive = true
-          if (kotlin.math.abs(p2pClockSync.offsetMs - clockSync.offsetMs) <= 45.0) {
+          if (kotlin.math.abs(p2pClockSync.offsetMs - clockSync.offsetMs) <= 25.0) {
             player.setActiveClockSync(p2pClockSync)
           }
         }
@@ -438,8 +448,14 @@ class WaveJamCoordinator(
   private fun updateHostP2pStatus() {
     if (role != "host") return
     val listeners = onlineListenerIds
-    val allowHostP2p = !isOnlineMode || listeners.size <= 1
+    val maxPeers = maxOnlineP2pPeers()
+    val allowHostP2p = !isOnlineMode || listeners.size <= maxPeers
     val nextP2p = allowHostP2p && listeners.isNotEmpty() && !rtcManager.needsWsFallback(listeners)
+    if (isOnlineMode) {
+      onlineWsRelayActive = listeners.size > maxPeers || onlineWsFallbackListenerIds.isNotEmpty() || rtcManager.needsWsFallback(listeners)
+    } else {
+      onlineWsRelayActive = false
+    }
     if (nextP2p != p2pActive) {
       p2pActive = nextP2p
       emitClockSnapshotIfDue(force = true)
@@ -489,8 +505,9 @@ class WaveJamCoordinator(
     if (list != prevList || nextMemberCount != prevMemberCount) {
       syncFloatingOverlay()
     }
-    if (isOnlineMode && role != "host" && list.isNotEmpty() && p2pActive) {
-      // Another non-host listener is present -> switch Listener 1 back to Cloudflare relay clock immediately without 1.4s starvation
+    val maxPeers = maxOnlineP2pPeers()
+    if (isOnlineMode && role != "host" && (list.size + 1) > maxPeers && p2pActive) {
+      // Room exceeded P2P cap -> switch listener back to Cloudflare relay clock immediately
       p2pActive = false
       p2pSuppressedUntilWallMs = System.currentTimeMillis() + 25_000L
       p2pClockSync.stop()
@@ -503,16 +520,17 @@ class WaveJamCoordinator(
     rtcManager.setSession(role, clientId, true, offlineLocalOnly = !isOnlineMode)
     if (role == "host") {
       if (isOnlineMode) {
-        // Use Cloudflare DO Relay single-upload fanout when 2+ listeners join Online, overlapping P2P for 550ms so Listener 1 never buffers during handoff
-        if (list.size <= 1) {
+        // Keep direct WebRTC P2P active up to 4 ADPCM peers (2 for PCM16) with per-peer WS fallback;
+        // above maxPeers, overlap P2P & Cloudflare DO Relay for 600ms before closing P2P fanout.
+        if (list.size <= maxPeers) {
           handler.removeCallbacks(onlineP2pHandoffCloseRunnable)
           p2pHandoffUntilWallMs = 0L
           rtcManager.syncHostPeers(list)
-        } else if (p2pActive) {
+        } else if (p2pActive || p2pHandoffUntilWallMs > System.currentTimeMillis()) {
           if (p2pHandoffUntilWallMs <= System.currentTimeMillis()) {
-            p2pHandoffUntilWallMs = System.currentTimeMillis() + 550L
+            p2pHandoffUntilWallMs = System.currentTimeMillis() + 600L
             handler.removeCallbacks(onlineP2pHandoffCloseRunnable)
-            handler.postDelayed(onlineP2pHandoffCloseRunnable, 550L)
+            handler.postDelayed(onlineP2pHandoffCloseRunnable, 600L)
           }
         } else {
           handler.removeCallbacks(onlineP2pHandoffCloseRunnable)
@@ -539,6 +557,8 @@ class WaveJamCoordinator(
     p2pHandoffUntilWallMs = 0L
     p2pActive = false
     p2pSuppressedUntilWallMs = 0L
+    onlineWsRelayActive = false
+    wsCongestedStreak = 0
     onlineListenerIds = emptyList()
     onlineWsFallbackListenerIds = emptySet()
     p2pClockSync.stop()
@@ -1277,9 +1297,13 @@ class WaveJamCoordinator(
       return
     }
     if (isOnlineMode && role == "host") {
-      if (onlineListenerIds.size <= 1) {
+      val maxPeers = maxOnlineP2pPeers()
+      val wsNeededNow = onlineListenerIds.size > maxPeers || onlineWsFallbackListenerIds.isNotEmpty() || rtcManager.needsWsFallback(onlineListenerIds)
+      onlineWsRelayActive = wsNeededNow
+      if (onlineListenerIds.size <= maxPeers) {
         rtcManager.broadcastBinary(bytes)
-        if (onlineWsFallbackListenerIds.isEmpty() && !rtcManager.needsWsFallback(onlineListenerIds)) {
+        if (!wsNeededNow) {
+          wsCongestedStreak = 0
           return
         }
       } else if (System.currentTimeMillis() < p2pHandoffUntilWallMs) {
@@ -1291,11 +1315,16 @@ class WaveJamCoordinator(
     val maxQueueBytes = when {
       !isOnlineMode -> 48 * 1024L
       isPcm16 -> 64 * 1024L
-      else -> 128 * 1024L
+      else -> 192 * 1024L
     }
     val queued = socket.queueSize()
     if (isOnlineMode && queued > 48 * 1024L) {
-      maybeAdaptQuality(if (queued > 96 * 1024L) "poor" else "moderate", "adpcm-low")
+      wsCongestedStreak++
+      if (wsCongestedStreak >= 6 || queued > 96 * 1024L) {
+        maybeAdaptQuality(if (queued > 96 * 1024L) "poor" else "moderate", "adpcm-low")
+      }
+    } else {
+      wsCongestedStreak = 0
     }
     if (queued > maxQueueBytes) {
       maybeAdaptQuality("poor", "adpcm-low")
@@ -1529,6 +1558,7 @@ class WaveJamCoordinator(
           syncPlayerSpatialFromRoom(room)
           val sc = room.optJSONObject("streamConfig")
           if (sc != null) {
+            remoteStreamCodec = sc.optString("codec", remoteStreamCodec)
             player.offlineSourceType = sc.optString("sourceType", "system")
             remoteSourceType = player.offlineSourceType
             remoteStreamActive = sc.optBoolean("active", false)
@@ -1577,6 +1607,7 @@ class WaveJamCoordinator(
           syncPlayerSpatialFromRoom(room)
           val sc = room.optJSONObject("streamConfig")
           if (sc != null) {
+            remoteStreamCodec = sc.optString("codec", remoteStreamCodec)
             player.offlineSourceType = sc.optString("sourceType", player.offlineSourceType)
             remoteSourceType = player.offlineSourceType
             val prevActive = remoteStreamActive
@@ -1659,6 +1690,7 @@ class WaveJamCoordinator(
         remoteStreamActive = true
         lastUdpRxWallMs = System.currentTimeMillis()
         val sc = msg.optJSONObject("streamConfig")
+        remoteStreamCodec = sc?.optString("codec") ?: msg.optString("codec", remoteStreamCodec)
         remoteSourceType = sc?.optString("sourceType") ?: msg.optString("sourceType", player.offlineSourceType)
         player.offlineSourceType = remoteSourceType
         val nextGen = sc?.optInt("generation", lastConfigGeneration) ?: msg.optInt("generation", lastConfigGeneration)
@@ -1922,13 +1954,11 @@ class WaveJamCoordinator(
 
     if (quality == "poor" || quality == "moderate") {
       lastPoorNetworkAt = now
-      if (now - lastAdaptAt < 6500L) return
-      var nextIdx = (idx + 1).coerceAtMost(ladder.lastIndex)
-      if (quality == "poor" && suggested != null) {
-        val sugIdx = ladder.indexOf(suggested)
-        if (sugIdx > idx) nextIdx = (idx + 2).coerceAtMost(ladder.lastIndex).coerceAtMost(sugIdx)
-      }
+      if (now - lastAdaptAt < 10000L) return
+      // Step down gently one codec notch at a time instead of jumping abruptly to 16kHz mono
+      val nextIdx = (idx + 1).coerceAtMost(ladder.lastIndex)
       if (nextIdx > idx) {
+        if (ladder[nextIdx] == "adpcm-ultra" && quality != "poor") return
         lastAdaptAt = now
         effectiveCodec = ladder[nextIdx]
         currentGeneration = generationGen.incrementAndGet() and 0xffff

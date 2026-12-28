@@ -1,8 +1,8 @@
-import { ClockSync } from './clock-sync.js?v=27';
-import { AudioCaptureEngine } from './capture-engine.js?v=36';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=32';
-import { SyncPlayerEngine } from './player-engine.js?v=33';
-import { WaveJamRtcPeer } from './rtc-peer.js?v=35';
+import { ClockSync } from './clock-sync.js?v=28';
+import { AudioCaptureEngine } from './capture-engine.js?v=37';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=33';
+import { SyncPlayerEngine } from './player-engine.js?v=34';
+import { WaveJamRtcPeer } from './rtc-peer.js?v=36';
 import { renderQrSvg } from './qrcode.js?v=27';
 import { QrCameraScanner } from './qr-scanner.js?v=28';
 import { AudioVisualizer } from './visualizer.js?v=27';
@@ -95,12 +95,21 @@ function persistActiveSession(session) {
   }
 }
 
+const MAX_ONLINE_P2P_ADPCM_PEERS = 4;
+const MAX_ONLINE_P2P_PCM_PEERS = 2;
+
+function getMaxOnlineP2pPeers() {
+  const codec = captureEngine?.codec || state.room?.streamConfig?.codec || 'adpcm';
+  return codec === 'pcm16' ? MAX_ONLINE_P2P_PCM_PEERS : MAX_ONLINE_P2P_ADPCM_PEERS;
+}
+
 // Core Engines
 const clockSync = new ClockSync((msg) => sendJson(msg));
 let p2pActive = false;
 let p2pSuppressedUntilWallMs = 0;
 let p2pHandoffTimer = null;
 let p2pHandoffUntilWallMs = 0;
+let wsCongestedStreak = 0;
 let rtcPeer = null;
 const p2pClockSync = new ClockSync((msg) => {
   if (rtcPeer) {
@@ -136,7 +145,7 @@ rtcPeer = new WaveJamRtcPeer({
         p2pActive = true;
         sendJson({ type: 'rtc:state', p2p: true });
       }
-      if (Math.abs(p2pClockSync.offsetMs - clockSync.offsetMs) <= 45) {
+      if (Math.abs(p2pClockSync.offsetMs - clockSync.offsetMs) <= 25) {
         playerEngine.setClockSync(p2pClockSync);
       }
       playerEngine.setP2pTransport(true);
@@ -160,7 +169,8 @@ rtcPeer = new WaveJamRtcPeer({
     if (state.role === 'host') {
       const members = state.room?.members || [];
       const listeners = members.filter((m) => m?.id && m.id !== state.clientId && m.role !== 'host');
-      p2pActive = listeners.length === 1 && !rtcPeer.needsWsFallback(members);
+      p2pActive = listeners.length > 0 && listeners.length <= getMaxOnlineP2pPeers() && !rtcPeer.needsWsFallback(members);
+      captureEngine.setWsRelayPacing(state.networkMode === 'online' && (listeners.length > getMaxOnlineP2pPeers() || rtcPeer.needsWsFallback(members)));
       updateClockPill();
     }
   },
@@ -171,25 +181,36 @@ const captureEngine = new AudioCaptureEngine({
   clockSync,
   onPacket: (buffer) => {
     const members = state.room?.members || [];
-    const listenerCount = members.filter((m) => m?.id && m.id !== state.clientId && m.role !== 'host').length;
-    if (state.networkMode === 'online' && state.role === 'host' && (listenerCount <= 1 || Date.now() < p2pHandoffUntilWallMs)) {
+    const listeners = members.filter((m) => m?.id && m.id !== state.clientId && m.role !== 'host');
+    const listenerCount = listeners.length;
+    const maxP2pPeers = getMaxOnlineP2pPeers();
+    const allowP2p = state.networkMode === 'online' && state.role === 'host' && (listenerCount <= maxP2pPeers || Date.now() < p2pHandoffUntilWallMs);
+    if (allowP2p) {
       rtcPeer.broadcastBinary(buffer);
     }
-    const listenerNeedsWs = state.networkMode === 'online' && members.some((m) => (
-      m.role !== 'host' && !m.stats?.p2pActive
-    ));
-    const needWs = state.networkMode !== 'online' || listenerCount > 1 || listenerNeedsWs || rtcPeer.needsWsFallback(members);
+    const listenerNeedsWs = state.networkMode === 'online' && listeners.some((m) => !m.stats?.p2pActive);
+    const needWs = state.networkMode !== 'online' || listenerCount > maxP2pPeers || listenerNeedsWs || rtcPeer.needsWsFallback(members);
+    if (state.networkMode === 'online') {
+      captureEngine.setWsRelayPacing(needWs);
+    }
     if (needWs && state.ws && state.ws.readyState === WebSocket.OPEN) {
       const hdr = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : null;
       const isPcm16 = Boolean(hdr && hdr.byteLength >= 5 && hdr[4] === 1);
-      const maxWsQueued = isPcm16 ? 64 * 1024 : 128 * 1024;
+      const maxWsQueued = isPcm16 ? 64 * 1024 : 192 * 1024;
       const queued = state.ws.bufferedAmount;
       if (queued > 48 * 1024) {
-        maybeAdaptStreamQuality(queued > 96 * 1024 ? 'poor' : 'moderate', 'adpcm-low');
+        wsCongestedStreak++;
+        if (wsCongestedStreak >= 6 || queued > 96 * 1024) {
+          maybeAdaptStreamQuality(queued > 96 * 1024 ? 'poor' : 'moderate', 'adpcm-low');
+        }
+      } else {
+        wsCongestedStreak = 0;
       }
       if (queued <= maxWsQueued) {
         state.ws.send(buffer);
       }
+    } else {
+      wsCongestedStreak = 0;
     }
     if (state.hostMonitorEnabled && playerEngine.enabled) {
       playerEngine.pushPacketBuffer(buffer);
@@ -427,7 +448,7 @@ function handleServerMessage(msg) {
       } else if (state.role === 'host') {
         const members = state.room?.members || [];
         const listeners = members.filter((m) => m?.id && m.id !== state.clientId && m.role !== 'host');
-        rtcPeer.syncHostPeers(listeners.length <= 1 ? members : []);
+        rtcPeer.syncHostPeers(listeners.length <= getMaxOnlineP2pPeers() ? members : []);
         showStatus('created', {
           pill: msg.room?.code ? `Live • ${msg.room.code}` : 'Room live',
           msg: `${msg.room?.title || 'Jam Room'} is ready`,
@@ -441,11 +462,6 @@ function handleServerMessage(msg) {
           msg: `Connected to ${hostName}`,
           sub: `Listening in ${roomName} (${msg.room?.code || ''})`,
         });
-      }
-      if (state.role === 'host') {
-        const members = state.room?.members || [];
-        const listeners = members.filter((m) => m?.id && m.id !== state.clientId && m.role !== 'host');
-        rtcPeer.syncHostPeers(listeners.length <= 1 ? members : []);
       }
       break;
 
@@ -463,9 +479,10 @@ function handleServerMessage(msg) {
       });
       const members = state.room?.members || [];
       const nonHostListeners = members.filter((m) => m?.id && m.role !== 'host');
+      const maxP2pPeers = getMaxOnlineP2pPeers();
       if (state.role === 'host') {
         const listeners = nonHostListeners.filter((m) => m.id !== state.clientId);
-        if (listeners.length <= 1) {
+        if (listeners.length <= maxP2pPeers) {
           if (p2pHandoffTimer) {
             clearTimeout(p2pHandoffTimer);
             p2pHandoffTimer = null;
@@ -474,23 +491,24 @@ function handleServerMessage(msg) {
           rtcPeer.syncHostPeers(members);
         } else {
           if (rtcPeer.peers.size > 0 && !p2pHandoffTimer) {
-            // Overlap P2P and WebSocket relay for 550ms when a 2nd listener joins so Listener 1 never hits a gap
-            p2pHandoffUntilWallMs = Date.now() + 550;
+            // Overlap P2P and WebSocket relay for 600ms when scaling above max P2P peers
+            p2pHandoffUntilWallMs = Date.now() + 600;
             p2pHandoffTimer = setTimeout(() => {
               p2pHandoffTimer = null;
               p2pHandoffUntilWallMs = 0;
               if (state.role === 'host') {
                 const cur = state.room?.members || [];
                 const curListeners = cur.filter((m) => m?.id && m.id !== state.clientId && m.role !== 'host');
-                rtcPeer.syncHostPeers(curListeners.length <= 1 ? cur : []);
+                rtcPeer.syncHostPeers(curListeners.length <= getMaxOnlineP2pPeers() ? cur : []);
               }
-            }, 550);
+            }, 600);
           } else if (rtcPeer.peers.size === 0) {
             rtcPeer.syncHostPeers([]);
           }
         }
-        p2pActive = listeners.length === 1 && !rtcPeer.needsWsFallback(members);
-      } else if (state.networkMode === 'online' && nonHostListeners.length > 1 && p2pActive) {
+        p2pActive = listeners.length > 0 && listeners.length <= maxP2pPeers && !rtcPeer.needsWsFallback(members);
+        captureEngine.setWsRelayPacing(state.networkMode === 'online' && (listeners.length > maxP2pPeers || rtcPeer.needsWsFallback(members)));
+      } else if (state.networkMode === 'online' && nonHostListeners.length > maxP2pPeers && p2pActive) {
         p2pActive = false;
         p2pSuppressedUntilWallMs = Date.now() + 25000;
         p2pClockSync.reset();
@@ -1346,14 +1364,12 @@ function maybeAdaptStreamQuality(quality, suggestedCodec) {
 
   if (quality === 'poor' || quality === 'moderate') {
     state.lastPoorNetworkAt = now;
-    if (now - state.lastAdaptAt < 8000) return;
+    if (now - state.lastAdaptAt < 10000) return;
 
-    let nextIdx = Math.min(ladder.length - 1, idx + 1);
-    if (quality === 'poor' && suggestedCodec) {
-      const sugIdx = ladder.indexOf(suggestedCodec);
-      if (sugIdx > idx) nextIdx = Math.min(ladder.length - 1, idx + 2, sugIdx);
-    }
+    // Step down smoothly one profile notch at a time instead of jumping abruptly to 16kHz mono
+    const nextIdx = Math.min(ladder.length - 1, idx + 1);
     if (nextIdx > idx) {
+      if (ladder[nextIdx] === 'adpcm-ultra' && quality !== 'poor') return;
       state.lastAdaptAt = now;
       const targetProfile = ladder[nextIdx];
       const meta = captureEngine.setCodec(targetProfile);

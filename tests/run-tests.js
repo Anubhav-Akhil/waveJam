@@ -795,11 +795,12 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=44/);
+    assert.match(html, /\/js\/app\.js\?v=45/);
     assert.ok(html.includes('JioSaavn') && !html.includes('Spotify') && !html.includes('Instagram'));
     assert.ok(appJs.includes('JioSaavn') && !appJs.includes('Spotify') && !appJs.includes('Instagram'));
-    assert.match(appJs, /\.\/player-engine\.js\?v=33/);
-    assert.match(appJs, /\.\/dsp-core\.js\?v=32/);
+    assert.match(appJs, /\.\/clock-sync\.js\?v=28/);
+    assert.match(appJs, /\.\/player-engine\.js\?v=34/);
+    assert.match(appJs, /\.\/dsp-core\.js\?v=33/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=31/);
     assert.equal(html.includes('data-codec="opus"'), false);
     assert.equal(html.includes('data-codec="opus-hd"'), false);
@@ -814,7 +815,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /id="spatialSubSplitBtn"/);
     assert.match(html, /id="spatialResetAllBtn"/);
     assert.match(html, /id="hostSpatialList"/);
-    assert.match(appJs, /\.\/capture-engine\.js\?v=36/);
+    assert.match(appJs, /\.\/capture-engine\.js\?v=37/);
     assert.match(appJs, /ADAPTIVE_PROFILE_LADDER/);
     assert.equal(appJs.includes('OPUS_ADAPTIVE_LADDER'), false);
     assert.match(appJs, /notifyRoomMemberChanges/);
@@ -824,7 +825,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(stylesCss, /wjShimmerSweep/);
     assert.match(appJs, /\.\/visualizer\.js\?v=27/);
     assert.match(appJs, /\.\/qr-scanner\.js\?v=28/);
-    assert.match(appJs, /\.\/rtc-peer\.js\?v=35/);
+    assert.match(appJs, /\.\/rtc-peer\.js\?v=36/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
     assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
@@ -2462,9 +2463,9 @@ await test('Opus is permanently removed across Web, DSP, and RoomManager and ADP
   assert.equal(/opus/i.test(html), false, 'public/index.html must not expose Opus controls');
   const peSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-engine.js'), 'utf8');
   const pwSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-worklet.js'), 'utf8');
-  assert.match(peSrc, /player-worklet\.js\?v=32/);
-  assert.match(pwSrc, /dsp-core\.js\?v=32/);
-  assert.match(html, /app\.js\?v=44/);
+  assert.match(peSrc, /player-worklet\.js\?v=33/);
+  assert.match(pwSrc, /dsp-core\.js\?v=33/);
+  assert.match(html, /app\.js\?v=45/);
 
   // RoomManager preserves active lifted targetLatencyMs on codec-adapt stream-config updates and forwards reason
   const hMsgs = [];
@@ -2523,6 +2524,7 @@ await test('Web host capture hardware-clock anchoring, ADPCM fastDc routing, and
   });
   cap.isCapturing = true;
   cap.sampleRate = 48000;
+  cap.isCapturing = true;
   cap.generation = 1;
   cap.setCodec('adpcm');
   cap.audioCtx = {
@@ -2781,7 +2783,7 @@ await test('Online Anywhere proactive arrival cushion prevents buffering under s
   assert.ok(postWarmupBuffering <= 16, `Expected near-zero steady buffering under 380ms bursts, got ${postWarmupBuffering}`);
 });
 
-await test('Multi-device (> 2) P2P->Relay handoff clears p2pActive immediately and isolates new-joiner pre-roll cushion', async () => {
+await test('Multi-device Online P2P allows up to 4 ADPCM / 2 PCM peers, steps room target gently (<=40ms), and isolates new-joiner pre-roll', async () => {
   let simNow = 10000;
   const rm = new RoomManager({ nowMs: () => simNow });
   const makeClient = (id) => {
@@ -2807,40 +2809,61 @@ await test('Multi-device (> 2) P2P->Relay handoff clears p2pActive immediately a
   const host = makeClient('h1');
   const l1 = makeClient('l1');
   const l2 = makeClient('l2');
-  rm.registerClient(host);
-  rm.registerClient(l1);
-  rm.registerClient(l2);
+  const l3 = makeClient('l3');
+  const l4 = makeClient('l4');
+  const l5 = makeClient('l5');
+  [host, l1, l2, l3, l4, l5].forEach((c) => rm.registerClient(c));
 
   rm.handleControlMessage(host, JSON.stringify({
     type: 'room:create',
     roomCode: 'MULTI3',
     name: 'Host',
+    codec: 'adpcm',
     targetLatencyMs: 360,
   }));
-  rm.handleControlMessage(l1, JSON.stringify({
-    type: 'room:join',
-    roomCode: 'MULTI3',
-    name: 'Phone1',
-  }));
-  rm.handleControlMessage(l1, JSON.stringify({
-    type: 'rtc:state',
-    p2p: true,
-  }));
+  rm.handleControlMessage(l1, JSON.stringify({ type: 'room:join', roomCode: 'MULTI3', name: 'Phone1' }));
+  rm.handleControlMessage(l1, JSON.stringify({ type: 'rtc:state', p2p: true }));
   assert.equal(rm.clientMeta.get('l1').p2pActive, true);
 
-  // 2nd listener joins -> 3 devices total -> P2P active must clear immediately so WS packets are never dropped
+  // Joining 2nd, 3rd, and 4th ADPCM listeners keeps l1 P2P UDP active instead of forcing everyone onto Cloudflare TCP
   simNow += 5000;
-  rm.handleControlMessage(l2, JSON.stringify({
-    type: 'room:join',
-    roomCode: 'MULTI3',
-    name: 'Phone2',
+  rm.handleControlMessage(l2, JSON.stringify({ type: 'room:join', roomCode: 'MULTI3', name: 'Phone2' }));
+  assert.equal(rm.clientMeta.get('l1').p2pActive, true, '2nd ADPCM listener must NOT wipe Listener 1 WebRTC P2P');
+  rm.handleControlMessage(l2, JSON.stringify({ type: 'rtc:state', p2p: true }));
+  rm.handleControlMessage(l3, JSON.stringify({ type: 'room:join', roomCode: 'MULTI3', name: 'Phone3' }));
+  rm.handleControlMessage(l3, JSON.stringify({ type: 'rtc:state', p2p: true }));
+  rm.handleControlMessage(l4, JSON.stringify({ type: 'room:join', roomCode: 'MULTI3', name: 'Phone4' }));
+  rm.handleControlMessage(l4, JSON.stringify({ type: 'rtc:state', p2p: true }));
+  assert.equal(rm.clientMeta.get('l1').p2pActive, true, 'Up to 4 ADPCM peers stay P2P active');
+
+  // Switching 3+ P2P listeners into Hi-Fi PCM16 (cap = 2) clears P2P immediately to avoid host uplink saturation
+  rm.handleControlMessage(host, JSON.stringify({
+    type: 'host:stream-config',
+    active: true,
+    codec: 'pcm16',
+    generation: 2,
+    sampleRate: 48000,
+    channels: 2,
   }));
-  assert.equal(rm.clientMeta.get('l1').p2pActive, false, 'Joining a 2nd listener must clear Listener 1 p2pActive immediately for lossless WS relay');
+  assert.equal(rm.clientMeta.get('l1').p2pActive, false, 'Exceeding PCM16 P2P cap (2) must clear p2pActive for clean WS fallback');
+
+  // Switch back to ADPCM, restore l1..l4 P2P, then join 5th listener (>4 ADPCM cap) -> clears P2P for clean WS relay
+  rm.handleControlMessage(host, JSON.stringify({
+    type: 'host:stream-config',
+    active: true,
+    codec: 'adpcm',
+    generation: 3,
+    sampleRate: 32000,
+    channels: 2,
+  }));
+  [l1, l2, l3, l4].forEach((l) => rm.handleControlMessage(l, JSON.stringify({ type: 'rtc:state', p2p: true })));
+  rm.handleControlMessage(l5, JSON.stringify({ type: 'room:join', roomCode: 'MULTI3', name: 'Phone5' }));
+  assert.equal(rm.clientMeta.get('l1').p2pActive, false, 'Exceeding 4 ADPCM peers must clear p2pActive immediately for WS relay');
 
   const pkt = encodeAudioPacket({
     codec: CODEC_ADPCM,
     channels: 2,
-    generation: 1,
+    generation: 3,
     seq: 1,
     sampleRate: 24000,
     captureServerTimeMs: 2000,
@@ -2848,24 +2871,134 @@ await test('Multi-device (> 2) P2P->Relay handoff clears p2pActive immediately a
     right: new Float32Array(240).fill(0.1),
   });
   l1.sentBin.length = 0;
-  l2.sentBin.length = 0;
+  l5.sentBin.length = 0;
   rm.handleBinaryAudio(host, new Uint8Array(pkt));
-  assert.equal(l1.sentBin.length, 1, 'Listener 1 must immediately receive binary audio via relay after 3rd device joins');
-  assert.equal(l2.sentBin.length, 1, 'Listener 2 must receive binary audio via relay');
+  assert.equal(l1.sentBin.length, 1, 'Listener 1 must immediately receive binary audio via relay once >4 P2P cap is exceeded');
+  assert.equal(l5.sentBin.length, 1, 'Listener 5 must receive binary audio via relay');
 
-  // Listener 1 settled; Listener 2 still in initial <3.5s join pre-roll reporting buffering/cushionMs -> room latency must NOT jump
+  // Listener 1 settled; Listener 5 still in initial <4.5s join pre-roll reporting buffering/cushionMs -> room latency must NOT jump
   rm.handleControlMessage(l1, JSON.stringify({
     type: 'client:stats',
     status: 'synced',
     cushionMs: 0,
   }));
   simNow += 1600;
-  rm.handleControlMessage(l2, JSON.stringify({
+  rm.handleControlMessage(l5, JSON.stringify({
     type: 'client:stats',
     status: 'buffering',
     cushionMs: 120,
   }));
-  assert.equal(rm.rooms.get('MULTI3').targetLatencyMs, 360, 'Newly joined listener pre-roll must not lift room targetLatencyMs for settled listeners');
+  assert.equal(rm.rooms.get('MULTI3').targetLatencyMs, 360, 'Newly joined listener pre-roll (<4.5s) must not lift room targetLatencyMs');
+
+  // Once settled (>4.5s after join), multi-listener Online upward lifts are smoothed to <=40ms per step
+  simNow += 4600;
+  rm.handleControlMessage(l5, JSON.stringify({
+    type: 'client:stats',
+    status: 'buffering',
+    cushionMs: 120,
+  }));
+  assert.equal(rm.rooms.get('MULTI3').targetLatencyMs, 400, 'Settled multi-listener Online target lift must step smoothly by at most +40ms');
 });
+
+await test('Online multi-device resilience: tail-miss underrun hysteresis, ClockSync anchor protection, and WS 32ms coalescing', async () => {
+  // 1. SyncAudioEngine enters full underrunHysteresis on Online tail misses and waits for healthy post-underrun cushion
+  const engine = new SyncAudioEngine(48000, 4);
+  engine.setParams({ targetLatencyMs: 320, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+  let clock = 1280;
+  const blockMs = (128 / 48000) * 1000;
+  // 1920 pre-roll lead silence (40ms) + 2656 audio samples (2656-margin leaves remainder >= 64 inside final quantum)
+  const initL = new Float32Array(2656).fill(0.25);
+  const initR = new Float32Array(2656).fill(0.25);
+  engine.pushPacket({ generation: 1, seq: 0, sampleRate: 48000, frameCount: 2656, captureServerTimeMs: 1000, left: initL, right: initR }, clock);
+
+  const outL = new Float32Array(128);
+  const outR = new Float32Array(128);
+  let sawSynced = false;
+  let enteredBuffering = false;
+  for (let q = 0; q < 45; q++) {
+    engine.render(outL, outR, clock);
+    clock += blockMs;
+    if (engine.status === 'synced') sawSynced = true;
+    if (sawSynced && (engine.status === 'buffering' || engine.underrunHysteresis)) {
+      assert.equal(engine.underrunHysteresis, true, 'Online tail miss must enter underrunHysteresis instead of 200Hz synced buzz');
+      assert.equal(engine.status, 'buffering');
+      enteredBuffering = true;
+      break;
+    }
+    if (sawSynced && outL[0] > 0.05 && Math.abs(outL[127]) < 1e-4) {
+      assert.equal(engine.underrunHysteresis, true, 'Tail-miss quantum ending in silence must never skip Online underrunHysteresis');
+    }
+  }
+  assert.ok(sawSynced && enteredBuffering, 'Engine must sync first and then enter full buffering hysteresis on Online tail miss');
+
+  // Pushing only 32ms (1536 frames) during Online recovery must keep buffering instead of instantly starving again
+  const shortL = new Float32Array(1536).fill(0.25);
+  const shortR = new Float32Array(1536).fill(0.25);
+  engine.pushPacket({ generation: 1, seq: 1, sampleRate: 48000, frameCount: 1536, captureServerTimeMs: clock - 300, left: shortL, right: shortR }, clock);
+  engine.render(outL, outR, clock);
+  assert.equal(engine.status, 'buffering', 'Online underrun recovery must wait beyond 32ms before resuming playback');
+
+  // 2. ClockSync retains quiet baseline anchors across congested WS burst RTT spikes & requires 4 consistent samples to rebase
+  let nowPerf = 1000;
+  const origPerfNow = performance.now.bind(performance);
+  performance.now = () => nowPerf;
+  try {
+    const cs = new ClockSync(() => {});
+    for (let i = 0; i < 8; i++) {
+      nowPerf += 1000;
+      cs.handlePong({ clientSendMs: nowPerf - 35, serverRecvMs: nowPerf - 17.5 + 1000, serverSendMs: nowPerf - 17.5 + 1000 });
+    }
+    assert.ok(Math.abs(cs.offsetMs - 1000) < 2, `Expected baseline offset ~1000ms, got ${cs.offsetMs}`);
+
+    // Inject 26 congested 520ms RTT asymmetric WS spikes (+380ms skewed offset) — baseline must stay locked near 1000ms
+    for (let i = 0; i < 26; i++) {
+      nowPerf += 1000;
+      cs.handlePong({ clientSendMs: nowPerf - 520, serverRecvMs: nowPerf - 260 + 1380, serverSendMs: nowPerf - 260 + 1380 });
+    }
+    assert.ok(Math.abs(cs.offsetMs - 1000) < 25, `Congested WS spikes must not corrupt ClockSync baseline (got ${cs.offsetMs})`);
+
+    // Persistent clean offset shift requires >=4 consistent low-RTT samples before rebasing
+    for (let i = 0; i < 3; i++) {
+      nowPerf += 1000;
+      cs.handlePong({ clientSendMs: nowPerf - 28, serverRecvMs: nowPerf - 14 + 1250, serverSendMs: nowPerf - 14 + 1250 });
+    }
+    assert.ok(Math.abs(cs.offsetMs - 1000) < 35, 'Transient shifted low-RTT samples (<4 streak) must not snap offsetMs');
+    for (let i = 0; i < 7; i++) {
+      nowPerf += 1000;
+      cs.handlePong({ clientSendMs: nowPerf - 28, serverRecvMs: nowPerf - 14 + 1250, serverSendMs: nowPerf - 14 + 1250 });
+    }
+    assert.ok(Math.abs(cs.offsetMs - 1250) < 50, `Expected ClockSync to rebase after sustained consistent low-RTT samples, got ${cs.offsetMs}`);
+  } finally {
+    performance.now = origPerfNow;
+  }
+
+  // 3. AudioCaptureEngine batches Online WS ADPCM frames (~32ms) when wsRelayPacing=true and flushes cleanly on setCodec()
+  const { AudioCaptureEngine } = await import('../public/js/capture-engine.js');
+  const wsBatched = [];
+  const cap = new AudioCaptureEngine({
+    clockSync: { offsetMs: 0, nowServerMs: () => 5000 },
+    onPacket: (buf) => wsBatched.push(buf),
+  });
+  cap.sampleRate = 48000;
+  cap.isCapturing = true;
+  cap.generation = 1;
+  cap.setCodec('adpcm');
+  cap.setWsRelayPacing(true);
+
+  const cL = new Float32Array(768).fill(0.15);
+  const cR = new Float32Array(768).fill(0.15);
+  cap._handleCapturedChunk(cL, cR, 768, 10.016);
+  assert.equal(wsBatched.length, 0, 'First 16ms ADPCM chunk in Online WS mode should wait to coalesce to 32ms');
+  cap._handleCapturedChunk(cL, cR, 768, 10.032);
+  assert.equal(wsBatched.length, 1, 'Second 16ms ADPCM chunk should emit 1 coalesced 32ms WS packet');
+  assert.equal(decodeAudioPacket(wsBatched[0]).frameCount, 1536, 'Coalesced 32ms @ 48kHz ADPCM packet must hold 1536 frames');
+
+  // Pending 16ms buffer flushes seamlessly on codec change so zero audio frames are lost
+  cap._handleCapturedChunk(cL, cR, 768, 10.048);
+  assert.equal(wsBatched.length, 1);
+  cap.setCodec('adpcm-eco');
+  assert.equal(wsBatched.length, 2, 'setCodec() must flush buffered coalesced frames without dropping audio');
+});
+
 
 console.log(`\nSummary: ${passed} tests passed.\n`);

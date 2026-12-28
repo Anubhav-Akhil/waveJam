@@ -861,7 +861,7 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(coordinatorSrc).toContain('tcpNoDelay = true');
   expect(coordinatorSrc).toContain('val candidates = if (v4.isNotEmpty()) v4.take(4) else v6.take(4)');
   expect(coordinatorSrc).toContain('!isOnlineMode -> 48 * 1024L');
-  expect(coordinatorSrc).toContain('else -> 128 * 1024L');
+  expect(coordinatorSrc).toContain('else -> 192 * 1024L');
   expect(coordinatorSrc).toContain('player.updateTargetLatency(targetLatencyMs.toDouble())');
   expect(coordinatorSrc).toContain('p2pClockSync.sampleCount() >= 4');
   expect(coordinatorSrc).toContain('msg.put("cushionMs", player.latestAutoCushionMs)');
@@ -875,8 +875,12 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(playerSrc).toContain('fun requestManualResync()');
   expect(playerSrc).toContain('else -> 360.0');
   expect(playerSrc).toContain('crossfadeBlend = true');
-  expect(coordinatorSrc).toContain('onlineListenerIds.size <= 1');
-  expect(playerSrc).toContain('!isOfflineDirect -> 320.0');
+  expect(coordinatorSrc).toContain('private fun maxOnlineP2pPeers(): Int');
+  expect(coordinatorSrc).toContain('shouldCoalesceOnlineWs');
+  expect(coordinatorSrc).toContain('wsCongestedStreak >= 6');
+  expect(playerSrc).toContain('!isOfflineDirect -> 520.0');
+  expect(clockSrc).toContain('120_000.0');
+  expect(clockSrc).toContain('largeDiffStreak >= 4');
   expect(playerSrc).toContain('smoothedOnlineHwDelayMs');
   expect(playerSrc).toContain('if (doAudit && isOfflineDirect && autoCushionMs > trimFloor');
   expect(aaudioSrc).toContain('actualRate / 55');
@@ -889,6 +893,8 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   // Offline Wi-Fi / Hotspot ultra-low-ping & break-free high-codec sync protections
   const localSrvSrc = fs.readFileSync(path.join(androidJava, 'WaveJamLocalServer.kt'), 'utf8');
   const captureSrc = fs.readFileSync(path.join(androidJava, 'WaveJamCaptureService.kt'), 'utf8');
+  expect(captureSrc).toContain('OnlineCoalesceBuffer');
+  expect(captureSrc).toContain('c.isOnlineMode -> 420.0');
   expect(clockSrc).toContain('lowLatencyLanMode -> 150L');
   expect(coordinatorSrc).toContain('sendUdpControlFast');
   expect(coordinatorSrc).toContain('emitClockSnapshotIfDue(force = true)');
@@ -898,7 +904,7 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(localSrvSrc).toContain('payload.size <= 680');
   expect(captureSrc).toContain('isOfflineSystem -> 240');
   expect(captureSrc).toContain('clockNowMs - chunkDurMs');
-  expect(captureSrc).toContain('if (isOfflineSystem) 60.0 else 120.0');
+  expect(captureSrc).toContain('isOfflineSystem -> 60.0');
   expect(playerSrc).toContain('offlineArrivalEnvelopeMs');
   expect(playerSrc).toContain('liveQueueFloorMs');
   expect(playerSrc).toContain('offlineTrimFloor');

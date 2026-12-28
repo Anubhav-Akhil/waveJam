@@ -164,10 +164,13 @@ class WaveJamFilePlayer(
         val curOrigin = originServerMs ?: (clockNowMs - emittedChunks * chunkDurMs).also { originServerMs = it }
         val expectedCaptureMs = curOrigin + emittedChunks * chunkDurMs
         val driftMs = clockNowMs - expectedCaptureMs
-        val adjOrigin = if (kotlin.math.abs(driftMs) > 90.0) {
+        val isOnlineMode = c?.isOnlineMode == true
+        val fileResetThresh = if (isOnlineMode) 420.0 else 90.0
+        val filePllGain = if (isOnlineMode) 0.005 else 0.02
+        val adjOrigin = if (kotlin.math.abs(driftMs) > fileResetThresh) {
           clockNowMs - emittedChunks * chunkDurMs
         } else {
-          curOrigin + driftMs * 0.02
+          curOrigin + driftMs * filePllGain
         }
         originServerMs = adjOrigin
         val captureServerMs = adjOrigin + emittedChunks * chunkDurMs

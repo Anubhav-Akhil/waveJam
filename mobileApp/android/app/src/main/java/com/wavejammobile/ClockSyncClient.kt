@@ -25,6 +25,7 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
   private val burstLock = Any()
   @Volatile private var running = false
   private var pingIntervalMs = 1000L
+  private var largeDiffStreak = 0
 
   @Volatile var offsetMs: Double = 0.0
     private set
@@ -130,6 +131,7 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
   fun clearSamplesForUdpLock() {
     samples.clear()
     lastPongMonoMs = 0.0
+    largeDiffStreak = 0
     initialized = false
   }
 
@@ -157,12 +159,27 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     }
 
     samples.add(Sample(rtt, offset, clientRecvMs))
-    val maxCap = if (lowLatencyLanMode) 32 else 24
-    while (samples.size > maxCap) {
+    val maxAgeMs = if (lowLatencyLanMode) 18_000.0 else 120_000.0
+    while (samples.size > 6 && (clientRecvMs - samples.first().atMonoMs) > maxAgeMs) {
       samples.removeAt(0)
     }
-    while (samples.size > 4 && (clientRecvMs - samples.first().atMonoMs) > 18_000.0) {
-      samples.removeAt(0)
+    val maxCap = if (lowLatencyLanMode) 32 else 24
+    if (samples.size > maxCap) {
+      if (lowLatencyLanMode) {
+        while (samples.size > maxCap) samples.removeAt(0)
+      } else {
+        // Evict highest-RTT older congested sample rather than quiet baseline anchors
+        val evictEnd = max(1, samples.size - 6)
+        var dropIdx = 0
+        var dropRtt = -1.0
+        for (i in 0 until evictEnd) {
+          if (samples[i].rtt > dropRtt) {
+            dropRtt = samples[i].rtt
+            dropIdx = i
+          }
+        }
+        samples.removeAt(dropIdx)
+      }
     }
 
     val sorted = samples.sortedBy { it.rtt }
@@ -198,16 +215,29 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
     }
 
     // Reject asymmetric power-save or transient queuing spikes once baseline offset is established
-    val spikeMult = if (lowLatencyLanMode && samples.size >= 10) 1.35 else 2.2
-    val spikePad = if (lowLatencyLanMode && samples.size >= 10) 1.5 else 30.0
+    val spikeMult = if (lowLatencyLanMode && samples.size >= 10) 1.35 else 1.85
+    val spikePad = if (lowLatencyLanMode && samples.size >= 10) 1.5 else 25.0
     if (initialized && samples.size >= 6 && rtt > bestRtt * spikeMult + spikePad) {
       return
     }
 
-    if (!initialized || hadLongGap || abs(targetOffset - offsetMs) > 120.0) {
+    if (!initialized || hadLongGap) {
       offsetMs = targetOffset
       initialized = true
+      largeDiffStreak = 0
+    } else if (abs(targetOffset - offsetMs) > 120.0) {
+      if (lowLatencyLanMode) {
+        offsetMs = targetOffset
+        largeDiffStreak = 0
+      } else {
+        largeDiffStreak++
+        if (largeDiffStreak >= 4) {
+          offsetMs = targetOffset
+          largeDiffStreak = 0
+        }
+      }
     } else {
+      largeDiffStreak = 0
       val alpha = if (lowLatencyLanMode) {
         when {
           samples.size <= 16 -> 0.40
@@ -218,8 +248,8 @@ class ClockSyncClient(private val sendPingFn: (Double) -> Unit) {
       } else {
         when {
           samples.size <= 8 -> 0.35
-          abs(targetOffset - offsetMs) > 14.0 -> 0.20
-          else -> 0.08
+          abs(targetOffset - offsetMs) > 25.0 -> 0.12
+          else -> 0.04
         }
       }
       offsetMs = offsetMs * (1.0 - alpha) + targetOffset * alpha
