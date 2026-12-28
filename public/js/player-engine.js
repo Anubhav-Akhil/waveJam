@@ -1,4 +1,4 @@
-import { decodeAudioPacket } from './dsp-core.js?v=33';
+import { decodeAudioPacket } from './dsp-core.js?v=34';
 
 const EQ_PRESETS = {
   flat: { bass: 0, mid: 0, treble: 0 },
@@ -50,7 +50,11 @@ export class ScheduledAudioEngine {
       this.targetLatencyMs = nextTarget;
     }
     if (Number.isFinite(deviceTrimMs)) {
-      this.deviceTrimMs = Math.min(500, Math.max(-500, deviceTrimMs));
+      const nextTrim = Math.min(500, Math.max(-500, deviceTrimMs));
+      if (this.nextCtxTime !== null && Math.abs(nextTrim - this.deviceTrimMs) >= 40) {
+        this._manualResyncRequested = true;
+      }
+      this.deviceTrimMs = nextTrim;
     }
     if (Number.isFinite(hardwareLatencyMs)) {
       this.hardwareLatencyMs = Math.min(220, Math.max(0, hardwareLatencyMs));
@@ -291,13 +295,13 @@ export class ScheduledAudioEngine {
     const snapLimitMs = doManual
       ? 6.0
       : isOnlineLatency
-        ? (this.autoSync ? 140 : 155)
+        ? (this.autoSync ? 320 : 340)
         : wantResync
           ? 6.5
           : this.autoSync
             ? 16
             : 28;
-    const isLargeStepJump = Math.abs(syncErrorMs) >= 140;
+    const isLargeStepJump = Math.abs(syncErrorMs) >= 160;
     const minLeadSec =
       doManual || !isOnlineLatency || isLargeStepJump
         ? (doManual || this.autoSync ? 0.010 : 0.022)
@@ -305,8 +309,14 @@ export class ScheduledAudioEngine {
     const shouldHardSnap = doManual
       ? Math.abs(syncErrorMs) > snapLimitMs
       : isOnlineLatency
-        ? (syncErrorMs > snapLimitMs || syncErrorMs < -520)
+        ? (syncErrorMs > snapLimitMs || syncErrorMs < -850)
         : Math.abs(syncErrorMs) > snapLimitMs;
+
+    let remainingQueueMs = 0;
+    for (let qi = 0; qi < this.queue.length; qi++) {
+      remainingQueueMs += (this.queue[qi].frameCount / this.queue[qi].sampleRate) * 1000;
+    }
+    const availableBufMs = Math.max(0, (startCtxTime - nowCtx) * 1000 + remainingQueueMs);
 
     if (shouldHardSnap && targetCtxTime >= nowCtx + minLeadSec) {
       startCtxTime = targetCtxTime;
@@ -320,7 +330,7 @@ export class ScheduledAudioEngine {
       this.status = 'synced';
       this.resyncCount++;
     } else {
-      if (syncErrorMs > 22) {
+      if (syncErrorMs > 22 && availableBufMs < (isOnlineLatency ? 115 : 22)) {
         this.lateStreaks++;
         if (this.lateStreaks >= 12) {
           this._bumpCushion(isOnlineLatency ? 24 : 12);
@@ -330,18 +340,21 @@ export class ScheduledAudioEngine {
         this.lateStreaks = 0;
         const decayWaitSec = isOnlineLatency ? 25.0 : 2.8;
         const lastTroubleCtx = Math.max(this.lastUnderrunCtxTime, this.lastLowMarginCtxTime);
-        if (
-          syncErrorMs >= -8 &&
-          this.autoCushionMs > 0 &&
-          startCtxTime - nowCtx > (isOnlineLatency ? 0.150 : 0.024) &&
-          nowCtx - lastTroubleCtx > decayWaitSec
-        ) {
-          this.autoCushionMs = Math.max(0, this.autoCushionMs - (isOnlineLatency ? 0.05 : 0.06));
+        const sinceTroubleSec = nowCtx - lastTroubleCtx;
+        if (syncErrorMs >= -8 && this.autoCushionMs > 0) {
+          if (isOnlineLatency && availableBufMs > 195 && sinceTroubleSec > 6.0) {
+            this.autoCushionMs = Math.max(0, this.autoCushionMs - 0.30);
+          } else if (
+            startCtxTime - nowCtx > (isOnlineLatency ? 0.150 : 0.024) &&
+            sinceTroubleSec > decayWaitSec
+          ) {
+            this.autoCushionMs = Math.max(0, this.autoCushionMs - (isOnlineLatency ? 0.05 : 0.06));
+          }
         }
       }
 
-      const emaAlpha = isOnlineLatency && this.autoSync ? 0.15 : 0.12;
-      this.filteredErrorMs = this.filteredErrorMs * (1 - emaAlpha) + Math.max(-35, Math.min(35, syncErrorMs)) * emaAlpha;
+      const emaAlpha = Math.abs(syncErrorMs) > 20 ? 0.22 : (isOnlineLatency && this.autoSync ? 0.15 : 0.12);
+      this.filteredErrorMs = this.filteredErrorMs * (1 - emaAlpha) + Math.max(-450, Math.min(450, syncErrorMs)) * emaAlpha;
       const errMag = Math.abs(this.filteredErrorMs);
       const unlockLimit = isOnlineLatency ? (this.autoSync ? 1.0 : 3.0) : (this.autoSync ? 2.0 : 4.2);
       const lockLimit = isOnlineLatency ? (this.autoSync ? 0.4 : 1.5) : (this.autoSync ? 0.8 : 2.0);
@@ -355,10 +368,25 @@ export class ScheduledAudioEngine {
         targetRate = 1.0;
         this.status = 'synced';
       } else {
-        const slope = this.autoSync ? (isOnlineLatency ? 0.0012 : 0.0008) : 0.00045;
-        const maxAdj = this.autoSync ? 0.008 : 0.0035;
-        const adj = Math.max(-maxAdj, Math.min(maxAdj, this.filteredErrorMs * slope));
-        targetRate = 1.0 + adj;
+        const errSign = this.filteredErrorMs >= 0 ? 1 : -1;
+        let mag;
+        if (this.autoSync && errMag > 18) {
+          mag = Math.min(0.058, 0.014 + (Math.min(450, errMag) - 18) * 0.00042);
+          if (errSign > 0) {
+            const safeReserveMs = isOnlineLatency ? 85 : 16;
+            const rampSpanMs = isOnlineLatency ? 70 : 18;
+            const excessMs = Math.max(0, availableBufMs - safeReserveMs);
+            const safeCap = excessMs <= 0
+              ? 0.002
+              : 0.008 + Math.min(1, excessMs / rampSpanMs) * (0.058 - 0.008);
+            mag = Math.min(mag, safeCap);
+          }
+        } else {
+          const slope = this.autoSync ? (isOnlineLatency ? 0.0014 : 0.0008) : (isOnlineLatency ? 0.0010 : 0.00045);
+          const maxAdj = this.autoSync ? (isOnlineLatency ? 0.014 : 0.008) : (isOnlineLatency ? 0.012 : 0.0035);
+          mag = Math.min(maxAdj, errMag * slope);
+        }
+        targetRate = 1.0 + errSign * mag;
         this.status = Math.abs(syncErrorMs) <= 10 ? 'synced' : 'syncing';
       }
     }
@@ -608,7 +636,7 @@ export class SyncPlayerEngine {
       let workletReady = false;
       if (window.isSecureContext && ctx.audioWorklet) {
         try {
-          await ctx.audioWorklet.addModule('/js/player-worklet.js?v=33');
+          await ctx.audioWorklet.addModule('/js/player-worklet.js?v=34');
           const worklet = new AudioWorkletNode(ctx, 'wavejam-player-processor', {
             numberOfInputs: 0,
             numberOfOutputs: 1,
@@ -1059,7 +1087,7 @@ export class SyncPlayerEngine {
       if (!this.enabled || !this.autoSync) return;
       this._updateAudioEpoch(false);
       const err = Math.abs(this.latestStats?.syncErrorMs || 0);
-      const auditLimitMs = this.targetLatencyMs >= 150 ? 140 : 6.5;
+      const auditLimitMs = this.targetLatencyMs >= 150 ? 320 : 6.5;
       if (err >= auditLimitMs && this.latestStats?.status !== 'waiting') {
         this.resyncNow(false);
       }

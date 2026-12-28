@@ -571,6 +571,41 @@ class WaveJamCoordinator(
     player.setActiveClockSync(clockSync)
   }
 
+  @Volatile private var lastSentCushionMs: Double = 0.0
+  @Volatile private var lastUrgentCushionSentAt: Long = 0L
+
+  private fun buildClientStatsJson(includeCushion: Boolean = true): JSONObject {
+    val msg = JSONObject().put("type", "client:stats")
+    displayedRttMs()?.let { msg.put("rttMs", it) }
+    msg.put("p2pActive", isOnlineMode && p2pActive)
+    if (role != "host") {
+      msg.put("syncErrorMs", if (player.isEnabled()) player.latestSyncErrorMs else JSONObject.NULL)
+      msg.put("bufferMs", if (player.isEnabled()) player.latestBufferedMs else JSONObject.NULL)
+      msg.put("trimMs", player.deviceTrimMs.toInt())
+      msg.put("status", if (player.isEnabled()) player.latestStatus else "awaiting-tap")
+      msg.put("autoSync", player.autoSyncEnabled)
+      msg.put("resyncCount", player.autoResyncCount)
+      if (player.isEnabled() && includeCushion) {
+        lastSentCushionMs = player.latestAutoCushionMs
+        msg.put("cushionMs", player.latestAutoCushionMs)
+      }
+    } else {
+      msg.put("autoSync", player.autoSyncEnabled)
+      msg.put("status", if (isCapturing) "broadcasting" else "ready")
+    }
+    return msg
+  }
+
+  private fun maybePushUrgentCushionStats() {
+    if (ws == null || roomCode == null || role == "host" || !player.isEnabled()) return
+    val curCushion = player.latestAutoCushionMs
+    if (kotlin.math.abs(curCushion - lastSentCushionMs) < 10.0) return
+    val now = System.currentTimeMillis()
+    if (now - lastUrgentCushionSentAt < 500L) return
+    lastUrgentCushionSentAt = now
+    sendJson(buildClientStatsJson(includeCushion = true))
+  }
+
   private val statsRunnable = object : Runnable {
     override fun run() {
       val code = roomCode
@@ -590,24 +625,7 @@ class WaveJamCoordinator(
             emitClockSnapshotIfDue(force = true)
           }
         }
-        val msg = JSONObject().put("type", "client:stats")
-        displayedRttMs()?.let { msg.put("rttMs", it) }
-        msg.put("p2pActive", isOnlineMode && p2pActive)
-        if (role != "host") {
-          msg.put("syncErrorMs", if (player.isEnabled()) player.latestSyncErrorMs else JSONObject.NULL)
-          msg.put("bufferMs", if (player.isEnabled()) player.latestBufferedMs else JSONObject.NULL)
-          msg.put("trimMs", player.deviceTrimMs.toInt())
-          msg.put("status", if (player.isEnabled()) player.latestStatus else "awaiting-tap")
-          msg.put("autoSync", player.autoSyncEnabled)
-          msg.put("resyncCount", player.autoResyncCount)
-          if (player.isEnabled()) {
-            msg.put("cushionMs", player.latestAutoCushionMs)
-          }
-        } else {
-          msg.put("autoSync", player.autoSyncEnabled)
-          msg.put("status", if (isCapturing) "broadcasting" else "ready")
-        }
-        sendJson(msg)
+        sendJson(buildClientStatsJson(includeCushion = true))
       }
       handler.postDelayed(this, if (player.autoSyncEnabled) 1000L else 2000L)
     }
@@ -615,9 +633,12 @@ class WaveJamCoordinator(
 
   private val autoSyncAuditRunnable = object : Runnable {
     override fun run() {
-      if (ws != null && roomCode != null && player.autoSyncEnabled && player.isEnabled()) {
-        // ClockSyncClient runs its own dedicated cadence; do not storm WebSocket with duplicate bursts here
-        player.requestRealtimeAudit()
+      if (ws != null && roomCode != null && player.isEnabled()) {
+        maybePushUrgentCushionStats()
+        if (player.autoSyncEnabled) {
+          // ClockSyncClient runs its own dedicated cadence; do not storm WebSocket with duplicate bursts here
+          player.requestRealtimeAudit()
+        }
         if (isUiForeground) {
           emitEvent("wj:telemetry", mapOf(
             "status" to player.latestStatus,
@@ -1749,9 +1770,7 @@ class WaveJamCoordinator(
         player.autoSyncEnabled = enabled
         if (enabled && player.isEnabled()) {
           activeClock().ping()
-          if (!isOnlineMode) {
-            player.requestRealtimeAudit()
-          }
+          player.requestRealtimeAudit()
         }
         emitEvent("wj:room", mapOf("json" to rawText))
       }

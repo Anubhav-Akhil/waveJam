@@ -878,7 +878,10 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(coordinatorSrc).toContain('private fun maxOnlineP2pPeers(): Int');
   expect(coordinatorSrc).toContain('shouldCoalesceOnlineWs');
   expect(coordinatorSrc).toContain('wsCongestedStreak >= 6');
-  expect(playerSrc).toContain('!isOfflineDirect -> 520.0');
+  expect(coordinatorSrc).toContain('maybePushUrgentCushionStats');
+  expect(playerSrc).toContain('!isOfflineDirect -> 850.0');
+  expect(playerSrc).toContain('0.058');
+  expect(playerSrc).toContain('else 120.0');
   expect(clockSrc).toContain('120_000.0');
   expect(clockSrc).toContain('largeDiffStreak >= 4');
   expect(playerSrc).toContain('smoothedOnlineHwDelayMs');
@@ -2859,7 +2862,7 @@ it('permanently removes Opus from CODEC_OPTIONS and native files, and wires Onli
     expect(rtcKt).toContain('lastP2pHeartbeatWallMs');
     expect(engineKt).toContain('lastOnlineBumpAtMs');
     expect(engineKt).toContain('continuousGenChange');
-    expect(engineKt).toContain('!isOfflineDirect -> if (autoSyncEnabled) 140.0 else 155.0');
+    expect(engineKt).toContain('!isOfflineDirect -> if (autoSyncEnabled) 320.0 else 340.0');
     expect(coordKt).toContain('clearCushion = !isOnlineMode');
     expect(coordKt).toContain('onlineWsFallbackListenerIds');
     expect(coordKt).toContain('p2pSuppressedUntilWallMs');

@@ -1074,7 +1074,7 @@ export class RoomManager {
 
     const maxLift = isOnlineBase ? 360 : 110;
     const minNeededForLift = isOnlineBase ? 18 : 8;
-    const minLiftIntervalMs = isOnlineBase ? 1500 : 800;
+    const minLiftIntervalMs = isOnlineBase ? 900 : 800;
     if (maxNeededCushion >= minNeededForLift || anyBuffering) {
       room.lastLiftNeedAt = now;
     }
@@ -1086,20 +1086,20 @@ export class RoomManager {
 
     let nextTarget = current;
     if (desiredTarget >= current + 10 && sinceAdjust >= minLiftIntervalMs) {
-      // Smooth upward room-target lifts on settled multi-listener Online rooms (<=40ms/step)
-      // so other listeners adapt gently via PLL instead of slamming into negative sync jumps.
+      // Smooth upward room-target lifts on settled multi-listener Online rooms (<=80ms per 900ms step)
+      // so other listeners catch up via non-breaking -5.5% time-warp instead of sitting out of sync or cutting audio.
       const multiSettledOnline = isOnlineBase && hasSettledReceiver && this._countNonHostListeners(room) > 1;
-      nextTarget = multiSettledOnline ? Math.min(desiredTarget, current + 40) : desiredTarget;
+      nextTarget = multiSettledOnline ? Math.min(desiredTarget, current + 80) : desiredTarget;
       room.lastLiftNeedAt = now;
     } else if (
       desiredLift === 0 &&
       !anyBuffering &&
       current > baseMs &&
-      sinceAdjust >= (isOnlineBase ? 6000 : room.autoSync !== false ? 2000 : 6000) &&
-      (!isOnlineBase || sinceNeed >= 25000)
+      sinceAdjust >= (isOnlineBase ? 3500 : room.autoSync !== false ? 2000 : 6000) &&
+      (!isOnlineBase || sinceNeed >= 12000)
     ) {
-      // Hold lifted Online WAN buffer stable for >=25s after last buffering/cushion spike before relaxing slowly
-      nextTarget = Math.max(baseMs, current - 10);
+      // Hold lifted Online WAN buffer for 12s after the last spike, then relax cleanly so devices stay tight
+      nextTarget = Math.max(baseMs, current - (isOnlineBase ? 20 : 10));
     }
 
     if (nextTarget !== current) {

@@ -502,7 +502,11 @@ export class SyncAudioEngine {
       this.targetLatencyMs = nextTarget;
     }
     if (Number.isFinite(deviceTrimMs)) {
-      this.deviceTrimMs = Math.min(500, Math.max(-500, deviceTrimMs));
+      const nextTrim = Math.min(500, Math.max(-500, deviceTrimMs));
+      if (this.initialized && Math.abs(nextTrim - this.deviceTrimMs) >= 40) {
+        this._manualResyncRequested = true;
+      }
+      this.deviceTrimMs = nextTrim;
     }
     if (Number.isFinite(hardwareLatencyMs)) {
       this.hardwareLatencyMs = Math.min(200, Math.max(0, hardwareLatencyMs));
@@ -837,7 +841,7 @@ export class SyncAudioEngine {
     const snapThresholdMs = doManual
       ? 6.0
       : isOnlineLatency
-        ? (this.autoSync ? 140 : 155)
+        ? (this.autoSync ? 320 : 340)
         : wantAutoSnap
           ? 6.5
           : this.autoSync
@@ -846,9 +850,9 @@ export class SyncAudioEngine {
     const negSnapThresholdMs = doManual
       ? 6.0
       : isOnlineLatency
-        ? 520
+        ? 850
         : snapThresholdMs;
-    const isLargeStepJump = Math.abs(rawErrorMs) >= 140;
+    const isLargeStepJump = Math.abs(rawErrorMs) >= 160;
     const minSafeSnapSec =
       doManual || !isOnlineLatency || isLargeStepJump
         ? (doManual || this.autoSync ? 0.008 : 0.022)
@@ -874,16 +878,34 @@ export class SyncAudioEngine {
         this.status = 'synced';
         this.resyncCount++;
         effectiveRawErrorMs = 0;
+      } else if (isOnlineLatency && this.autoSync && this.autoCushionMs > 0 && this.bufferedMs > 135) {
+        // Trim excess private cushion smoothly when buffer is already healthy instead of stacking more delay
+        this._decayCushion(Math.min(this.autoCushionMs, 3));
+        this.lateStreaks = 0;
+        effectiveRawErrorMs = Math.min(450, rawErrorMs);
       } else {
         this.lateStreaks++;
-        if (this.lateStreaks >= 24) {
+        if (this.lateStreaks >= 24 && (!isOnlineLatency || this.bufferedMs < 130)) {
           this._bumpCushion(isOnlineLatency ? 24 : 12);
           this.lateStreaks = 0;
         }
-        effectiveRawErrorMs = Math.min(20, rawErrorMs);
+        effectiveRawErrorMs = Math.min(450, rawErrorMs);
       }
     } else if (rawErrorMs < -negSnapThresholdMs) {
       this.lateStreaks = 0;
+      if (isOnlineLatency && !doManual) {
+        // Re-anchor smoothly on huge Online clock shifts without silent hold gaps
+        this.crossfadeActive = false;
+        this.underrunHysteresis = true;
+        this.fadeSamplesRemaining = this.fadeTotalSamples;
+        this._fillDecayingSilence(outL, outR, 0);
+        this.syncErrorMs = 0;
+        this.filteredErrorMs = 0;
+        this.speedRatio = 1.0;
+        this.status = 'syncing';
+        this.resyncCount++;
+        return;
+      }
       this.holdOutputFrames = Math.round((-rawErrorMs / 1000) * this.outputSampleRate);
       this.crossfadeActive = false;
       this.fadeSamplesRemaining = this.fadeTotalSamples;
@@ -897,12 +919,19 @@ export class SyncAudioEngine {
       return;
     } else {
       this.lateStreaks = 0;
-      const decayWaitMs = isOnlineLatency ? 25000 : 2800;
       const lastTroubleMs = Math.max(this.lastUnderrunAtSampleMs, this.lastLowMarginAtSampleMs);
-      if (this.autoCushionMs > 0 && this.engineSampleMs - lastTroubleMs > decayWaitMs) {
-        const headroomMs = this.writePosServerMs - nowServerMs;
-        // Return temporary cushion slowly once WAN link settles cleanly without starving buffer
-        if (headroomMs > (isOnlineLatency ? 150 : 20) && this.bufferedMs > (isOnlineLatency ? 150 : 22)) {
+      const sinceTroubleMs = this.engineSampleMs - lastTroubleMs;
+      const headroomMs = this.writePosServerMs - nowServerMs;
+      if (this.autoCushionMs > 0) {
+        // Once packets stabilize cleanly with >195ms idle headroom for >=6s, converge private lag cushion back (~18ms/s)
+        // so lagged devices do not stay behind the rest of the room; hold tight links conservatively (25s).
+        if (isOnlineLatency && sinceTroubleMs > 6000 && headroomMs > 195 && this.bufferedMs > 195) {
+          this._decayCushion(0.026);
+        } else if (
+          sinceTroubleMs > (isOnlineLatency ? 25000 : 2800) &&
+          headroomMs > (isOnlineLatency ? 150 : 20) &&
+          this.bufferedMs > (isOnlineLatency ? 150 : 22)
+        ) {
           this._decayCushion(isOnlineLatency ? 0.004 : 0.008);
         }
       }
@@ -923,9 +952,9 @@ export class SyncAudioEngine {
       }
     }
 
-    // Fast smooth PLL pulls moderate drift (-1..-40ms) back into alignment on Online while preserving crisp LAN pitch lock
-    const emaAlpha = isOnlineLatency && this.autoSync ? 0.15 : 0.10;
-    this.filteredErrorMs = this.filteredErrorMs * (1 - emaAlpha) + Math.max(-35, Math.min(35, effectiveRawErrorMs)) * emaAlpha;
+    // Continuous non-breaking Time-Warp Auto-Sync pulls off-track devices cleanly without silence holds or buffer-starving skips
+    const emaAlpha = Math.abs(effectiveRawErrorMs) > 20 ? 0.22 : (isOnlineLatency && this.autoSync ? 0.15 : 0.10);
+    this.filteredErrorMs = this.filteredErrorMs * (1 - emaAlpha) + Math.max(-450, Math.min(450, effectiveRawErrorMs)) * emaAlpha;
     const errMag = Math.abs(this.filteredErrorMs);
     let targetRatio = 1.0;
 
@@ -943,15 +972,30 @@ export class SyncAudioEngine {
       targetRatio = 1.0;
       this.status = 'synced';
     } else {
-      const slope = this.autoSync ? (isOnlineLatency ? 0.0014 : 0.0008) : (isOnlineLatency ? 0.0010 : 0.00045);
-      const maxAdj = this.autoSync ? (isOnlineLatency ? 0.011 : 0.008) : (isOnlineLatency ? 0.0095 : 0.0035);
-      const adj = Math.max(-maxAdj, Math.min(maxAdj, this.filteredErrorMs * slope));
-      targetRatio = 1.0 + adj;
+      const errSign = this.filteredErrorMs >= 0 ? 1 : -1;
+      let mag;
+      if (this.autoSync && errMag > 18) {
+        mag = Math.min(0.058, 0.014 + (Math.min(450, errMag) - 18) * 0.00042);
+        if (errSign > 0) {
+          const safeReserveMs = isOnlineLatency ? 85 : 16;
+          const rampSpanMs = isOnlineLatency ? 70 : 18;
+          const excessMs = Math.max(0, this.bufferedMs - safeReserveMs);
+          const safeCap = excessMs <= 0
+            ? 0.002
+            : 0.008 + Math.min(1, excessMs / rampSpanMs) * (0.058 - 0.008);
+          mag = Math.min(mag, safeCap);
+        }
+      } else {
+        const slope = this.autoSync ? (isOnlineLatency ? 0.0014 : 0.0008) : (isOnlineLatency ? 0.0010 : 0.00045);
+        const maxAdj = this.autoSync ? (isOnlineLatency ? 0.014 : 0.008) : (isOnlineLatency ? 0.012 : 0.0035);
+        mag = Math.min(maxAdj, errMag * slope);
+      }
+      targetRatio = 1.0 + errSign * mag;
       this.status = Math.abs(rawErrorMs) <= 10 ? 'synced' : 'syncing';
     }
 
     // Slew speedRatio smoothly to prevent audible pitch jumps
-    this.speedRatio += (targetRatio - this.speedRatio) * 0.08;
+    this.speedRatio += (targetRatio - this.speedRatio) * 0.10;
     if (this.pitchLocked && Math.abs(this.speedRatio - 1.0) < 0.0002) {
       this.speedRatio = 1.0;
     }

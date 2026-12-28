@@ -1,7 +1,7 @@
 import { ClockSync } from './clock-sync.js?v=28';
-import { AudioCaptureEngine } from './capture-engine.js?v=37';
-import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=33';
-import { SyncPlayerEngine } from './player-engine.js?v=34';
+import { AudioCaptureEngine } from './capture-engine.js?v=38';
+import { ADAPTIVE_PROFILE_LADDER, getStreamProfile } from './dsp-core.js?v=34';
+import { SyncPlayerEngine } from './player-engine.js?v=35';
 import { WaveJamRtcPeer } from './rtc-peer.js?v=36';
 import { renderQrSvg } from './qrcode.js?v=27';
 import { QrCameraScanner } from './qr-scanner.js?v=28';
@@ -613,8 +613,11 @@ function handleServerMessage(msg) {
       state.autoSyncEnabled = Boolean(msg.autoSync);
       syncAutoSyncUI();
       playerEngine.setAutoSync(state.autoSyncEnabled);
-      if (state.autoSyncEnabled && playerEngine.enabled && (playerEngine.targetLatencyMs || 0) < 150) {
-        playerEngine.resyncNow();
+      if (state.autoSyncEnabled && playerEngine.enabled) {
+        clockSync.ping();
+        if ((playerEngine.targetLatencyMs || 0) < 150) {
+          playerEngine.resyncNow();
+        }
       }
       break;
 

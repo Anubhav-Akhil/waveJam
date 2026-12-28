@@ -795,12 +795,12 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=45/);
+    assert.match(html, /\/js\/app\.js\?v=46/);
     assert.ok(html.includes('JioSaavn') && !html.includes('Spotify') && !html.includes('Instagram'));
     assert.ok(appJs.includes('JioSaavn') && !appJs.includes('Spotify') && !appJs.includes('Instagram'));
     assert.match(appJs, /\.\/clock-sync\.js\?v=28/);
-    assert.match(appJs, /\.\/player-engine\.js\?v=34/);
-    assert.match(appJs, /\.\/dsp-core\.js\?v=33/);
+    assert.match(appJs, /\.\/player-engine\.js\?v=35/);
+    assert.match(appJs, /\.\/dsp-core\.js\?v=34/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=31/);
     assert.equal(html.includes('data-codec="opus"'), false);
     assert.equal(html.includes('data-codec="opus-hd"'), false);
@@ -815,7 +815,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /id="spatialSubSplitBtn"/);
     assert.match(html, /id="spatialResetAllBtn"/);
     assert.match(html, /id="hostSpatialList"/);
-    assert.match(appJs, /\.\/capture-engine\.js\?v=37/);
+    assert.match(appJs, /\.\/capture-engine\.js\?v=38/);
     assert.match(appJs, /ADAPTIVE_PROFILE_LADDER/);
     assert.equal(appJs.includes('OPUS_ADAPTIVE_LADDER'), false);
     assert.match(appJs, /notifyRoomMemberChanges/);
@@ -2463,9 +2463,9 @@ await test('Opus is permanently removed across Web, DSP, and RoomManager and ADP
   assert.equal(/opus/i.test(html), false, 'public/index.html must not expose Opus controls');
   const peSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-engine.js'), 'utf8');
   const pwSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-worklet.js'), 'utf8');
-  assert.match(peSrc, /player-worklet\.js\?v=33/);
-  assert.match(pwSrc, /dsp-core\.js\?v=33/);
-  assert.match(html, /app\.js\?v=45/);
+  assert.match(peSrc, /player-worklet\.js\?v=34/);
+  assert.match(pwSrc, /dsp-core\.js\?v=34/);
+  assert.match(html, /app\.js\?v=46/);
 
   // RoomManager preserves active lifted targetLatencyMs on codec-adapt stream-config updates and forwards reason
   const hMsgs = [];
@@ -2890,14 +2890,28 @@ await test('Multi-device Online P2P allows up to 4 ADPCM / 2 PCM peers, steps ro
   }));
   assert.equal(rm.rooms.get('MULTI3').targetLatencyMs, 360, 'Newly joined listener pre-roll (<4.5s) must not lift room targetLatencyMs');
 
-  // Once settled (>4.5s after join), multi-listener Online upward lifts are smoothed to <=40ms per step
+  // Once settled (>4.5s after join), multi-listener Online upward lifts step smoothly (<=80ms)
   simNow += 4600;
   rm.handleControlMessage(l5, JSON.stringify({
     type: 'client:stats',
     status: 'buffering',
     cushionMs: 120,
   }));
-  assert.equal(rm.rooms.get('MULTI3').targetLatencyMs, 400, 'Settled multi-listener Online target lift must step smoothly by at most +40ms');
+  assert.equal(rm.rooms.get('MULTI3').targetLatencyMs, 440, 'Settled multi-listener Online target lift must step cleanly by at most +80ms');
+
+  // Once lag clears across all listeners for >=12s, lifted Online buffer relaxes cleanly (-20ms step)
+  rm.handleControlMessage(l5, JSON.stringify({
+    type: 'client:stats',
+    status: 'synced',
+    cushionMs: 0,
+  }));
+  simNow += 12500;
+  rm.handleControlMessage(l1, JSON.stringify({
+    type: 'client:stats',
+    status: 'synced',
+    cushionMs: 0,
+  }));
+  assert.equal(rm.rooms.get('MULTI3').targetLatencyMs, 420, 'Stabilized Online room buffer must relax -20ms cleanly once excess cushion clears');
 });
 
 await test('Online multi-device resilience: tail-miss underrun hysteresis, ClockSync anchor protection, and WS 32ms coalescing', async () => {
@@ -2998,6 +3012,79 @@ await test('Online multi-device resilience: tail-miss underrun hysteresis, Clock
   assert.equal(wsBatched.length, 1);
   cap.setCodec('adpcm-eco');
   assert.equal(wsBatched.length, 2, 'setCodec() must flush buffered coalesced frames without dropping audio');
+});
+
+await test('Online Time-Warp Auto-Sync closes Room Buffer lifts & off-track drift without silence holds, skips, or starvation', async () => {
+  const pktFrames = 1920; // 40ms @ 48kHz
+  const srcL = new Float32Array(pktFrames).fill(0.2);
+  const srcR = new Float32Array(pktFrames).fill(-0.2);
+  const outL = new Float32Array(128);
+  const outR = new Float32Array(128);
+  const blockMs = (128 / 48000) * 1000;
+
+  // 1) +160ms Room Sync Buffer lift converges smoothly within <=4.0s with 0 silence holds, 0 hard skips, 0 buffering
+  const eng = new SyncAudioEngine(48000, 4);
+  eng.setParams({ targetLatencyMs: 400, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+  let cap = 1000;
+  let seq = 0;
+  let wall = 1400;
+  for (let i = 0; i < 6; i++) {
+    eng.pushPacket({ generation: 1, seq: seq++, sampleRate: 48000, frameCount: pktFrames, captureServerTimeMs: cap, left: srcL, right: srcR }, wall);
+    cap += 40;
+  }
+  eng.render(outL, outR, wall);
+
+  eng.setParams({ targetLatencyMs: 560 }); // +160ms Room Sync Buffer lift
+  let minSpeed = 1.0;
+  let sawBuffering = false;
+  for (let step = 0; step < Math.ceil(4600 / blockMs); step++) {
+    wall += blockMs;
+    while (cap + 40 <= wall) {
+      eng.pushPacket({ generation: 1, seq: seq++, sampleRate: 48000, frameCount: pktFrames, captureServerTimeMs: cap, left: srcL, right: srcR }, wall);
+      cap += 40;
+    }
+    eng.render(outL, outR, wall);
+    minSpeed = Math.min(minSpeed, eng.speedRatio);
+    assert.equal(eng.holdOutputFrames, 0, 'Online Room Sync lift must never freeze audio into silence holds');
+    if (eng.status === 'buffering') sawBuffering = true;
+  }
+  assert.equal(sawBuffering, false, 'Healthy catchup on buffer lift must never trigger buffering');
+  assert.equal(eng.resyncCount, 0, '160ms Room Sync lift must converge continuously without abrupt skips/breaks');
+  assert.ok(minSpeed <= 0.965, `Expected brisk smooth Time-Warp slowdown (<=0.965x), got ${minSpeed.toFixed(4)}`);
+  assert.ok(Math.abs(eng.syncErrorMs) <= 12, `Expected +160ms buffer lift to settle within <=12ms inside 4.6s, got ${eng.syncErrorMs.toFixed(1)}ms`);
+
+  // 2) Off-track +180ms late device catches up via buffer-safe Time-Warp speedup & excess private cushion converges cleanly
+  const lateEng = new SyncAudioEngine(48000, 4);
+  lateEng.setParams({ targetLatencyMs: 360, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+  let lCap = 1000;
+  let lSeq = 0;
+  // Seed at 1540ms (180ms behind packets captured at 1000 + targetLatency 360 = 1360) with plenty of future packets
+  for (let i = 0; i < 12; i++) {
+    lateEng.pushPacket({ generation: 1, seq: lSeq++, sampleRate: 48000, frameCount: pktFrames, captureServerTimeMs: lCap, left: srcL, right: srcR }, 1360);
+    lCap += 40;
+  }
+  lateEng.render(outL, outR, 1540);
+  lateEng._bumpCushion(140); // Simulate lingering 140ms local lag cushion after RF burst
+  assert.ok(lateEng.autoCushionMs >= 130);
+
+  let maxSpeed = 1.0;
+  let lWall = 1540;
+  let lSawBuffering = false;
+  for (let step = 0; step < Math.ceil(9200 / blockMs); step++) {
+    lWall += blockMs;
+    while (lCap + 40 <= lWall - 80) {
+      lateEng.pushPacket({ generation: 1, seq: lSeq++, sampleRate: 48000, frameCount: pktFrames, captureServerTimeMs: lCap, left: srcL, right: srcR }, lWall);
+      lCap += 40;
+    }
+    lateEng.render(outL, outR, lWall);
+    maxSpeed = Math.max(maxSpeed, lateEng.speedRatio);
+    if (step > 40 && lateEng.status === 'buffering') lSawBuffering = true;
+  }
+  assert.equal(lSawBuffering, false, 'Late Time-Warp catchup must stay buffer-safe without starving into buffering');
+  assert.equal(lateEng.resyncCount, 0, 'Late 180ms catchup should converge continuously without skipping audio');
+  assert.ok(maxSpeed >= 1.020, `Expected brisk buffer-safe Time-Warp speedup (>=1.020x), got ${maxSpeed.toFixed(4)}`);
+  assert.ok(lateEng.autoCushionMs < 115, `Expected excess private cushion to converge down cleanly after 6s stability, got ${lateEng.autoCushionMs.toFixed(1)}ms`);
+  assert.ok(Math.abs(lateEng.syncErrorMs) <= 12, `Expected late off-track device to pull back within <=12ms, got ${lateEng.syncErrorMs.toFixed(1)}ms`);
 });
 
 
