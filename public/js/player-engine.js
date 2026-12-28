@@ -1,4 +1,4 @@
-import { decodeAudioPacket } from './dsp-core.js?v=34';
+import { decodeAudioPacket } from './dsp-core.js?v=35';
 
 const EQ_PRESETS = {
   flat: { bass: 0, mid: 0, treble: 0 },
@@ -132,8 +132,10 @@ export class ScheduledAudioEngine {
       this._lastPacketEndServerMs = packet.captureServerTimeMs + durMs;
     }
 
+    const pktDurMs = ((packet.frameCount || packet.left?.length || 240) * 1000) / Math.max(8000, packet.sampleRate || 48000);
+    const maxQueuePkts = Math.max(60, Math.min(280, Math.round(1600 / Math.max(4, pktDurMs))));
     this.queue.push(packet);
-    while (this.queue.length > 60) {
+    while (this.queue.length > maxQueuePkts) {
       this.queue.shift();
     }
 
@@ -253,8 +255,10 @@ export class ScheduledAudioEngine {
     } else {
       const seqGap = packet.seq - this.scheduledSeq - 1;
       if (seqGap > 0) {
+        const pktDurMs = (packet.frameCount / Math.max(8000, packet.sampleRate || 48000)) * 1000;
+        const maxSeqGap = Math.max(14, Math.round(320 / Math.max(4, pktDurMs)));
         const stallThresholdSec = Math.max(0.35, Math.min(0.95, this.targetLatencyMs / 1000));
-        if (seqGap > 14 || targetCtxTime > this.nextCtxTime + stallThresholdSec) {
+        if (seqGap > maxSeqGap || targetCtxTime > this.nextCtxTime + stallThresholdSec) {
           startCtxTime = Math.max(nowCtx + 0.020, targetCtxTime);
           this.wasUnderrun = true;
           isDiscontinuity = true;
@@ -636,7 +640,7 @@ export class SyncPlayerEngine {
       let workletReady = false;
       if (window.isSecureContext && ctx.audioWorklet) {
         try {
-          await ctx.audioWorklet.addModule('/js/player-worklet.js?v=34');
+          await ctx.audioWorklet.addModule('/js/player-worklet.js?v=35');
           const worklet = new AudioWorkletNode(ctx, 'wavejam-player-processor', {
             numberOfInputs: 0,
             numberOfOutputs: 1,

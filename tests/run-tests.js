@@ -795,12 +795,12 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /\/manifest\.webmanifest\?v=22/);
     assert.match(html, /\/styles\.css\?v=29/);
     assert.match(html, /class="brand-group"[\s\S]*id="wjStatusSlot"/);
-    assert.match(html, /\/js\/app\.js\?v=46/);
+    assert.match(html, /\/js\/app\.js\?v=47/);
     assert.ok(html.includes('JioSaavn') && !html.includes('Spotify') && !html.includes('Instagram'));
     assert.ok(appJs.includes('JioSaavn') && !appJs.includes('Spotify') && !appJs.includes('Instagram'));
     assert.match(appJs, /\.\/clock-sync\.js\?v=28/);
-    assert.match(appJs, /\.\/player-engine\.js\?v=35/);
-    assert.match(appJs, /\.\/dsp-core\.js\?v=34/);
+    assert.match(appJs, /\.\/player-engine\.js\?v=36/);
+    assert.match(appJs, /\.\/dsp-core\.js\?v=35/);
     assert.match(appJs, /\.\/statusPopup\.js\?v=31/);
     assert.equal(html.includes('data-codec="opus"'), false);
     assert.equal(html.includes('data-codec="opus-hd"'), false);
@@ -815,7 +815,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(html, /id="spatialSubSplitBtn"/);
     assert.match(html, /id="spatialResetAllBtn"/);
     assert.match(html, /id="hostSpatialList"/);
-    assert.match(appJs, /\.\/capture-engine\.js\?v=38/);
+    assert.match(appJs, /\.\/capture-engine\.js\?v=39/);
     assert.match(appJs, /ADAPTIVE_PROFILE_LADDER/);
     assert.equal(appJs.includes('OPUS_ADAPTIVE_LADDER'), false);
     assert.match(appJs, /notifyRoomMemberChanges/);
@@ -825,7 +825,7 @@ await test('AudioVisualizer draws 108 radial sunburst bars on host & receiver an
     assert.match(stylesCss, /wjShimmerSweep/);
     assert.match(appJs, /\.\/visualizer\.js\?v=27/);
     assert.match(appJs, /\.\/qr-scanner\.js\?v=28/);
-    assert.match(appJs, /\.\/rtc-peer\.js\?v=36/);
+    assert.match(appJs, /\.\/rtc-peer\.js\?v=37/);
     const faviconSvg = fs.readFileSync(path.join(process.cwd(), 'public', 'favicon.svg'), 'utf8');
     assert.match(faviconSvg, /M12 2L21 19H15\.5L12 12L8\.5 19H3L12 2Z/);
     assert.ok(fs.existsSync(path.join(process.cwd(), 'public', 'favicon-32.png')));
@@ -2248,14 +2248,14 @@ await test('Hi-Fi PCM16 Online transport slices chunks under UDP MTU, routes via
   assert.equal(fastSent.length, 1, 'PCM16 must prefer fastDc (wavejam-audio-fast)');
   assert.equal(slowSent.length, 0);
 
-  // When fastDc bufferedAmount exceeds 16KB PCM cap, skip excess packets instead of bloating SCTP ping
-  peer.peers.get('p1').fastDc.bufferedAmount = 18 * 1024;
+  // When fastDc bufferedAmount exceeds 64KB PCM cap, skip excess packets instead of bloating SCTP ping
+  peer.peers.get('p1').fastDc.bufferedAmount = 68 * 1024;
   peer.broadcastBinary(emitted[1]);
-  assert.equal(fastSent.length, 1, 'PCM16 must shed frames above 16KB DC backpressure cap');
+  assert.equal(fastSent.length, 1, 'PCM16 must shed frames above 64KB DC backpressure cap');
 
   const rtcSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'rtc-peer.js'), 'utf8');
   assert.match(rtcSrc, /FAST_CHANNEL_LABEL = 'wavejam-audio-fast'/);
-  assert.match(rtcSrc, /MAX_PCM_DC_BUFFER_BYTES = 16 \* 1024/);
+  assert.match(rtcSrc, /MAX_PCM_DC_BUFFER_BYTES = 64 \* 1024/);
 });
 
 test('RoomManager forwards valid base64 album artworkData and strips unsafe URIs', () => {
@@ -2463,9 +2463,9 @@ await test('Opus is permanently removed across Web, DSP, and RoomManager and ADP
   assert.equal(/opus/i.test(html), false, 'public/index.html must not expose Opus controls');
   const peSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-engine.js'), 'utf8');
   const pwSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'js', 'player-worklet.js'), 'utf8');
-  assert.match(peSrc, /player-worklet\.js\?v=34/);
-  assert.match(pwSrc, /dsp-core\.js\?v=34/);
-  assert.match(html, /app\.js\?v=46/);
+  assert.match(peSrc, /player-worklet\.js\?v=35/);
+  assert.match(pwSrc, /dsp-core\.js\?v=35/);
+  assert.match(html, /app\.js\?v=47/);
 
   // RoomManager preserves active lifted targetLatencyMs on codec-adapt stream-config updates and forwards reason
   const hMsgs = [];
@@ -3085,6 +3085,59 @@ await test('Online Time-Warp Auto-Sync closes Room Buffer lifts & off-track drif
   assert.ok(maxSpeed >= 1.020, `Expected brisk buffer-safe Time-Warp speedup (>=1.020x), got ${maxSpeed.toFixed(4)}`);
   assert.ok(lateEng.autoCushionMs < 115, `Expected excess private cushion to converge down cleanly after 6s stability, got ${lateEng.autoCushionMs.toFixed(1)}ms`);
   assert.ok(Math.abs(lateEng.syncErrorMs) <= 12, `Expected late off-track device to pull back within <=12ms, got ${lateEng.syncErrorMs.toFixed(1)}ms`);
+});
+
+await test('Hi-Fi PCM 1.5M (5ms 240-frame) streams stay continuous on Browser WebRTC/WS & ScheduledAudioEngine', async () => {
+  // 1) SyncAudioEngine must survive a 220ms (44 x 5ms PCM16 packets) burst gap without wiping buffer (< stallGapThresholdMs)
+  const eng = new SyncAudioEngine(48000, 4);
+  eng.setParams({ targetLatencyMs: 480, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+  const pcmL = new Float32Array(240).fill(0.25);
+  const pcmR = new Float32Array(240).fill(-0.25);
+  const outL = new Float32Array(128);
+  const outR = new Float32Array(128);
+  let seq = 0;
+  let cap = 1000;
+  for (let i = 0; i < 60; i++) {
+    eng.pushPacket({ codec: CODEC_PCM16, generation: 1, seq: seq++, sampleRate: 48000, frameCount: 240, captureServerTimeMs: cap, left: pcmL, right: pcmR }, 1300);
+    cap += 5;
+  }
+  const writeBeforeGap = eng.writePos;
+  // Drop 44 consecutive 5ms packets (220ms < 960ms stall threshold) -> must NOT wipe ring buffer (old 36-pkt limit reset it!)
+  seq += 44;
+  cap += 44 * 5;
+  eng.pushPacket({ codec: CODEC_PCM16, generation: 1, seq, sampleRate: 48000, frameCount: 240, captureServerTimeMs: cap, left: pcmL, right: pcmR }, 1550);
+  assert.ok(eng.writePos > writeBeforeGap, '220ms PCM16 sub-packet gap must preserve buffer instead of resetting ring to 0');
+
+  // 2) ScheduledAudioEngine holds >100 x 5ms PCM16 packets (>500ms) for 480ms Online mode without 60-packet queue eviction
+  const fakeCtx = {
+    currentTime: 0,
+    baseLatency: 0.01,
+    createBuffer: (ch, len, sr) => ({ getChannelData: () => new Float32Array(len), numberOfChannels: ch, length: len, sampleRate: sr }),
+    createBufferSource: () => ({ buffer: null, playbackRate: { value: 1 }, connect() {}, start() {}, stop() {}, disconnect() {} }),
+  };
+  const sched = new ScheduledAudioEngine(fakeCtx, {});
+  sched.setParams({ targetLatencyMs: 480, deviceTrimMs: 0, hardwareLatencyMs: 0, autoSync: true });
+  for (let i = 0; i < 110; i++) {
+    sched.pushPacket({ codec: CODEC_PCM16, generation: 1, seq: i, sampleRate: 48000, frameCount: 240, captureServerTimeMs: 2000 + i * 5, left: pcmL, right: pcmR }, 2000);
+  }
+  assert.ok(sched.nextCtxTime !== null || sched.queue.length >= 100, 'ScheduledAudioEngine must hold >=100 x 5ms PCM16 packets for 480ms Online target');
+
+  // 3) AudioCaptureEngine batches PCM16 to 32ms (1536 frames) when wsRelayOnly=true, keeping <=256 frames when P2P is active
+  const { AudioCaptureEngine } = await import('../public/js/capture-engine.js');
+  const wsPcm = [];
+  const capEng = new AudioCaptureEngine({ clockSync: { offsetMs: 0, nowServerMs: () => 5000 }, onPacket: (b) => wsPcm.push(b) });
+  capEng.sampleRate = 48000;
+  capEng.isCapturing = true;
+  capEng.generation = 1;
+  capEng.setCodec('pcm16');
+  capEng.setWsRelayPacing(true, true);
+  const cL = new Float32Array(768).fill(0.1);
+  const cR = new Float32Array(768).fill(-0.1);
+  capEng._handleCapturedChunk(cL, cR, 768, 10.016);
+  assert.equal(wsPcm.length, 0, 'First 16ms PCM16 chunk in WS-only mode should wait to coalesce to 32ms');
+  capEng._handleCapturedChunk(cL, cR, 768, 10.032);
+  assert.equal(wsPcm.length, 1);
+  assert.equal(decodeAudioPacket(wsPcm[0]).frameCount, 1536, 'WS-only Online PCM16 coalesced packet must carry 1536 frames (32ms)');
 });
 
 

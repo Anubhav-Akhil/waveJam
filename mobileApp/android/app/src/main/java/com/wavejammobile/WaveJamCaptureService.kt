@@ -1058,7 +1058,8 @@ class WaveJamCaptureService : Service() {
       adpcmState: IntArray,
     ): Long {
       var curSeq = startSeq
-      val coalesce = coord.shouldCoalesceOnlineWs() && profile.codecId != JamProtocol.CODEC_PCM16
+      val wsOnlyPcm = profile.codecId == JamProtocol.CODEC_PCM16 && coord.isWsOnlyOnline()
+      val coalesce = (coord.shouldCoalesceOnlineWs() && profile.codecId != JamProtocol.CODEC_PCM16) || wsOnlyPcm
       if (!coalesce) {
         if (totalFrames > 0) {
           curSeq = flush(coord, curSeq, adpcmState)
@@ -1120,8 +1121,8 @@ class WaveJamCaptureService : Service() {
     monitorLocally: Boolean,
   ): Long {
     var curSeq = startSeq
-    // Keep Online PCM16 packets <= 240 frames (988 bytes) so every datagram fits 1 unfragmented UDP/SCTP MTU
-    val maxSubFrames = if (coord.isOnlineMode && profile.codecId == JamProtocol.CODEC_PCM16) 240 else frameCount
+    // Keep P2P PCM16 packets <= 240 frames (988B) for single UDP/SCTP MTU; batch up to 40ms over pure WS TCP
+    val maxSubFrames = if (coord.isOnlineMode && profile.codecId == JamProtocol.CODEC_PCM16 && !coord.isWsOnlyOnline()) 240 else frameCount
     if (maxSubFrames > 0 && frameCount > maxSubFrames) {
       var offset = 0
       while (offset < frameCount) {

@@ -3,7 +3,7 @@ import {
   downsampleAudioFrames,
   encodeAudioPacket,
   getStreamProfile,
-} from './dsp-core.js?v=34';
+} from './dsp-core.js?v=35';
 
 /**
  * Captures system audio, browser tab audio, local audio files, mic/line-in,
@@ -77,8 +77,9 @@ export class AudioCaptureEngine {
     return this.analyser;
   }
 
-  setWsRelayPacing(enabled) {
+  setWsRelayPacing(enabled, wsOnly = false) {
     this.wsRelayPacing = Boolean(enabled);
+    this.wsRelayOnly = Boolean(wsOnly);
   }
 
   _flushCoalesced(profile = getStreamProfile(this.codec)) {
@@ -551,11 +552,13 @@ export class AudioCaptureEngine {
     const profile = getStreamProfile(this.codec);
     // Keep Online WS relay paced at ~21-31 pkt/s (32-48ms) and P2P packets cleanly below UDP MTU (~1100B)
     const onlineMultiple =
-      profile.id === 'adpcm'
-        ? (this.wsRelayPacing ? 2 : 1)
-        : profile.id === 'adpcm-eco' || profile.id === 'adpcm-low' || profile.id === 'adpcm-ultra'
-          ? (this.wsRelayPacing ? 3 : 2)
-          : 1;
+      profile.id === 'pcm16'
+        ? (this.wsRelayOnly ? 2 : 1)
+        : profile.id === 'adpcm'
+          ? (this.wsRelayPacing ? 2 : 1)
+          : profile.id === 'adpcm-eco' || profile.id === 'adpcm-low' || profile.id === 'adpcm-ultra'
+            ? (this.wsRelayPacing ? 3 : 2)
+            : 1;
     const targetMultiple = Math.max(profile.chunkMultiple || 1, onlineMultiple);
     if (targetMultiple > 1) {
       if (this._coalesceFrames === 0) {
@@ -599,7 +602,7 @@ export class AudioCaptureEngine {
 
     const totalFrames = downsampled.left.length;
     const maxPcmFramesPerPkt = 256; // 256 * 4 + 28 = 1052 bytes -> fits single UDP/SCTP datagram without fragmentation
-    if (profile.codecId === CODEC_PCM16 && totalFrames > maxPcmFramesPerPkt) {
+    if (profile.codecId === CODEC_PCM16 && totalFrames > maxPcmFramesPerPkt && !this.wsRelayOnly) {
       for (let offset = 0; offset < totalFrames; offset += maxPcmFramesPerPkt) {
         const end = Math.min(totalFrames, offset + maxPcmFramesPerPkt);
         const subL = downsampled.left.subarray(offset, end);

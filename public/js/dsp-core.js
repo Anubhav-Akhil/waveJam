@@ -640,24 +640,24 @@ export class SyncAudioEngine {
       return;
     }
 
-    // Check for packet gaps
+    // Check for packet gaps (scaled by packet duration so 5ms PCM16 sub-packets match ADPCM stall windows)
     const gapPackets = seq - this.lastSeq - 1;
     if (gapPackets > 0) {
       const isOnlineLat = this.targetLatencyMs >= 150;
       const stallGapThresholdMs = isOnlineLat
         ? Math.max(550, Math.min(1200, this.targetLatencyMs * 2))
         : Math.max(350, Math.min(900, this.targetLatencyMs));
-      const maxGapPkts = isOnlineLat ? 36 : 14;
+      const safePktDurMs = Math.max(4, packetDurMs);
+      const maxGapPkts = Math.max(isOnlineLat ? 36 : 14, Math.round(stallGapThresholdMs / safePktDurMs));
       if (gapPackets > maxGapPkts || (gapPackets * packetDurMs) > stallGapThresholdMs) {
         // Long stall: re-anchor cleanly on this packet
         this.reset(packet.generation, packet.sampleRate);
         this.pushPacket(packet, nowServerMs);
         return;
       }
-      // Brief packet drop (1-2 frames): bridge smoothly with short pitch-cycle PLC taper
-      // so speech/vocals do not suffer a harsh silent dropout before crossfading back in.
+      // Brief packet drop (<=24ms, e.g. 1-4 PCM16 5ms sub-packets): bridge smoothly with short pitch-cycle PLC taper
       const gapFrames = gapPackets * frameCount;
-      if (gapPackets <= 2) {
+      if (gapPackets <= 2 || (gapPackets * packetDurMs <= 24 && gapFrames <= 1920)) {
         this._writeConcealedGap(gapFrames);
         this._writeSamplesWithFadeIn(left, right, Math.min(64, frameCount));
       } else {

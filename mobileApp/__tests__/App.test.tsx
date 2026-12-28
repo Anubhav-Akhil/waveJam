@@ -925,7 +925,6 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(rtcMgrSrc).toContain('ordered = false');
   expect(rtcMgrSrc).toContain('maxRetransmits = 1');
   expect(rtcMgrSrc).toContain('FAST_CHANNEL_LABEL = "wavejam-audio-fast"');
-  expect(rtcMgrSrc).toContain('MAX_PCM_DC_BUFFER_BYTES = 16L * 1024L');
   expect(rtcMgrSrc).toContain('offlineLocalOnly: Boolean = false');
   expect(localSrvSrc).toContain('relayRtcSignal');
   expect(localSrvSrc).toContain('isClientUdpConfirmed');
@@ -936,9 +935,13 @@ test('Android native online transport prevents queue/deflate ping spikes and pre
   expect(rtcMgrSrc).toContain('DataChannel.Observer');
   expect(rtcMgrSrc).toContain('"wjp"');
   expect(rtcMgrSrc).toContain('"wjq"');
+  expect(rtcMgrSrc).toContain('hasAnyOpenAudioDc');
+  expect(rtcMgrSrc).toContain('MAX_PCM_DC_BUFFER_BYTES = 64L * 1024L');
   expect(captureSrc).toContain('dispatchEncodedAudio');
-  expect(captureSrc).toContain('profile.codecId == JamProtocol.CODEC_PCM16) 240');
-  expect(coordinatorSrc).toContain('isPcm16 -> 64 * 1024L');
+  expect(captureSrc).toContain('profile.codecId == JamProtocol.CODEC_PCM16 && !coord.isWsOnlyOnline()) 240');
+  expect(coordinatorSrc).toContain('isPcm16 -> 256 * 1024L');
+  expect(coordinatorSrc).toContain('fun isWsOnlyOnline()');
+  expect(localSrvSrc).toContain('MAX_BACKPRESSURE_BYTES = 128 * 1024');
 });
 
 test('3D pill notifications automatically animate out backwards when not dismissed manually', async () => {
